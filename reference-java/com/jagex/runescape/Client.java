@@ -397,6 +397,12 @@ public final class Client extends RSApplet {
     private int unreadMessages;
     private static boolean displayFpsAndMemory;
     public boolean loggedIn;
+
+    // --- bench: F9 captures 50 frames of fps/frame-time/memory to CSV, for comparing in-game
+    // performance against the Rust port. Not part of the original client.
+    private int benchCaptureFramesRemaining;
+    private long benchCaptureLastFrameNanos;
+    private StringBuilder benchCaptureCsv;
     private boolean reportAbuseMute;
     private boolean loadGeneratedMap;
     private boolean cutsceneActive;
@@ -6948,6 +6954,9 @@ public final class Client extends RSApplet {
             if (c == -1) {
                 break;
             }
+            if (c == 1016 && this.loggedIn) { // F9: start a 50-frame bench capture (see benchCapture* fields)
+                this.benchStartCapture();
+            }
             if (this.openInterfaceId != -1 && this.openInterfaceId == this.reportAbuseInterfaceID) {
                 if (c == 8 && this.reportAbuseInput.length() > 0) {
                     this.reportAbuseInput = this.reportAbuseInput.substring(0, this.reportAbuseInput.length() - 1);
@@ -7671,6 +7680,42 @@ public final class Client extends RSApplet {
         }
     }
 
+    // --- bench: see benchCapture* fields above.
+    private void benchStartCapture() {
+        if (this.benchCaptureFramesRemaining > 0) {
+            return;
+        }
+        this.benchCaptureCsv = new StringBuilder("frame,frame_time_ms,fps,heap_used_mb\n");
+        this.benchCaptureLastFrameNanos = System.nanoTime();
+        this.benchCaptureFramesRemaining = 50;
+        System.out.println("[bench] capturing 50 frames...");
+    }
+
+    private void benchRecordCaptureFrame() {
+        if (this.benchCaptureFramesRemaining <= 0) {
+            return;
+        }
+        final long now = System.nanoTime();
+        final double frameTimeMs = (now - this.benchCaptureLastFrameNanos) / 1_000_000.0;
+        this.benchCaptureLastFrameNanos = now;
+        final double heapUsedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1024.0 / 1024.0;
+        final int frameNumber = 50 - this.benchCaptureFramesRemaining + 1;
+        this.benchCaptureCsv.append(frameNumber).append(',').append(String.format("%.2f", frameTimeMs)).append(',')
+            .append(super.fps).append(',').append(String.format("%.1f", heapUsedMb)).append('\n');
+        this.benchCaptureFramesRemaining--;
+        if (this.benchCaptureFramesRemaining == 0) {
+            try {
+                final java.nio.file.Path dir = java.nio.file.Path.of("bench-results");
+                java.nio.file.Files.createDirectories(dir);
+                final java.nio.file.Path file = dir.resolve("ingame-" + System.currentTimeMillis() + ".csv");
+                java.nio.file.Files.writeString(file, this.benchCaptureCsv.toString());
+                System.out.println("[bench] wrote in-game capture to " + file);
+            } catch (final IOException e) {
+                e.printStackTrace();
+            }
+        }
+    }
+
     private void printDebug() {
         System.out.println("============");
         if (this.onDemandFetcher != null) {
@@ -7742,7 +7787,9 @@ public final class Client extends RSApplet {
             return;
         }
         drawCycle++;
+        this.benchRecordCaptureFrame();
         if (!this.loggedIn) {
+            super.benchRecordLoginScreenShown();
             this.setupLoginScreen();
             this.titleScreen.drawLoginScreen(super.gameGraphics, false, this.loginScreenState, this.onDemandFetcher.statusString, this.loginMessage1, this.loginMessage2, this.enteredUsername, this.enteredPassword, tick, this.loginScreenFocus);
         } else {

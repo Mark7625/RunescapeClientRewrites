@@ -3,6 +3,9 @@ package com.jagex.runescape;
 import java.applet.Applet;
 import java.awt.*;
 import java.awt.event.*;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 @SuppressWarnings("serial")
 public class RSApplet extends Applet
@@ -66,6 +69,15 @@ public class RSApplet extends Applet
 
     private int writeIndex;
 
+    // --- bench: records a timeline of startUp()'s loading stages and dumps it to CSV once the
+    // login screen is reached, for comparing boot/load time against the Rust port. Not part of
+    // the original client.
+    private final long benchBootStartNanos = System.nanoTime();
+
+    private final StringBuilder benchBootCsv = new StringBuilder("stage_percent,stage_label,elapsed_ms,heap_used_mb\n");
+
+    private boolean benchBootWritten;
+
     RSApplet() {
         this.delayTime = 20;
         this.minDelay = 1;
@@ -102,6 +114,7 @@ public class RSApplet extends Applet
     }
 
     void drawLoadingText(final int percentage, final String s) {
+        this.benchRecordBootStage(percentage, s);
         while (this.gameGraphics == null) {
             this.gameGraphics = this.getGameComponent().getGraphics();
             try {
@@ -132,6 +145,38 @@ public class RSApplet extends Applet
         this.gameGraphics.setFont(helveticaBold);
         this.gameGraphics.setColor(Color.white);
         this.gameGraphics.drawString(s, (this.width - fontmetrics.stringWidth(s)) / 2, centerHeight + 22);
+    }
+
+    // --- bench: see benchBootStartNanos/benchBootCsv above.
+    private void benchRecordBootStage(final int percentage, final String label) {
+        final long elapsedMs = (System.nanoTime() - this.benchBootStartNanos) / 1_000_000L;
+        final double heapUsedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1024.0 / 1024.0;
+        this.benchBootCsv.append(percentage).append(',').append(label).append(',').append(elapsedMs).append(',')
+            .append(String.format("%.1f", heapUsedMb)).append('\n');
+    }
+
+    private void benchWriteBootCsv() {
+        try {
+            final Path dir = Path.of("bench-results");
+            Files.createDirectories(dir);
+            final Path file = dir.resolve("boot-" + System.currentTimeMillis() + ".csv");
+            Files.writeString(file, this.benchBootCsv.toString());
+            System.out.println("[bench] wrote boot timeline to " + file);
+        } catch (final IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    // Called by Client the first time the login screen is actually drawn, so the exported
+    // timeline always covers the real boot time (not just whatever startUp() stage last ran -
+    // it can bail out early on some archive/asset problems and still end up showing a screen).
+    void benchRecordLoginScreenShown() {
+        if (this.benchBootWritten) {
+            return;
+        }
+        this.benchBootWritten = true;
+        this.benchRecordBootStage(100, "Login screen shown");
+        this.benchWriteBootCsv();
     }
 
     private void exit() {
