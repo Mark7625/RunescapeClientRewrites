@@ -1,0 +1,12 @@
+{
+  "@type":"com.rs.Settings",
+  "serverName":"RuneSource",
+  "startPosition":{
+    "x":3222,
+    "y":3222,
+    "z":0
+  },
+  "maxConsPerHost": 2,
+  "hashPasswords": false,
+  "dateFormat": "dd-MM-yyyy HH:mm:ss"
+}
