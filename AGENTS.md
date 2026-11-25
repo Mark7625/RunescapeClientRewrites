@@ -25,6 +25,10 @@ Prefer a single native codebase that targets all three over platform-specific re
 
 The first goal on any new branch is always: **get the client running to the login screen.** Don't go further (login logic, world rendering, gameplay) until that works end to end.
 
+## Loading performance
+
+Once the client reliably reaches the login screen, make loading as fast as possible - aim for near-instant startup. Use multiple CPU cores / threading (e.g. parallel asset loading/decompression) to get there. Treat this as a follow-up pass after the login screen milestone is working, not something to chase before it's stable.
+
 ## Fidelity to the original
 
 - Keep logic as close to the original revision's client as possible (same structure, naming, behavior) unless there's a good reason to deviate.
