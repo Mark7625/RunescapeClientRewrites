@@ -14,7 +14,7 @@ Rewriting old RuneScape private server clients in Rust, aiming to run on desktop
 
 Each revision is developed on its own branch, named after the client's revision number.
 
-- `317` - first test revision, a small and simple early client, used to prove out the approach
+- [`317`](../../tree/317) - first test revision, a small and simple early client, used to prove out the approach
 
 ## Status
 
