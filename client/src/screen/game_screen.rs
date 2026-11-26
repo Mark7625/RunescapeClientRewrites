@@ -1,5 +1,8 @@
 use std::collections::VecDeque;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+use flate2::read::GzDecoder;
 
 use crate::boot::GameAssets;
 use crate::cache::{Archive, FileCache};
@@ -254,7 +257,7 @@ impl GameScreen {
                 let block_x = x * 64 - base_x;
                 let block_y = y * 64 - base_y;
                 let terrain_id = self.assets.on_demand.get_map_id(0, x, y);
-                let data = if terrain_id != -1 { map_cache.decompress(terrain_id) } else { None };
+                let data = if terrain_id != -1 { map_cache.decompress(terrain_id).and_then(|d| gunzip(&d)) } else { None };
                 if let Some(data) = &data {
                     region.load_terrain_block(data, block_y, block_x, base_x, base_y, &mut self.assets.collision_maps, &cosine);
                 } else {
@@ -630,6 +633,14 @@ fn open_map_cache(cache_dir: &Path) -> FileCache {
     let data_file = OpenOptions::new().read(true).open(cache_dir.join("main_file_cache.dat")).expect("cache dat missing");
     let index_file = OpenOptions::new().read(true).open(cache_dir.join("main_file_cache.idx3")).expect("cache idx3 missing");
     FileCache::new(data_file, index_file, 4)
+}
+
+// On-demand file types (maps included) are stored gzip-compressed on top of FileCache's own
+// sector-chain layer - matches OnDemandFetcher::get_next_node's gunzip step.
+fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
+    let mut output = Vec::new();
+    GzDecoder::new(data).read_to_end(&mut output).ok()?;
+    Some(output)
 }
 
 fn draw_viewport_placeholder(viewport: &mut DrawingArea) {
