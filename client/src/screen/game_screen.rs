@@ -296,13 +296,13 @@ impl GameScreen {
         if let Some(id) = self.walkable_interface_id {
             animate_interface(world, &self.assets.animation_sequences, self.animation_time_passed, id);
             if let Some(root) = world.rs_interfaces.get(id) {
-                draw_interface(screen, &world.rs_interfaces, &self.assets.item_definition_index, &self.assets.animation_sequences, &self.assets.rasterizer.sine, &self.assets.rasterizer.cosine, &mut self.font_plain, &self.assets.scroll_bar_up, &self.assets.scroll_bar_down, root, 0, 4, 4);
+                draw_interface(screen, &world.rs_interfaces, &self.assets.item_definition_index, &self.assets.entity_definition_index, &self.assets.animation_sequences, &self.assets.rasterizer.sine, &self.assets.rasterizer.cosine, &mut self.font_plain, &self.assets.scroll_bar_up, &self.assets.scroll_bar_down, root, 0, 4, 4);
             }
         }
         if let Some(id) = self.open_interface_id {
             animate_interface(world, &self.assets.animation_sequences, self.animation_time_passed, id);
             if let Some(root) = world.rs_interfaces.get(id) {
-                draw_interface(screen, &world.rs_interfaces, &self.assets.item_definition_index, &self.assets.animation_sequences, &self.assets.rasterizer.sine, &self.assets.rasterizer.cosine, &mut self.font_plain, &self.assets.scroll_bar_up, &self.assets.scroll_bar_down, root, 0, 4, 4);
+                draw_interface(screen, &world.rs_interfaces, &self.assets.item_definition_index, &self.assets.entity_definition_index, &self.assets.animation_sequences, &self.assets.rasterizer.sine, &self.assets.rasterizer.cosine, &mut self.font_plain, &self.assets.scroll_bar_up, &self.assets.scroll_bar_down, root, 0, 4, 4);
             }
         }
     }
@@ -318,7 +318,7 @@ impl GameScreen {
         };
         if let Some(interface_id) = interface_id {
             if let Some(root) = world.rs_interfaces.get(interface_id) {
-                draw_interface(&mut self.tab_image_producer, &world.rs_interfaces, &self.assets.item_definition_index, &self.assets.animation_sequences, &self.assets.rasterizer.sine, &self.assets.rasterizer.cosine, &mut self.font_plain, &self.assets.scroll_bar_up, &self.assets.scroll_bar_down, root, 0, 0, 0);
+                draw_interface(&mut self.tab_image_producer, &world.rs_interfaces, &self.assets.item_definition_index, &self.assets.entity_definition_index, &self.assets.animation_sequences, &self.assets.rasterizer.sine, &self.assets.rasterizer.cosine, &mut self.font_plain, &self.assets.scroll_bar_up, &self.assets.scroll_bar_down, root, 0, 0, 0);
             }
         }
     }
@@ -329,7 +329,7 @@ impl GameScreen {
         let interface_id = self.chatbox_interface_id.or(self.dialog_id);
         if let Some(interface_id) = interface_id {
             if let Some(root) = world.rs_interfaces.get(interface_id) {
-                draw_interface(&mut self.chatbox_image_producer, &world.rs_interfaces, &self.assets.item_definition_index, &self.assets.animation_sequences, &self.assets.rasterizer.sine, &self.assets.rasterizer.cosine, &mut self.font_plain, &self.assets.scroll_bar_up, &self.assets.scroll_bar_down, root, 0, 0, 0);
+                draw_interface(&mut self.chatbox_image_producer, &world.rs_interfaces, &self.assets.item_definition_index, &self.assets.entity_definition_index, &self.assets.animation_sequences, &self.assets.rasterizer.sine, &self.assets.rasterizer.cosine, &mut self.font_plain, &self.assets.scroll_bar_up, &self.assets.scroll_bar_down, root, 0, 0, 0);
             }
             return;
         }
@@ -587,6 +587,7 @@ fn draw_interface(
     target: &mut DrawingArea,
     cache: &[RSInterface],
     items: &crate::definition::ItemDefinitionIndex,
+    entities: &crate::definition::EntityDefinitionIndex,
     animations: &[crate::definition::AnimationSequence],
     sine: &[i32],
     cosine: &[i32],
@@ -627,6 +628,7 @@ fn draw_interface(
                 target,
                 cache,
                 items,
+                entities,
                 animations,
                 sine,
                 cosine,
@@ -690,10 +692,17 @@ fn draw_interface(
             let active = interface_is_active(child);
             let anim = if active { child.animation_id_active } else { child.animation_id_default };
             let model = if anim == -1 {
-                child.get_animated_model(-1, -1, active)
+                child.get_animated_model(-1, -1, active, entities, items, None)
             } else if let Some(animation) = animations.get(anim as usize) {
                 let frame = child.animation_frame as usize;
-                child.get_animated_model(animation.secondary_frames.get(frame).copied().unwrap_or(-1), animation.primary_frames.get(frame).copied().unwrap_or(-1), active)
+                child.get_animated_model(
+                    animation.secondary_frames.get(frame).copied().unwrap_or(-1),
+                    animation.primary_frames.get(frame).copied().unwrap_or(-1),
+                    active,
+                    entities,
+                    items,
+                    None,
+                )
             } else {
                 None
             };

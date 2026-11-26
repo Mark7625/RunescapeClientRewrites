@@ -95,10 +95,65 @@ pub struct RSInterface {
 }
 
 impl RSInterface {
-    // Stub - the real implementation builds a composited equipment/animation-frame Model from
-    // the 3D pipeline, which isn't ported (see model.rs).
-    pub fn get_animated_model(&self, _frame1_id: i32, _frame2_id: i32, _active: bool) -> Option<crate::model::Model> {
-        None
+    pub fn swap_inventory_items(&mut self, original_slot: usize, new_slot: usize) {
+        self.inventory_item_id.swap(original_slot, new_slot);
+        self.inventory_stack_size.swap(original_slot, new_slot);
+    }
+
+    // Port of RSInterface.getAnimatedModel(). Real recolour/transform/lighting chain; only the
+    // Model::get_model()/EntityDefinitionIndex::get_head_model()/ItemDefinitionIndex::
+    // get_inventory_model() leaf calls it bottoms out at are stubbed (see model.rs).
+    // `local_player_head_model` stands in for Java's `Client.localPlayer.getHeadModel()`
+    // (modelType 3) - there's no root-package Player wrapper to call that on yet, so the caller
+    // passes whatever it already has (None today).
+    pub fn get_animated_model(
+        &self,
+        frame1_id: i32,
+        frame2_id: i32,
+        active: bool,
+        entities: &crate::definition::EntityDefinitionIndex,
+        items: &crate::definition::ItemDefinitionIndex,
+        local_player_head_model: Option<crate::model::Model>,
+    ) -> Option<crate::model::Model> {
+        let (model_type, model_id) = if active { (self.model_type_active, self.model_id_active) } else { (self.model_type_default, self.model_id_default) };
+        let model = self.get_model(model_type, model_id, entities, items, local_player_head_model)?;
+        if frame2_id == -1 && frame1_id == -1 && model.triangle_skin.is_none() {
+            return Some(model);
+        }
+        let mut animated_model = crate::model::Model::new_transformed(true, frame2_id == -1 && frame1_id == -1, false, &model);
+        if frame2_id != -1 || frame1_id != -1 {
+            animated_model.create_bones();
+        }
+        if frame2_id != -1 {
+            animated_model.apply_transformation(frame2_id);
+        }
+        if frame1_id != -1 {
+            animated_model.apply_transformation(frame1_id);
+        }
+        animated_model.apply_lighting(64, 768, -50, -10, -50, true);
+        Some(animated_model)
+    }
+
+    // Port of RSInterface.getModel(). Java memoizes this in a shared, all-RSInterfaces Cache
+    // keyed by (modelType, modelId) - dropped here (unlike GameObjectDefinitionIndex/
+    // EntityDefinitionIndex's model caches) since wiring a shared cache through would mean
+    // threading it into drawInterface's already-large parameter list for zero behavioral
+    // difference (nothing is ever actually cached while the leaf calls below stay stubs).
+    fn get_model(
+        &self,
+        model_type: i32,
+        model_id: i32,
+        entities: &crate::definition::EntityDefinitionIndex,
+        items: &crate::definition::ItemDefinitionIndex,
+        local_player_head_model: Option<crate::model::Model>,
+    ) -> Option<crate::model::Model> {
+        match model_type {
+            1 => crate::model::Model::get_model(model_id),
+            2 => entities.get_definition(model_id).get_head_model(entities, &[], &[]),
+            3 => local_player_head_model,
+            4 => crate::definition::item_definition::get_inventory_model(items, &items.get_definition(model_id), 50),
+            _ => None,
+        }
     }
 }
 
