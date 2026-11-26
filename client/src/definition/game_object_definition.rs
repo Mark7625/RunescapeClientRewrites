@@ -309,4 +309,10 @@ impl GameObjectDefinition {
     pub fn get_child_definition(&self, _index: &GameObjectDefinitionIndex, _var_bits: &[crate::definition::VarBit], _interface_settings: &[i32]) -> Option<GameObjectDefinition> {
         None
     }
+
+    // Stub - the real passivelyRequestModels() asks the on-demand network fetcher to prefetch
+    // this object's model ids in the background. Only the bulk boot-time on-demand fetch is
+    // ported (boot.rs); there's no live post-boot fetcher to hand ids to (see AGENTS.md), so
+    // this is a no-op.
+    pub fn passively_request_models(&self) {}
 }

@@ -5,6 +5,7 @@ use crate::model::Model;
 pub struct ItemDefinitionIndex {
     pub stream: Vec<u8>,
     pub stream_offsets: Vec<i32>,
+    pub item_count: i32,
     // membersWorld in Java - whether this is a members-only game world, which swaps a
     // members-only item's name/description/actions for a generic placeholder. Not wired up to a
     // real server flag yet (see AGENTS.md - only boot-time config loading is in scope so far),
@@ -26,7 +27,7 @@ impl ItemDefinitionIndex {
             offset += idx.get_unsigned_le_short();
         }
 
-        ItemDefinitionIndex { stream, stream_offsets, members_world: true }
+        ItemDefinitionIndex { stream, stream_offsets, item_count, members_world: true }
     }
 
     // Port of ItemDefinition.getDefinition(). Java reuses 10 scratch ItemDefinition instances in
