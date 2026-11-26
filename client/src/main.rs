@@ -3,6 +3,7 @@ mod bench;
 mod boot;
 mod cache;
 mod censor;
+mod client_constants;
 mod collection;
 mod definition;
 mod game_object;

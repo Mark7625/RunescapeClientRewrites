@@ -1,10 +1,17 @@
+use std::cell::RefCell;
+
 use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::client_constants::bitfield_max_value;
+use crate::collection::Cache;
+use crate::definition::VarBit;
 use crate::model::Model;
 
 pub struct EntityDefinitionIndex {
     pub stream: Vec<u8>,
     pub stream_offsets: Vec<i32>,
+    // modelCache in Java - shared across all EntityDefinitions (static field there).
+    pub model_cache: RefCell<Cache<Model>>,
 }
 
 impl EntityDefinitionIndex {
@@ -21,7 +28,7 @@ impl EntityDefinitionIndex {
             offset += idx.get_unsigned_le_short();
         }
 
-        EntityDefinitionIndex { stream, stream_offsets }
+        EntityDefinitionIndex { stream, stream_offsets, model_cache: RefCell::new(Cache::new(30)) }
     }
 
     // Port of EntityDefinition.getDefinition(). Java reuses 20 scratch instances in a
@@ -192,32 +199,92 @@ impl EntityDefinition {
         }
     }
 
-    // Stub - the real getChildDefinition() resolves which variant to show via a VarBit/varp
-    // lookup against the live client's interface settings, which this port doesn't track yet
-    // (see AGENTS.md).
-    pub fn get_child_definition(&self, _index: &EntityDefinitionIndex, _var_bits: &[crate::definition::VarBit], _interface_settings: &[i32]) -> Option<EntityDefinition> {
-        None
+    // Port of EntityDefinition.getChildDefinition(): resolves which variant to show via a
+    // VarBit/varp bit-extraction against the live client's interface settings. No live varp
+    // tracking is wired up yet (see AGENTS.md), so real callers pass an empty settings slice
+    // and get None back, same observable result as the old stub.
+    pub fn get_child_definition(&self, index: &EntityDefinitionIndex, var_bits: &[VarBit], interface_settings: &[i32]) -> Option<EntityDefinition> {
+        let child = if self.var_bit_id != -1 {
+            let var_bit = var_bits.get(self.var_bit_id as usize)?;
+            let bit = bitfield_max_value(var_bit.most_significant_bit - var_bit.least_significant_bit);
+            (interface_settings.get(var_bit.config_id as usize).copied().unwrap_or(0) >> var_bit.least_significant_bit) & bit
+        } else if self.setting_id != -1 {
+            interface_settings.get(self.setting_id as usize).copied().unwrap_or(0)
+        } else {
+            -1
+        };
+        let children_ids = self.children_ids.as_ref()?;
+        if child < 0 || child as usize >= children_ids.len() || children_ids[child as usize] == -1 {
+            None
+        } else {
+            Some(index.get_definition(children_ids[child as usize]))
+        }
     }
 
-    // Stub - the real getChildModel() needs get_child_definition() (above, itself stubbed) plus
-    // Model's animation-frame blending (replaceWithModel/mixAnimationFrames/applyTransformation) -
-    // deep 3D animation pipeline internals well beyond a Model-id lookup, so this stays
-    // unimplemented rather than half-faithfully porting only the id-resolution half.
-    pub fn get_child_model(&self, _frame_id_1: i32, _frame_id_2: i32, _frames_from_2: &[i32]) -> Option<Model> {
-        None
-    }
-
-    // Port of EntityDefinition.getHeadModel(). The children_ids branch recurses through
-    // get_child_definition(), which is itself stubbed (needs live varp/VarBit settings), so NPCs
-    // with child variants always fall through to None here; NPCs without children resolve for
-    // real once Model::get_model is. The multi-model merge (Java's `new Model(count, models)`)
-    // is skipped like elsewhere - unreachable while Model::get_model always returns None.
-    pub fn get_head_model(&self) -> Option<Model> {
+    // Port of EntityDefinition.getChildModel(). Model.aModel_1621 (Java's shared scratch-Model
+    // work buffer, reused across calls purely to avoid allocating) is just a fresh Model here -
+    // Rust doesn't need the reuse trick, and the fields it's built from are always the stub
+    // defaults anyway. The `?` after the single-model case (Model::get_model returning None even
+    // though Model::is_cached claimed true) safely short-circuits to None instead of replicating
+    // the NPE Java's own unchecked array access would hit there.
+    pub fn get_child_model(&self, index: &EntityDefinitionIndex, frame_id_2: i32, frame_id_1: i32, frames_from_2: Option<&[i32]>, var_bits: &[VarBit], interface_settings: &[i32]) -> Option<Model> {
         if self.children_ids.is_some() {
-            return None;
+            let child_definition = self.get_child_definition(index, var_bits, interface_settings)?;
+            return child_definition.get_child_model(index, frame_id_2, frame_id_1, frames_from_2, var_bits, interface_settings);
+        }
+        let cached = index.model_cache.borrow_mut().get(self.id).cloned();
+        let model = match cached {
+            Some(m) => m,
+            None => {
+                let model_ids = self.model_ids.as_ref()?;
+                if !model_ids.iter().all(|&id| Model::is_cached(id)) {
+                    return None;
+                }
+                let child_models: Vec<Option<Model>> = model_ids.iter().map(|&id| Model::get_model(id)).collect();
+                let mut model = if child_models.len() == 1 { child_models.into_iter().next().unwrap()? } else { Model::new_merged(&child_models) };
+                if let (Some(modified), Some(original)) = (&self.modified_model_colours, &self.original_model_colours) {
+                    for (&m, &o) in modified.iter().zip(original.iter()) {
+                        model.recolour(m, o);
+                    }
+                }
+                model.create_bones();
+                model.apply_lighting(64 + self.brightness, 850 + self.contrast, -30, -50, -30, true);
+                index.model_cache.borrow_mut().put(self.id, model.clone());
+                model
+            }
+        };
+        let mut child_model = Model::default();
+        child_model.replace_with_model(&model, frame_id_1 == -1 && frame_id_2 == -1);
+        if frame_id_1 != -1 && frame_id_2 != -1 {
+            child_model.mix_animation_frames(frames_from_2, frame_id_2, frame_id_1);
+        } else if frame_id_1 != -1 {
+            child_model.apply_transformation(frame_id_1);
+        }
+        if self.scale_xy != 128 || self.scale_z != 128 {
+            child_model.scale_t(self.scale_xy, self.scale_xy, self.scale_z);
+        }
+        child_model.calculate_diagonals();
+        child_model.triangle_skin = None;
+        child_model.vertex_skin = None;
+        if self.boundary_dimension == 1 {
+            child_model.single_tile = true;
+        }
+        Some(child_model)
+    }
+
+    // Port of EntityDefinition.getHeadModel(), including the children_ids recursion (through the
+    // now-real get_child_definition) and the real multi-model merge via Model::new_merged.
+    pub fn get_head_model(&self, index: &EntityDefinitionIndex, var_bits: &[VarBit], interface_settings: &[i32]) -> Option<Model> {
+        if self.children_ids.is_some() {
+            let child_definition = self.get_child_definition(index, var_bits, interface_settings)?;
+            return child_definition.get_head_model(index, var_bits, interface_settings);
         }
         let ids = self.head_model_ids.as_ref()?;
-        let mut head_model = Model::get_model(*ids.first()?)?;
+        if !ids.iter().all(|&id| Model::is_cached(id)) {
+            return None;
+        }
+        let head_models: Vec<Option<Model>> = ids.iter().map(|&id| Model::get_model(id)).collect();
+        let mut head_model = if head_models.len() == 1 { head_models.into_iter().next().unwrap()? } else { Model::new_merged(&head_models) };
         if let (Some(modified), Some(original)) = (&self.modified_model_colours, &self.original_model_colours) {
             for (&m, &o) in modified.iter().zip(original.iter()) {
                 head_model.recolour(m, o);

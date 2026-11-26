@@ -64,11 +64,27 @@ impl GameObject {
         }
     }
 
-    // Stub - the real getChildDefinition() resolves which variant to show via a VarBit/varp
-    // lookup against the live client's interface settings, which this port doesn't track yet
-    // (see AGENTS.md - same limitation as GameObjectDefinition::get_child_definition).
-    fn get_child_definition(&self, _index: &GameObjectDefinitionIndex, _var_bits: &[crate::definition::VarBit], _interface_settings: &[i32]) -> Option<crate::definition::GameObjectDefinition> {
-        None
+    // Port of GameObject.getChildDefinition(): same VarBit/varp bit-extraction as
+    // GameObjectDefinition::get_child_definition, but against this instance's own cached
+    // var_bit_id/config_id/child_ids (copied from the definition at construction time) rather
+    // than re-fetching the definition. No live interface-settings array is wired up yet (see
+    // AGENTS.md), so real callers pass an empty slice and get None, same as the old stub.
+    fn get_child_definition(&self, index: &GameObjectDefinitionIndex, var_bits: &[crate::definition::VarBit], interface_settings: &[i32]) -> Option<crate::definition::GameObjectDefinition> {
+        let child = if self.var_bit_id != -1 {
+            let var_bit = var_bits.get(self.var_bit_id as usize)?;
+            let bit = crate::client_constants::bitfield_max_value(var_bit.most_significant_bit - var_bit.least_significant_bit);
+            (interface_settings.get(var_bit.config_id as usize).copied().unwrap_or(0) >> var_bit.least_significant_bit) & bit
+        } else if self.config_id != -1 {
+            interface_settings.get(self.config_id as usize).copied().unwrap_or(0)
+        } else {
+            -1
+        };
+        let child_ids = self.child_ids.as_ref()?;
+        if child < 0 || child as usize >= child_ids.len() || child_ids[child as usize] == -1 {
+            None
+        } else {
+            Some(index.get_definition(child_ids[child as usize]))
+        }
     }
 
     // Port of GameObject.getRotatedModel()'s animation-frame-advance half (real); the actual
@@ -106,6 +122,7 @@ impl GameObject {
     pub fn get_rotated_model(&self, index: &GameObjectDefinitionIndex, animation_id: i32) -> Option<Model> {
         let definition = if self.child_ids.is_some() { self.get_child_definition(index, &[], &[])? } else { index.get_definition(self.object_id) };
         definition.get_model_at(
+            index,
             self.type_,
             self.orientation,
             self.vertex_height_bottom_left,

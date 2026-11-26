@@ -27,14 +27,26 @@ impl<'a> Buffer<'a> {
         v
     }
 
-    pub fn get_byte_a(&mut self) -> i32 {
+    pub fn get_unsigned_byte_a(&mut self) -> i32 {
         let v = (self.data[self.position] as i32 - 128) & 0xff;
+        self.position += 1;
+        v
+    }
+
+    pub fn get_byte_c(&mut self) -> i8 {
+        let v = -(self.data[self.position] as i8);
         self.position += 1;
         v
     }
 
     pub fn get_unsigned_byte_c(&mut self) -> i32 {
         let v = (-(self.data[self.position] as i32)) & 0xff;
+        self.position += 1;
+        v
+    }
+
+    pub fn get_byte_s(&mut self) -> i8 {
+        let v = (128 - self.data[self.position] as i32) as i8;
         self.position += 1;
         v
     }
@@ -112,6 +124,16 @@ impl<'a> Buffer<'a> {
         v
     }
 
+    pub fn get_signed_le_short_a(&mut self) -> i32 {
+        let p = self.position;
+        self.position += 2;
+        let mut v = ((self.data[p + 1] as i32) << 8) + ((self.data[p] as i32 - 128) & 0xff);
+        if v > 32767 {
+            v -= 0x10000;
+        }
+        v
+    }
+
     pub fn get_unsigned_le_short(&mut self) -> i32 {
         let p = self.position;
         self.position += 2;
@@ -164,6 +186,20 @@ impl<'a> Buffer<'a> {
         let bytes = self.data[start..self.position].to_vec();
         self.position += 1;
         bytes
+    }
+
+    pub fn read_bytes_into(&mut self, length: usize, start_position: usize, dest: &mut [u8]) {
+        for i in start_position..start_position + length {
+            dest[i] = self.data[self.position] as u8;
+            self.position += 1;
+        }
+    }
+
+    pub fn get_bytes(&mut self, start_pos: usize, end_pos: usize, buf: &mut [u8]) {
+        for k in (end_pos..end_pos + start_pos).rev() {
+            buf[k] = self.data[self.position] as u8;
+            self.position += 1;
+        }
     }
 
     pub fn init_bit_access(&mut self) {

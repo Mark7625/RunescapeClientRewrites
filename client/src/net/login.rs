@@ -88,7 +88,7 @@ fn login_inner(host: &str, port: u16, username: &str, password: &str) -> std::io
             for _ in 0..9 {
                 login_packet.put_int(0); // cache CRCs - unused by the reference test server
             }
-            login_packet.put_bytes(&inner.buffer[0..inner.position]);
+            login_packet.put_bytes(&inner.buffer, inner.position, 0);
 
             let encryptor = IsaacRng::new(&seed);
             let mut decryptor_seed = seed;

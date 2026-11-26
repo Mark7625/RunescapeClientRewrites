@@ -358,7 +358,7 @@ impl World {
         }
         if (update_type & 0x020) != 0 {
             let hit_damage = stream.get_unsigned_byte();
-            let hit_type = stream.get_byte_a();
+            let hit_type = stream.get_unsigned_byte_a();
             player.update_hit_data(hit_type, hit_damage, tick);
             player.loop_cycle_status = tick + 300;
             player.current_health = stream.get_unsigned_byte_c();
@@ -525,11 +525,11 @@ impl World {
                 npc.steps_remaining = npc.waypoint_count;
             }
             if (update_type & 8) != 0 {
-                let hit_damage = stream.get_byte_a();
+                let hit_damage = stream.get_unsigned_byte_a();
                 let hit_type = stream.get_unsigned_byte_c();
                 npc.update_hit_data(hit_type, hit_damage, tick);
                 npc.loop_cycle_status = tick + 300;
-                npc.current_health = stream.get_byte_a();
+                npc.current_health = stream.get_unsigned_byte_a();
                 npc.max_health = stream.get_unsigned_byte();
             }
             if (update_type & 0x80) != 0 {
@@ -584,7 +584,7 @@ impl World {
     // Opcode 71: assigns which interface a sidebar tab shows.
     pub fn set_tab_interface(&mut self, stream: &mut Buffer) {
         let mut sidebar_id = stream.get_unsigned_le_short();
-        let interface_id = stream.get_byte_a();
+        let interface_id = stream.get_unsigned_byte_a();
         if sidebar_id == 0xffff {
             sidebar_id = -1;
         }
