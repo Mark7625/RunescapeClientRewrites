@@ -1,3 +1,5 @@
+use crate::definition::AnimationSequence;
+
 #[derive(Default)]
 pub struct Entity {
     pub ent_screen_x: i32,
@@ -175,6 +177,201 @@ impl Entity {
                 self.hits_loop_cycle[hit] = current_time + 70;
                 return;
             }
+        }
+    }
+
+    // Port of Client.updateEntity() - minus appendFocusDestination/appendAnimation (rotation-
+    // facing and animation-frame-advance, not position).
+    pub fn process_movement(&mut self, tick: i32, is_local_player: bool, animation_sequences: &[AnimationSequence]) {
+        if self.x < 128 || self.y < 128 || self.x >= 13184 || self.y >= 13184 {
+            self.animation = -1;
+            self.graphic_id = -1;
+            self.tick_start = 0;
+            self.tick_end = 0;
+            self.x = self.waypoint_x[0] * 128 + self.boundary_dimension * 64;
+            self.y = self.waypoint_y[0] * 128 + self.boundary_dimension * 64;
+            self.reset_path();
+        }
+        if is_local_player && (self.x < 1536 || self.y < 1536 || self.x >= 11776 || self.y >= 11776) {
+            self.animation = -1;
+            self.graphic_id = -1;
+            self.tick_start = 0;
+            self.tick_end = 0;
+            self.x = self.waypoint_x[0] * 128 + self.boundary_dimension * 64;
+            self.y = self.waypoint_y[0] * 128 + self.boundary_dimension * 64;
+            self.reset_path();
+        }
+        if self.tick_start > tick {
+            self.update_position_tick(tick);
+        } else if self.tick_end >= tick {
+            self.update_facing_direction(tick, animation_sequences);
+        } else {
+            self.process_walking_step(animation_sequences);
+        }
+    }
+
+    fn process_walking_step(&mut self, animation_sequences: &[AnimationSequence]) {
+        self.queued_animation_id = self.stand_animation_id;
+        if self.waypoint_count == 0 {
+            self.steps_delayed = 0;
+            return;
+        }
+        if self.animation != -1 && self.animation_delay == 0 {
+            let animation = &animation_sequences[self.animation as usize];
+            if self.steps_remaining > 0 && animation.precedence_animating == 0 {
+                self.steps_delayed += 1;
+                return;
+            }
+            if self.steps_remaining <= 0 && animation.precedence_walking == 0 {
+                self.steps_delayed += 1;
+                return;
+            }
+        }
+        let x1 = self.x;
+        let y1 = self.y;
+        let x2 = self.waypoint_x[(self.waypoint_count - 1) as usize] * 128 + self.boundary_dimension * 64;
+        let y2 = self.waypoint_y[(self.waypoint_count - 1) as usize] * 128 + self.boundary_dimension * 64;
+        if x2 - x1 > 256 || x2 - x1 < -256 || y2 - y1 > 256 || y2 - y1 < -256 {
+            self.x = x2;
+            self.y = y2;
+            return;
+        }
+        if x1 < x2 {
+            if y1 < y2 {
+                self.turn_direction = 1280;
+            } else if y1 > y2 {
+                self.turn_direction = 1792;
+            } else {
+                self.turn_direction = 1536;
+            }
+        } else if x1 > x2 {
+            if y1 < y2 {
+                self.turn_direction = 768;
+            } else if y1 > y2 {
+                self.turn_direction = 256;
+            } else {
+                self.turn_direction = 512;
+            }
+        } else if y1 < y2 {
+            self.turn_direction = 1024;
+        } else {
+            self.turn_direction = 0;
+        }
+        let mut rotation_difference = (self.turn_direction - self.current_rotation) & 0x7ff;
+        if rotation_difference > 1024 {
+            rotation_difference -= 2048;
+        }
+        let mut anim = self.turn_about_animation_id;
+        if (-256..=256).contains(&rotation_difference) {
+            anim = self.walk_animation_id;
+        } else if (256..768).contains(&rotation_difference) {
+            anim = self.turn_left_animation_id;
+        } else if (-768..=-256).contains(&rotation_difference) {
+            anim = self.turn_right_animation_id;
+        }
+        if anim == -1 {
+            anim = self.walk_animation_id;
+        }
+        self.queued_animation_id = anim;
+        let mut k1 = 4;
+        if self.current_rotation != self.turn_direction && self.interacting_entity == -1 && self.degrees_to_turn != 0 {
+            k1 = 2;
+        }
+        if self.waypoint_count > 2 {
+            k1 = 6;
+        }
+        if self.waypoint_count > 3 {
+            k1 = 8;
+        }
+        if self.steps_delayed > 0 && self.waypoint_count > 1 {
+            k1 = 8;
+            self.steps_delayed -= 1;
+        }
+        if self.waypoint_ran[(self.waypoint_count - 1) as usize] {
+            k1 <<= 1;
+        }
+        if k1 >= 8 && self.queued_animation_id == self.walk_animation_id && self.run_animation_id != -1 {
+            self.queued_animation_id = self.run_animation_id;
+        }
+        if x1 < x2 {
+            self.x += k1;
+            if self.x > x2 {
+                self.x = x2;
+            }
+        } else if x1 > x2 {
+            self.x -= k1;
+            if self.x < x2 {
+                self.x = x2;
+            }
+        }
+        if y1 < y2 {
+            self.y += k1;
+            if self.y > y2 {
+                self.y = y2;
+            }
+        } else if y1 > y2 {
+            self.y -= k1;
+            if self.y < y2 {
+                self.y = y2;
+            }
+        }
+        if self.x == x2 && self.y == y2 {
+            self.waypoint_count -= 1;
+            if self.steps_remaining > 0 {
+                self.steps_remaining -= 1;
+            }
+        }
+    }
+
+    fn update_facing_direction(&mut self, tick: i32, animation_sequences: &[AnimationSequence]) {
+        if self.tick_end == tick
+            || self.animation == -1
+            || self.animation_delay != 0
+            || self.current_animation_duration + 1 > animation_sequences[self.animation as usize].get_frame_length(self.current_animation_frame)
+        {
+            let duration = self.tick_end - self.tick_start;
+            let time_passed = tick - self.tick_start;
+            let difference_start_x = self.start_x * 128 + self.boundary_dimension * 64;
+            let difference_start_y = self.start_y * 128 + self.boundary_dimension * 64;
+            let difference_end_x = self.end_x * 128 + self.boundary_dimension * 64;
+            let difference_end_y = self.end_y * 128 + self.boundary_dimension * 64;
+            self.x = (difference_start_x * (duration - time_passed) + difference_end_x * time_passed) / duration;
+            self.y = (difference_start_y * (duration - time_passed) + difference_end_y * time_passed) / duration;
+        }
+        self.steps_delayed = 0;
+        if self.direction == 0 {
+            self.turn_direction = 1024;
+        }
+        if self.direction == 1 {
+            self.turn_direction = 1536;
+        }
+        if self.direction == 2 {
+            self.turn_direction = 0;
+        }
+        if self.direction == 3 {
+            self.turn_direction = 512;
+        }
+        self.current_rotation = self.turn_direction;
+    }
+
+    fn update_position_tick(&mut self, tick: i32) {
+        let time_passed = self.tick_start - tick;
+        let difference_x = self.start_x * 128 + self.boundary_dimension * 64;
+        let difference_y = self.start_y * 128 + self.boundary_dimension * 64;
+        self.x += (difference_x - self.x) / time_passed;
+        self.y += (difference_y - self.y) / time_passed;
+        self.steps_delayed = 0;
+        if self.direction == 0 {
+            self.turn_direction = 1024;
+        }
+        if self.direction == 1 {
+            self.turn_direction = 1536;
+        }
+        if self.direction == 2 {
+            self.turn_direction = 0;
+        }
+        if self.direction == 3 {
+            self.turn_direction = 512;
         }
     }
 }

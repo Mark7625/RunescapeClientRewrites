@@ -98,6 +98,26 @@ impl World {
         self.players[LOCAL_PLAYER_ID].as_ref().unwrap()
     }
 
+    // Port of Client.updateNPCInstances()/the per-tick player-movement loop - calls
+    // Entity::process_movement for the local player, every tracked other player, and every
+    // tracked NPC. Driven once per real game tick (see GameScreen::tick), not once per render
+    // frame - Entity::process_walking_step's step size assumes that cadence.
+    pub fn process_entity_movement(&mut self, animation_sequences: &[crate::definition::AnimationSequence]) {
+        self.players[LOCAL_PLAYER_ID].as_mut().unwrap().entity.process_movement(self.tick, true, animation_sequences);
+        for i in 0..self.local_player_count {
+            let id = self.local_players[i] as usize;
+            if let Some(player) = self.players[id].as_mut() {
+                player.entity.process_movement(self.tick, false, animation_sequences);
+            }
+        }
+        for i in 0..self.npc_count {
+            let id = self.npc_ids[i] as usize;
+            if let Some(npc) = self.npcs[id].as_mut() {
+                npc.entity.process_movement(self.tick, false, animation_sequences);
+            }
+        }
+    }
+
     // Port of the opcode 73 handler's regionX/regionY half.
     pub fn set_region(&mut self, buffer: &mut Buffer) {
         let region_x = buffer.get_unsigned_le_short_a();

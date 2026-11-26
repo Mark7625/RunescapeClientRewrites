@@ -120,7 +120,7 @@ impl RenderState {
                 // the buffer is deliberately never cleared here - see GameScreen::draw.
                 if let Some(session) = &self.session {
                     let mut world = session.world.lock().unwrap();
-                    game_screen.tick(&world);
+                    game_screen.tick(&mut world);
                     game_screen.draw(&mut self.drawing_area, &mut world, self.arrow_left, self.arrow_right, self.arrow_up, self.arrow_down);
                 }
             } else if let Some(title_screen) = &mut self.title_screen {

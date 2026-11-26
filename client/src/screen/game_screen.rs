@@ -54,6 +54,7 @@ pub struct GameScreen {
     camera: Camera,
     region: Option<Region>,
     viewport_initialised: bool,
+    last_processed_game_tick: i32,
 
     viewport: DrawingArea,
     tab_image_producer: DrawingArea,
@@ -128,6 +129,7 @@ impl GameScreen {
             camera: Camera::new(),
             region: None,
             viewport_initialised: false,
+            last_processed_game_tick: -1,
             viewport,
             tab_image_producer: DrawingArea::new(190, 261),
             chatbox_image_producer: DrawingArea::new(479, 96),
@@ -171,9 +173,16 @@ impl GameScreen {
     // own copies, setting the matching dirty flag whenever something actually changed - the same
     // net effect as Java's packet handlers setting redrawTab/redrawChatbox/drawTabIcons directly,
     // just detected a frame later since packets land on a different thread.
-    pub fn tick(&mut self, world: &World) {
+    pub fn tick(&mut self, world: &mut World) {
         self.tick += 1;
         self.animation_time_passed += 1;
+
+        // Entity::process_walking_step's step size assumes one call per real game tick (world.tick,
+        // bumped once per opcode-81 packet), not once per render frame.
+        if world.tick != self.last_processed_game_tick {
+            self.last_processed_game_tick = world.tick;
+            world.process_entity_movement(&self.assets.animation_sequences);
+        }
 
         if self.tab_interface_ids != world.tab_interface_ids {
             self.tab_interface_ids = world.tab_interface_ids;
