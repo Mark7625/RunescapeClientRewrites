@@ -9,11 +9,11 @@ pub mod var_bit;
 pub mod varp;
 
 pub use animation_sequence::AnimationSequence;
-pub use entity_definition::EntityDefinitionIndex;
+pub use entity_definition::{EntityDefinition, EntityDefinitionIndex};
 pub use floor_definition::FloorDefinition;
-pub use game_object_definition::GameObjectDefinitionIndex;
+pub use game_object_definition::{GameObjectDefinition, GameObjectDefinitionIndex};
 pub use identity_kit::IdentityKit;
-pub use item_definition::ItemDefinitionIndex;
+pub use item_definition::{ItemDefinition, ItemDefinitionIndex};
 pub use spot_animation::SpotAnimation;
 pub use var_bit::VarBit;
 pub use varp::Varp;

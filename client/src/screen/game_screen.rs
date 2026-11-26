@@ -784,17 +784,16 @@ fn draw_item_names(target: &mut DrawingArea, items: &crate::definition::ItemDefi
         for column in 0..interface.width {
             if interface.inventory_item_id.get(slot).copied().unwrap_or(0) > 0 {
                 let item_id = interface.inventory_item_id[slot] - 1;
-                if let Some(item) = item_definition::get_definition(items, item_id) {
-                    let stack_size = interface.inventory_stack_size.get(slot).copied().unwrap_or(1);
-                    let name =
-                        if item.stackable || stack_size != 1 { format!("{}{}", item.name, format_amount(stack_size)) } else { item.name.clone() };
-                    let tile_x = x + column * (115 + interface.inventory_sprite_padding_column);
-                    let tile_y = y + row * (12 + interface.inventory_sprite_padding_row);
-                    if interface.text_centred {
-                        font.draw_centred_text_with_potential_shadow(target, &name, tile_x + interface.width / 2, tile_y, interface.colour_default, interface.text_shadowed);
-                    } else {
-                        font.draw_text_with_potential_shadow(target, &name, tile_x, tile_y, interface.colour_default, interface.text_shadowed);
-                    }
+                let item = items.get_definition(item_id);
+                let stack_size = interface.inventory_stack_size.get(slot).copied().unwrap_or(1);
+                let item_name = item.name.as_deref().unwrap_or("");
+                let name = if item.stackable || stack_size != 1 { format!("{item_name}{}", format_amount(stack_size)) } else { item_name.to_string() };
+                let tile_x = x + column * (115 + interface.inventory_sprite_padding_column);
+                let tile_y = y + row * (12 + interface.inventory_sprite_padding_row);
+                if interface.text_centred {
+                    font.draw_centred_text_with_potential_shadow(target, &name, tile_x + interface.width / 2, tile_y, interface.colour_default, interface.text_shadowed);
+                } else {
+                    font.draw_text_with_potential_shadow(target, &name, tile_x, tile_y, interface.colour_default, interface.text_shadowed);
                 }
             }
             slot += 1;

@@ -268,7 +268,7 @@ impl BootSequence {
                 let archive_config_ref = &archive_config;
                 std::thread::scope(|scope| {
                     let h_anim = scope.spawn(|| AnimationSequence::unpack_config(archive_config_ref));
-                    let h_object = scope.spawn(|| GameObjectDefinitionIndex::load(archive_config_ref));
+                    let h_object = scope.spawn(|| GameObjectDefinitionIndex::load(archive_config_ref, true));
                     let h_floor = scope.spawn(|| FloorDefinition::load(archive_config_ref));
                     let h_item = scope.spawn(|| ItemDefinitionIndex::load(archive_config_ref));
                     let h_entity = scope.spawn(|| EntityDefinitionIndex::load(archive_config_ref));

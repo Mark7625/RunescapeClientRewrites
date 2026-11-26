@@ -3,6 +3,7 @@ mod bench;
 mod boot;
 mod cache;
 mod censor;
+mod collection;
 mod definition;
 mod gfx;
 mod model;

@@ -1,5 +1,6 @@
 use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::model::Model;
 
 pub struct IdentityKit {
     pub part_id: i32,
@@ -59,5 +60,42 @@ impl IdentityKit {
                 _ => {}
             }
         }
+    }
+
+    pub fn body_model_cached(&self) -> bool {
+        match &self.model_ids {
+            None => true,
+            Some(ids) => ids.iter().all(|&id| Model::is_cached(id)),
+        }
+    }
+
+    // Port of IdentityKit.getBodyModel(). Java merges multiple sub-models via `new Model(count,
+    // models)`, which is skipped (unreachable while Model::get_model always returns None) - only
+    // the single-model case can produce anything once Model is real, same as Java's own
+    // `models.length == 1` shortcut.
+    pub fn get_body_model(&self) -> Option<Model> {
+        let ids = self.model_ids.as_ref()?;
+        if ids.len() != 1 {
+            return None;
+        }
+        let mut model = Model::get_model(ids[0])?;
+        for (colour, &original) in self.original_model_colours.iter().enumerate() {
+            if original == 0 {
+                break;
+            }
+            model.recolour(original, self.modified_model_colours[colour]);
+        }
+        Some(model)
+    }
+
+    pub fn head_model_cached(&self) -> bool {
+        self.head_model_ids.iter().all(|&id| id == -1 || Model::is_cached(id))
+    }
+
+    // Stub - the real getHeadModel() always merges headModelIds (up to 5 slots) via Model's
+    // multi-model constructor, with no single-model shortcut like get_body_model() has - so it's
+    // unconditionally unreachable while that constructor isn't ported.
+    pub fn get_head_model(&self) -> Option<Model> {
+        None
     }
 }

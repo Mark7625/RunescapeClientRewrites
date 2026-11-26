@@ -156,6 +156,16 @@ impl<'a> Buffer<'a> {
         s
     }
 
+    pub fn read_bytes(&mut self) -> Vec<u8> {
+        let start = self.position;
+        while self.data[self.position] != 10 {
+            self.position += 1;
+        }
+        let bytes = self.data[start..self.position].to_vec();
+        self.position += 1;
+        bytes
+    }
+
     pub fn init_bit_access(&mut self) {
         self.bit_position = self.position * 8;
     }

@@ -1,5 +1,6 @@
 use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::model::Model;
 
 pub struct SpotAnimation {
     pub id: i32,
@@ -63,5 +64,21 @@ impl SpotAnimation {
                 _ => {}
             }
         }
+    }
+
+    // Port of SpotAnimation.getModel(). Java also memoizes the result in a shared,
+    // all-spot-animations Cache keyed by id - dropped since nothing would ever be cached while
+    // Model::get_model always returns None (see collection.rs for the Cache type itself).
+    // `original_model_colours[0] != 0` (not `[colour]`) is a literal port of a quirk in the
+    // decompiled source - every colour slot is gated on whether the FIRST slot is set, not its
+    // own.
+    pub fn get_model(&self) -> Option<Model> {
+        let mut model = Model::get_model(self.model_id)?;
+        for colour in 0..6 {
+            if self.original_model_colours[0] != 0 {
+                model.recolour(self.original_model_colours[colour], self.modified_model_colours[colour]);
+            }
+        }
+        Some(model)
     }
 }
