@@ -1,3 +1,4 @@
+mod animation;
 mod audio;
 mod bench;
 mod boot;

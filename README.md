@@ -55,10 +55,10 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `GameObject.java` | 109 | `game_object.rs` | ✅ Ported | |
 | `collection/DoubleEndedQueue.java` | 109 | `collection.rs` | ✅ Ported | |
 | `Projectile.java` | 116 | `projectile.rs` | ✅ Ported | |
-| `screen/title/FlameColours.java` | 124 | `screen/flame_colours.rs` | 🟡 Needs re-audit | Believed complete from earlier work this session; not yet re-verified method-by-method under this pass |
+| `screen/title/FlameColours.java` | 124 | `screen/flame_colours.rs` | ✅ Ported | Re-audited method-by-method; all 5 methods present with matching logic |
 | `audio/SoundFilter.java` | 136 | `audio/sound_filter.rs` | ✅ Ported | `coefficient`/`invUnity` are instance fields here instead of Java's shared statics (see file comment) - behaviorally identical for the single-threaded sequential compute-then-read usage |
 | `definition/IdentityKit.java` | 143 | `definition/identity_kit.rs` | ✅ Ported | |
-| `Animation.java` | 151 | - | ⬜ Not started | Animation-frame archive decoder - skeletal-animation pipeline internals |
+| `Animation.java` | 151 | `animation.rs` | ✅ Ported | Java's shared `animations`/`opaque` statics become an owning `AnimationTable`; `animationSkins` becomes `Rc<Skins>` (shared reference, not Rust-implicit). No caller yet (`Client.java`/`Model.java`, both out of scope) but ported with real logic and unit-tested against hand-built archive bytes |
 | `definition/AnimationSequence.java` | 152 | `definition/animation_sequence.rs` | ✅ Ported | |
 | `audio/Effect.java` | 166 | `audio/effect.rs` | ✅ Ported | |
 | `RSSocket.java` | 174 | `rs_socket.rs` | ✅ Ported | Async ring-buffered writer (`Mutex<WriterState>` + `Condvar` + a drain thread) in place of Java's `synchronized`/`wait`/`notify`; verified with real loopback-socket tests. No caller in this port (`net/session.rs`/`net/login.rs` talk to `TcpStream` directly) |
