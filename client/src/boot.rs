@@ -600,7 +600,7 @@ impl BootSequence {
             Stage::FetchAnimations => {
                 let on_demand = self.on_demand.as_ref().unwrap();
                 let coords = [(47, 48), (48, 48), (49, 48), (47, 47), (48, 47), (48, 148)];
-                let mut map_cache = open_cache(&self.cache_dir, "main_file_cache.idx3", 4);
+                let mut map_cache = open_cache(&self.cache_dir, "main_file_cache.idx4", 5);
                 let mut requested = 0;
                 let mut fetched = 0;
                 for (x, y) in coords {
@@ -623,7 +623,7 @@ impl BootSequence {
                 StepOutcome::InProgress { percent: 96, label: "Starting game".into() }
             }
             Stage::FetchMaps => {
-                let mut midi_cache = open_cache(&self.cache_dir, "main_file_cache.idx4", 5);
+                let mut midi_cache = open_cache(&self.cache_dir, "main_file_cache.idx3", 4);
                 let fetched = midi_cache.decompress(0).is_some();
                 self.timer.record(100, "Midi fetched");
                 if let Some(assets) = &mut self.assets {

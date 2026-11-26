@@ -637,11 +637,13 @@ fn open_title_cache(cache_dir: &Path) -> FileCache {
     FileCache::new(data_file, index_file, 1)
 }
 
+// OnDemandFetcher's dataType order is [model, anim, midi, map] (see ondemand.rs's version_names/
+// crc_names) and caches[dataType+1] in Java, so maps are idx4/store5 - idx3/store4 is midi.
 fn open_map_cache(cache_dir: &Path) -> FileCache {
     use std::fs::OpenOptions;
     let data_file = OpenOptions::new().read(true).open(cache_dir.join("main_file_cache.dat")).expect("cache dat missing");
-    let index_file = OpenOptions::new().read(true).open(cache_dir.join("main_file_cache.idx3")).expect("cache idx3 missing");
-    FileCache::new(data_file, index_file, 4)
+    let index_file = OpenOptions::new().read(true).open(cache_dir.join("main_file_cache.idx4")).expect("cache idx4 missing");
+    FileCache::new(data_file, index_file, 5)
 }
 
 // On-demand file types (maps included) are stored gzip-compressed on top of FileCache's own
