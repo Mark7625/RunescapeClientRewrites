@@ -18,7 +18,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 |---|---:|---|---|---|
 | `Skills.java` | 13 | `skills.rs` | ✅ Ported | |
 | `VertexNormal.java` | 13 | `model.rs` | ✅ Ported | |
-| `OnDemandData.java` | 17 | `ondemand_data.rs` | ✅ Ported | Only meaningful alongside `OnDemandFetcher`'s live protocol (documented scope boundary), but complete on its own |
+| `OnDemandData.java` | 17 | `ondemand_data.rs` | ✅ Ported | Used by `OnDemandFetcher`'s live protocol (now ported, see below) |
 | `collection/Cacheable.java` | 18 | `collection.rs` (as `CacheableQueue`) | ✅ Ported | Arena-of-indices instead of raw intrusive pointers (see file comment); unit-tested |
 | `collection/Linkable.java` | 19 | `collection.rs` (as `LinkableHashMap`) | ✅ Ported | Same arena approach; unit-tested |
 | `scene/object/GroundItemTile.java` | 19 | `scene_object.rs` | ✅ Ported | |
@@ -83,7 +83,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `RSApplet.java` | 607 | - | ⬜ Not started / superseded | Java Applet lifecycle; `main.rs`'s winit event loop is the architectural equivalent, not a literal port |
 | `definition/ItemDefinition.java` | 610 | `definition/item_definition.rs` | ✅ Ported | |
 | `bzip2/Bzip2Decompressor.java` | 612 | `cache/bzip2.rs` | ✅ Ported | |
-| `OnDemandFetcher.java` | 715 | `ondemand.rs` (as `OnDemandInfo`) | 🟡 Split scope | The version/CRC/index parsing + pure in-memory queries (`start`, `fileCount`, `getAnimCount`, `getMapId`, `getModelId`, `midiIdEqualsOne`, `method564`) are ported. The live request/response protocol (`run`/`readData`/`closeRequest`/`checkReceived`/`handleFailed`/`method568`/`crcMatches`/`getNextNode`/`request`/`passiveRequest`/`setPriority`/`preloadMapSquares`) is a deliberate scope boundary, not an oversight: it's tightly coupled to a monolithic `Client` (per-type `FileCache` array, `loggedIn` flag, background thread) this port's split architecture has no equivalent of, and nothing calls it today since `boot.rs` does a one-shot bulk fetch instead of an ongoing on-demand connection |
+| `OnDemandFetcher.java` | 715 | `ondemand.rs` | ✅ Ported | Every method present, including the live request/response protocol (`run`/`readData`/`closeRequest`/`checkReceived`/`handleFailed`/`method568`/`crcMatches`/`getNextNode`/`request`/`passiveRequest`/`setPriority`/`preloadMapSquares`). `clientInstance`'s `caches`/`loggedIn`/`openSocket` are inlined directly onto the struct instead of a placeholder `Client`; the five `DoubleEndedQueue`/`CacheableQueue` fields become plain `Vec`/`VecDeque<OnDemandData>` (`collection.rs`'s arena only stores a bare id, not enough to carry the full struct); `synchronized` blocks are dropped since nothing spawns `run()` as a background thread. No caller today - `boot.rs` does a one-shot bulk fetch instead of an ongoing on-demand connection - same as several other fully-ported-but-unused classes in this table |
 | `definition/GameFont.java` | 888 | `gfx/game_font.rs` | ✅ Ported | |
 
 ### Classes over 900 lines (listed, not in scope for the 1:1 pass above)
