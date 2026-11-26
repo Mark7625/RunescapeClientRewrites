@@ -21,6 +21,9 @@ pub struct Model {
 impl Model {
     pub fn render_single(&self, _rotation_y: i32, _rotation_z: i32, _rotation_x_w: i32, _translation_x: i32, _translation_y: i32, _translation_z: i32) {}
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_at_point(&self, _i: i32, _j: i32, _k: i32, _l: i32, _i1: i32, _j1: i32, _z: i32, _y: i32, _uid: i32) {}
+
     // Model.getModel()/Model.isCached() - always "nothing loaded yet" since there's no on-demand
     // model cache behind this stub.
     pub fn get_model(_id: i32) -> Option<Model> {
@@ -77,4 +80,49 @@ impl Model {
     pub fn replace_with_model(&mut self, _model: &Model, _flag: bool) {}
 
     pub fn mix_animation_frames(&mut self, _flow_control: Option<&[i32]>, _frame_id_2: i32, _frame_id_1: i32) {}
+}
+
+// Port of VertexNormal.java - a single vertex's averaged face-normal + magnitude, used by
+// Model's (unported) Gouraud-shading lighting pass. Pure data, no behavior of its own.
+#[derive(Default, Clone, Copy)]
+pub struct VertexNormal {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub magnitude: i32,
+}
+
+// Port of Animable.java - the shared base every renderable world object (Item, GameObject,
+// StationaryGraphic, Projectile, the root-package NPC/Player, ...) extends in Java for its
+// getRotatedModel()/renderAtPoint() pair. This port doesn't use Rust trait inheritance for that
+// relationship (see each concrete type's own get_rotated_model/get_child_model method instead,
+// already ported directly on item.rs/game_object.rs/stationary_graphic.rs/projectile.rs/
+// net::Npc/net::Player) - retrofitting a shared trait across all of them for a method that's
+// otherwise a direct passthrough would be a structural change with no behavioral upside. Kept as
+// its own standalone type for the fields/method Java actually declares on this class itself.
+pub struct Animable {
+    pub vertex_normals: Vec<VertexNormal>,
+    pub model_height: i32,
+}
+
+impl Default for Animable {
+    fn default() -> Self {
+        Animable { vertex_normals: Vec::new(), model_height: 1000 }
+    }
+}
+
+impl Animable {
+    // Stub - the real getRotatedModel() is abstract in Java (overridden per concrete subclass);
+    // nothing constructs a bare Animable; see the concrete types' own methods instead.
+    pub fn get_rotated_model(&self) -> Option<Model> {
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_at_point(&mut self, i: i32, j: i32, k: i32, l: i32, i1: i32, j1: i32, z: i32, y: i32, uid: i32) {
+        if let Some(model) = self.get_rotated_model() {
+            self.model_height = model.model_height;
+            model.render_at_point(i, j, k, l, i1, j1, z, y, uid);
+        }
+    }
 }

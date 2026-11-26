@@ -86,6 +86,10 @@ impl SoundFilter {
         self.pair_count[direction] * 2
     }
 
+    // Java's `3.141593F` literal is deliberately truncated, not the real value of pi - kept
+    // exact rather than swapped for std::f32::consts::PI, which would be a real (if tiny)
+    // behavioral change.
+    #[allow(clippy::approx_constant)]
     fn normalise(&self, alpha: f32) -> f32 {
         let f = 32.7032 * 2f32.powf(alpha);
         (f * 3.141593) / 11025.0
