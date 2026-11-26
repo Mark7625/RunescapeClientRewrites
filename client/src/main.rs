@@ -26,7 +26,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Icon, Window, WindowId};
 
 use gfx::DrawingArea;
 use screen::TitleScreen;
@@ -107,7 +107,8 @@ impl ApplicationHandler for App {
         let attributes = Window::default_attributes()
             .with_title("Jagex")
             .with_inner_size(winit::dpi::LogicalSize::new(WIDTH as f64, HEIGHT as f64))
-            .with_resizable(false);
+            .with_resizable(false)
+            .with_window_icon(load_icon());
         let window = Rc::new(event_loop.create_window(attributes).unwrap());
 
         let context = Context::new(window.clone()).unwrap();
@@ -184,6 +185,13 @@ impl ApplicationHandler for App {
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
+}
+
+fn load_icon() -> Option<Icon> {
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon.png"));
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    Icon::from_rgba(image.into_raw(), width, height).ok()
 }
 
 fn key_to_character(key: &Key, text: Option<&str>) -> Option<i32> {
