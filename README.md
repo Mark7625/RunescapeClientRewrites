@@ -83,7 +83,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `RSApplet.java` | 607 | - | ⬜ Not started / superseded | Java Applet lifecycle; `main.rs`'s winit event loop is the architectural equivalent, not a literal port |
 | `definition/ItemDefinition.java` | 610 | `definition/item_definition.rs` | ✅ Ported | |
 | `bzip2/Bzip2Decompressor.java` | 612 | `cache/bzip2.rs` | ✅ Ported | |
-| `OnDemandFetcher.java` | 715 | - | ⬜ Not started | Live post-boot on-demand network fetcher; only the bulk boot-time fetch (`boot.rs`) exists |
+| `OnDemandFetcher.java` | 715 | `ondemand.rs` (as `OnDemandInfo`) | 🟡 Split scope | The version/CRC/index parsing + pure in-memory queries (`start`, `fileCount`, `getAnimCount`, `getMapId`, `getModelId`, `midiIdEqualsOne`, `method564`) are ported. The live request/response protocol (`run`/`readData`/`closeRequest`/`checkReceived`/`handleFailed`/`method568`/`crcMatches`/`getNextNode`/`request`/`passiveRequest`/`setPriority`/`preloadMapSquares`) is a deliberate scope boundary, not an oversight: it's tightly coupled to a monolithic `Client` (per-type `FileCache` array, `loggedIn` flag, background thread) this port's split architecture has no equivalent of, and nothing calls it today since `boot.rs` does a one-shot bulk fetch instead of an ongoing on-demand connection |
 | `definition/GameFont.java` | 888 | `gfx/game_font.rs` | ✅ Ported | |
 
 ### Classes over 900 lines (listed, not in scope for the 1:1 pass above)
