@@ -1,10 +1,5 @@
-// Ports of the scene::object package's tiny scene-placement records (GroundDecoration.java,
-// GroundItemTile.java, WallDecoration.java, Wall.java) plus InteractiveObject.java. Each one
-// just records a position plus a reference to the thing actually drawn there - Java's `Animable`
-// is a polymorphic 3D-renderable (Model, Player, NPC, a GameObject wrapper, ...); since nothing
-// yet owns the real scene graph that would populate these (WorldController/Region - see
-// AGENTS.md), the renderable slot is `Option<()>` for now, matching the placeholder convention
-// scene.rs already uses for WorldController's own unpopulated arrays.
+// Ports of the scene::object package's tiny scene-placement records. `renderable` is
+// `Option<()>` since nothing constructs these yet (object placement not ported).
 
 #[derive(Clone)]
 pub struct GroundDecoration {

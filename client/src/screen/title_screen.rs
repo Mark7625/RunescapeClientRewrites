@@ -411,12 +411,7 @@ impl TitleScreen {
         blit_buffer(drawing_area, &self.flame_right_buffer, 637, 0, 128, 265);
     }
 
-    // Port of drawLoadingText(gameGraphics, percentage, text) - the progress-bar screen shown
-    // while the cache/archives are still loading, drawn into the same login-box region
-    // drawLoginScreen uses (loginBoxLeftBackgroundTile in Java, the BOX_X/BOX_Y-offset region of
-    // the shared drawing_area here). Java's welcomeScreenRaised/drawFlames+drawTiles tail (a
-    // one-shot catch-up redraw after the applet's AWT frame gets reshown) has no equivalent here
-    // since this port redraws the whole screen unconditionally every frame.
+    // Port of drawLoadingText(gameGraphics, percentage, text).
     pub fn draw_loading_text(&mut self, drawing_area: &mut DrawingArea, percentage: i32, text: &str) {
         let loading_bar_height = Y / 2 - 18 - 20;
         self.font_bold.draw_centred_text(

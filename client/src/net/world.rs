@@ -45,11 +45,8 @@ pub struct World {
     // shared tree, matching Java's single static RSInterface.cache array.
     pub rs_interfaces: Vec<RSInterface>,
 
-    // Opcode 73's regionX/regionY - the player's position in 8-tile-sector units (matches
-    // Client.java's own field names/units). `region_dirty` is this port's stand-in for Java's
-    // "regionX == playerRegionX && regionY == playerRegionY && loadingStage == 2" dedup check in
-    // the packet handler - set true only when the region actually changed, picked up and
-    // cleared by whatever drives region loading (see GameScreen).
+    // Opcode 73's regionX/regionY (8-tile-sector units). region_dirty is set only when the
+    // region actually changed, and cleared by whatever drives region loading (see GameScreen).
     pub region_x: i32,
     pub region_y: i32,
     pub region_dirty: bool,
@@ -101,11 +98,7 @@ impl World {
         self.players[LOCAL_PLAYER_ID].as_ref().unwrap()
     }
 
-    // Port of the opcode 73 handler's regionX/regionY half (Client.java, inside the big
-    // packetOpcode==73||241 branch) - just the "did the region actually change" dedup and field
-    // update; the construct-map (opcode 241) and loadingStage/baseX/baseY/UI-loading-text side
-    // effects are Client-god-object state this port's split architecture doesn't have (see
-    // AGENTS.md) - region loading itself is driven from GameScreen off `region_dirty`.
+    // Port of the opcode 73 handler's regionX/regionY half.
     pub fn set_region(&mut self, buffer: &mut Buffer) {
         let region_x = buffer.get_unsigned_le_short_a();
         let region_y = buffer.get_unsigned_le_short();

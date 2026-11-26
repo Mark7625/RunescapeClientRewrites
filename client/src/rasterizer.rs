@@ -230,11 +230,7 @@ impl Rasterizer {
         rgb
     }
 
-    // Port of Rasterizer.drawShadedTriangle() - a sorted-scanline gouraud triangle fill. `z_a`/
-    // `z_b`/`z_c` are packed-HSL colour values (not depth), one per vertex, interpolated per
-    // scanline exactly like x. Kept close to Java's own variable names (j2/k2/l2/i3/j3/k3,
-    // x_a/x_b/x_c, ...) rather than renamed, since this is dense fixed-point edge-walking code
-    // where a transcription slip would silently corrupt pixels rather than panic.
+    // Port of Rasterizer.drawShadedTriangle() - z_a/z_b/z_c are packed-HSL colours, not depth.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_shaded_triangle(
         &self,
@@ -668,11 +664,8 @@ impl Rasterizer {
         }
     }
 
-    // Port of Rasterizer.method375() - the per-scanline span filler drawShadedTriangle calls.
-    // Java gates this on a `textured` static flag, but that flag is initialised `true` and never
-    // reassigned anywhere in the whole client (confirmed - it's not a parameter, just a
-    // permanently-true switch left over from development), so the `!textured` branch is
-    // unreachable dead code in Java itself; only the always-taken branch is ported here.
+    // Port of Rasterizer.method375() - Java's `textured` flag is always true, so only that
+    // branch is ported (the `!textured` branch is dead code in Java itself).
     fn fill_shaded_span(&self, drawing_area: &mut DrawingArea, row: i32, mut l: i32, mut i1: i32, mut j1: i32, k1: i32) {
         let mut pointer;
         let mut l1: i32;

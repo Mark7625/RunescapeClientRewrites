@@ -1,10 +1,5 @@
-// Port of RSSocket.java - a TCP socket wrapper with an async ring-buffered writer: write()
-// enqueues bytes and (on the first call) spawns a background thread that drains the buffer to
-// the real socket, so callers never block on a slow/stalled write. Java uses
-// synchronized/wait/notify on `this`; ported with Mutex<WriterState> + Condvar, Rust's direct
-// equivalent. No caller in this port (session.rs/login.rs talk to TcpStream directly instead -
-// see AGENTS.md/README.md), but verified with a real loopback-socket test since getting
-// Condvar-based producer/consumer logic subtly wrong is an easy way to deadlock or drop bytes.
+// Port of RSSocket.java - an async ring-buffered TCP writer (Mutex<WriterState> + Condvar in
+// place of Java's synchronized/wait/notify).
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Condvar, Mutex};

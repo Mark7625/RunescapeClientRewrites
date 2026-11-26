@@ -223,14 +223,8 @@ impl GameScreen {
         self.redraw_chatbox = true;
     }
 
-    // Port of Client.loadRegion() - minus object/wall placement (loadObjectBlock, out of
-    // scope - see AGENTS.md/README.md) and minus the instanced/"construct map" path (opcode
-    // 241's loadGeneratedMap branch), since nothing in this port sends that packet. Also a
-    // deliberate simplification vs. the real client: Java reuses one persistent Region/
-    // vertexHeights pair across every region load (so areas outside the newly-loaded map
-    // squares keep their *previous* region's stale heights); this port only keeps one Region
-    // alive across loads too (via `self.region`), but on the very first load its heights start
-    // at 0 rather than "whatever a prior session loaded", since there is no prior session.
+    // Port of Client.loadRegion(), minus object/wall placement and the instanced/construct-map
+    // path (opcode 241, never sent in this port).
     fn load_region(&mut self, region_x: i32, region_y: i32, plane: i32) {
         let base_x = (region_x - 6) * 8;
         let base_y = (region_y - 6) * 8;
@@ -309,10 +303,7 @@ impl GameScreen {
             self.camera.set_standard_camera_position(local_x, local_y, world.plane, &region.render_rule_flags, &region.vertex_heights, key_left, key_right, key_up, key_down);
             self.camera.update_eye_position(&sine, &cosine, world.plane, &region.render_rule_flags, &region.vertex_heights);
             self.assets.rasterizer.set_bounds(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
-            // Unlike Java's persistent AWT canvas (never cleared since fully-loaded terrain
-            // always covers every viewport pixel), this pass only loads the map squares inside
-            // the player's immediate region - clearing first avoids stale pixels showing through
-            // wherever terrain hasn't been loaded yet.
+            // Clear first - unlike Java's canvas, terrain here doesn't cover every pixel yet.
             self.viewport.clear();
             self.assets.world_controller.render(
                 &mut self.assets.rasterizer,

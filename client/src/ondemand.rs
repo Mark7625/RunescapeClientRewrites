@@ -1,38 +1,4 @@
-// Port of OnDemandFetcher.java. The config/index parsing and pure in-memory queries
-// (start/fileCount/getAnimCount/getMapId/getModelId/midiIdEqualsOne/method564) have real
-// callers in this port (boot.rs's bulk fetch). The live request/response protocol below
-// (run/readData/closeRequest/checkReceived/handleFailed/method568/crcMatches/getNextNode/
-// request/passiveRequest/setPriority/preloadMapSquares) does not - boot.rs does a one-shot bulk
-// fetch instead of an ongoing on-demand connection - but is ported with full real logic anyway,
-// same as the Model-dependent rendering methods elsewhere in this port.
-//
-// Java's `clientInstance` field threads a reference to the monolithic `Client` god-object
-// through nearly every method here, for exactly three things: the per-data-type `FileCache`
-// array (`clientInstance.caches`), the `loggedIn` flag, and `openSocket()`. This port has no
-// `Client` struct to reference, so those three are inlined directly onto `OnDemandFetcher`
-// itself (`caches`, `logged_in`, a plain `TcpStream::connect`) rather than inventing a
-// placeholder `Client`.
-//
-// Java's five `DoubleEndedQueue`/`CacheableQueue` fields (requested/passiveRequests/complete/
-// unrequested/mandatoryRequests/nodeSubList) hold intrusive references to the *same* OnDemandData
-// object across two independent linked-list memberships at once (Linkable for the first five,
-// Cacheable for nodeSubList) - that aliasing is why Java needs an intrusive list instead of plain
-// collections. This port's `collection.rs` arena only stores a bare `i64` id per node (sufficient
-// for the classes that actually share cross-type intrusive membership), which can't hold
-// OnDemandData's extra fields - so these queues are instead plain `Vec`/`VecDeque<OnDemandData>`
-// (ownership transfers between them on each life-cycle transition, replacing "unlink from one
-// list, link into another") plus a `Vec<(data_type, id)>` for nodeSubList's membership-only role
-// (dedup check + count + removal-by-match, never needs the full struct).
-//
-// Java's `synchronized` blocks on those queues exist because `run()` is meant to execute on its
-// own background thread while the other methods are called from the main/client thread. Nothing
-// in this port spawns `run()` (no caller - see above), so there's no concurrent access to guard
-// against; the locks are omitted rather than faked, consistent with this port's existing
-// "shared Java statics become plain fields when the real caller is strictly sequential" pattern.
-//
-// `InputStream.available()` (a non-blocking "how many bytes are ready" count) has no direct Rust
-// std equivalent; `TcpStream::peek` on a non-blocking socket is the closest real equivalent (an
-// actual byte count, not a guess) and is what `available()` below uses.
+// Port of OnDemandFetcher.java.
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -193,12 +159,7 @@ impl OnDemandFetcher {
         }
     }
 
-    // Java's `new OnDemandFetcher()` constructor on its own, before start() has parsed anything
-    // into it - a real, meaningful state Java objects pass through too (every array/collection
-    // field starts null/empty). Used only as GameAssets's placeholder value during the brief
-    // window in boot.rs between GameAssets being constructed and start() actually running (see
-    // boot.rs's Stage::AllocateSceneArrays/FetchMaps split) - always replaced with the real
-    // start()ed value before boot finishes, so nothing ever calls get_map_id/etc. on this.
+    // Placeholder used by boot.rs until start() runs - never the final value.
     pub fn empty() -> Self {
         OnDemandFetcher {
             versions: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],

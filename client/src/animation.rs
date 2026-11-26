@@ -1,16 +1,5 @@
-// Port of Animation.java - the skeletal-animation-frame archive decoder. Its only callers
-// (Client.java, Model.java) are both out-of-scope 900+-line classes, so nothing in this port
-// drives it yet, but it's ported with full real logic anyway, same as the other
-// Model-pipeline-adjacent classes in this port.
-//
-// Java holds `animations`/`opaque` as class-static fields shared across every Animation
-// instance; this port moves them into an explicit `AnimationTable` the (not-yet-existing) caller
-// would own, consistent with this port's "shared Java statics become an owning struct/instance
-// field" convention used elsewhere (see model.rs, definition/*_index.rs).
-//
-// Java's `animationSkins` field is a plain shared reference to the one `Skins` instance parsed
-// per archive entry, aliased across every Animation decode() produces from it; ported as
-// `Rc<Skins>` since Rust has no implicit shared-ownership references.
+// Port of Animation.java. `animations`/`opaque` (Java statics) become an owning AnimationTable;
+// `animationSkins` becomes Rc<Skins> (shared reference).
 use std::rc::Rc;
 
 use crate::cache::buffer::Buffer;

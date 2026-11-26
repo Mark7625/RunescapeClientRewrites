@@ -1,21 +1,9 @@
-// Port of Client.java's real in-game camera: setCameraPosition/setStandardCameraPosition. Java
-// keeps this state as a mix of static and instance fields directly on Client; this port moves
-// them into their own Camera struct (same "shared statics become an owning struct" convention
-// as model.rs/animation.rs), since there's no Client god-object to hang them off of here.
-//
-// Not ported: the idle-wobble randomisation (cameraRandomisationH/V/A), scripted CS2 camera
-// shake/cutscene channels (customCameraActive, setCutsceneCamera), and scroll/zoom input (the
-// real 317 client has none - confirmed by grep, distance from the pivot is purely a function of
-// pitch). Arrow-key rotate/tilt is the only input this client version actually has.
+// Port of Client.java's real in-game camera: setCameraPosition/setStandardCameraPosition.
+// Not ported: idle-wobble randomisation, CS2 camera shake/cutscenes, scroll/zoom (none exist).
 pub struct Camera {
     pub camera_position_x: i32,
-    // Java's cameraPositionY/cameraPositionZ - despite the field names, WorldController's own
-    // rendering math (renderPlainTile et al.) subtracts cameraPositionY from map-Y tile
-    // coordinates and cameraPositionZ from vertex *heights* - i.e. Y holds the map-plane
-    // position and Z holds the altitude, the reverse of what the names suggest. Kept under
-    // Java's exact field names rather than renaming, since every caller elsewhere in this port
-    // (WorldController::render) already expects the same x/y/z argument order Client.java
-    // passes verbatim.
+    // Despite the names, cameraPositionY holds map-plane position and cameraPositionZ holds
+    // altitude - the reverse of what they suggest (see WorldController::render_plain_tile).
     pub camera_position_y: i32,
     pub camera_position_z: i32,
     pub camera_vertical_rotation: i32,

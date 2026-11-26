@@ -157,10 +157,7 @@ impl Region {
                     let positive_x = x + 5;
                     if positive_x >= 0 && positive_x < self.region_size_x {
                         let floor_id = self.underlay_floor_ids[_plane as usize][positive_x as usize][y as usize] & 0xff;
-                        // floor_id > floor_definitions.len() guard - Rust-only, no Java
-                        // equivalent (see load_terrain_tile's buffer-bounds guards for why: this
-                        // port tolerates malformed/truncated local test-cache terrain data
-                        // rather than crashing on it).
+                        // Rust-only bounds guard against truncated test-cache data.
                         if floor_id > 0 && (floor_id as usize) <= floor_definitions.len() {
                             let definition = &floor_definitions[(floor_id - 1) as usize];
                             self.blended_hue[y as usize] += definition.hue;
@@ -218,10 +215,7 @@ impl Region {
                             }
                             let underlay_floor_id = self.underlay_floor_ids[_plane as usize][x as usize][y as usize] & 0xff;
                             let mut overlay_floor_id = self.overlay_floor_ids[_plane as usize][x as usize][y as usize] & 0xff;
-                            // Rust-only guard (see load_terrain_tile's buffer-bounds guards):
-                            // treat an out-of-range floor id from malformed/truncated local
-                            // test-cache terrain data the same as "no overlay" instead of
-                            // indexing floor_definitions out of bounds.
+                            // Rust-only bounds guard against truncated test-cache data.
                             if overlay_floor_id as usize > floor_definitions.len() {
                                 overlay_floor_id = 0;
                             }
@@ -720,11 +714,7 @@ impl Region {
         if tile_x >= 0 && tile_x < 104 && tile_y >= 0 && tile_y < 104 {
             self.render_rule_flags[tile_z as usize][tile_x as usize][tile_y as usize] = 0;
             loop {
-                // Rust-only guard, no Java equivalent: Java's Buffer would throw
-                // ArrayIndexOutOfBoundsException on a short/malformed terrain block and crash
-                // the whole client; abandoning this tile's parse early instead matches this
-                // port's established "don't crash on bad/edge-case data" convention (see
-                // envelope.rs's phase_count==0 guard).
+                // Rust-only guard against truncated terrain data (Java would crash here).
                 if stream.position >= stream.data.len() {
                     return;
                 }

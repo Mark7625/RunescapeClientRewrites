@@ -78,9 +78,7 @@ struct RenderState {
     idle_ticks: i32,
     last_player_count: usize,
     last_npc_count: usize,
-    // Held-state for the 4 camera-rotate arrow keys (RSApplet.java's keyStatus[1..4]) - unlike
-    // handle_character's single-press text input, Camera::set_standard_camera_position needs to
-    // know whether a key is currently held down every tick, not just when it was first pressed.
+    // Held-state for the 4 camera-rotate arrow keys (RSApplet.java's keyStatus[1..4]).
     arrow_left: bool,
     arrow_right: bool,
     arrow_up: bool,

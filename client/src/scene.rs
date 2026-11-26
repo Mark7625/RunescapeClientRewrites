@@ -4,10 +4,7 @@ use crate::culling_cluster::CullingCluster;
 use crate::scene_object::InteractiveObject;
 use crate::scene_tile::{PlainTile, ShapedTile, Tile};
 
-// Port of CollisionMap.java - a per-region grid of movement-blocking bitflags (one int per
-// tile), rebuilt whenever objects/walls are placed or removed from the scene. insetX/insetY are
-// always 0 for the single-region constructor Java itself ever calls, but kept as real fields
-// (not folded away) since every mark/unmark method subtracts them from world coordinates.
+// Port of CollisionMap.java.
 pub struct CollisionMap {
     inset_x: i32,
     inset_y: i32,
@@ -596,22 +593,8 @@ impl CollisionMap {
     }
 }
 
-// Port of scene::WorldController.java's terrain/camera/traversal pipeline - the object/wall/
-// decoration/entity placement methods (addWall, addEntityB, shadeModels's real work via
-// mergeNormals, etc.) are a separate, later pass (see AGENTS.md/README.md): nothing in this port
-// yet calls them, so `Tile.wall`/`wall_decoration`/`entity_count` stay permanently None/0, which
-// makes every branch below that depends on them unreachable - the traversal/occlusion logic
-// around those branches is still ported in full and for real, consistent with this port's
-// "port the real logic, bottom out at an inert leaf" convention used throughout.
-//
-// Java's `vertexHeights` is a reference the constructor stores once and every method after reads
-// from; in this port `Region` remains the sole owner of that array (see region.rs), so
-// WorldController methods that need it (render_plain_tile, is_tile_occluded and friends) take it
-// as an explicit `&[Vec<Vec<i32>>]` parameter instead of holding a second reference/copy.
-//
-// Mouse-tile-picking (Java's request2DTrace/clickedTileX/clickedTileY/isMouseWithinTriangle) is
-// not ported - it's genuinely a separate feature (UI click-to-walk) from "render terrain with a
-// camera", not something this pass's callers exercise yet.
+// Port of scene::WorldController.java. Object/wall/entity placement (addWall, addEntityB, ...)
+// is a separate, later pass, so Tile.wall/entity_count stay None/0 for now.
 pub struct WorldController {
     map_size_z: i32,
     map_size_x: i32,
@@ -654,11 +637,7 @@ pub struct WorldController {
 
     culling_clusters: Vec<Vec<CullingCluster>>,
     culling_cluster_pointer: [i32; 4],
-    // Java's processedCullingClusters holds direct references into `cullingClusters[plane]`,
-    // mutated in place by process_culling with that frame's camera-relative fields then read
-    // back by is_point_occluded - ported as indices into culling_clusters[plane] instead of
-    // aliased references, since process_culling always fully recomputes this list (and the
-    // per-cluster fields it writes) before anything reads it each frame.
+    // Indices into culling_clusters[plane] - Java holds direct references instead.
     processed_culling_clusters: Vec<usize>,
 
     tile_list: VecDeque<(i32, i32, i32)>,
@@ -1353,10 +1332,7 @@ impl WorldController {
         let screen_y_c = rasterizer.centre_y + ((z_d << 9) / y_c);
         rasterizer.alpha = 0;
 
-        // Texture/lowMemory-tint paths (Java's drawTexturedTriangle / textureRGB mix) are not
-        // ported in this pass - see AGENTS.md/README.md scope note; only the gouraud (colour !=
-        // 0xbc614e) path is live. A `plain_tile.texture != -1` tile just doesn't draw a textured
-        // triangle here yet.
+        // Textured fill (drawTexturedTriangle) not ported yet - only gouraud draws.
         if (screen_x_d - screen_x_c) * (screen_y_b - screen_y_c) - (screen_y_d - screen_y_c) * (screen_x_b - screen_x_c) > 0 {
             rasterizer.restrict_edges = screen_x_d < 0 || screen_x_c < 0 || screen_x_b < 0 || screen_x_d > drawing_area.center_x || screen_x_c > drawing_area.center_x || screen_x_b > drawing_area.center_x;
             if plain_tile.texture == -1 && plain_tile.colour_d != 0xbc614e {
@@ -1522,11 +1498,7 @@ impl WorldController {
         }
     }
 
-    // Java's shadeModels - real per-model Gouraud-normal lighting (method306/method307/
-    // mergeNormals), left genuinely unreached in this port: it only ever finds work via
-    // `Tile.wall`/`entity_count`/`ground_decoration`, which nothing populates yet (no
-    // object-placement pass - see module doc). The scan itself is ported for real so the loop
-    // structure matches Java exactly once that pass exists.
+    // Port of shadeModels - unreachable until object placement exists (mergeNormals etc.).
     pub fn shade_models(&mut self, _x: i32, _y: i32, _z: i32) {
         for z in 0..self.map_size_z {
             for x in 0..self.map_size_x {
@@ -1642,12 +1614,7 @@ impl WorldController {
         }
     }
 
-    // Java's private renderTile(Tile, boolean) - the BFS-ish traversal/occlusion-propagation
-    // driver. `tile_list` holds (z,x,y) tile_array coordinates in place of Java's
-    // DoubleEndedQueue<Tile> (see struct doc). Wall/wallDecoration/entity branches are ported in
-    // full but unreachable given this port's all-None/zero object-placement state (see module
-    // doc) - `flag1`/`groundTile.wall`/etc. mirror Java's own variable names since this is a
-    // dense, easy-to-mis-transcribe traversal.
+    // Port of the private renderTile(Tile, boolean) traversal.
     #[allow(clippy::too_many_arguments)]
     fn walk_tile(&mut self, rasterizer: &mut crate::rasterizer::Rasterizer, drawing_area: &mut crate::gfx::DrawingArea, vertex_heights: &[Vec<Vec<i32>>], z: i32, x: i32, y: i32, mut flag: bool) {
         self.tile_list.push_back((z, x, y));
@@ -1720,10 +1687,7 @@ impl WorldController {
                                 self.render_shaped_tile(rasterizer, drawing_area, shaped_tile, self.curve_sine_x, self.curve_cosine_x, self.curve_sine_y, self.curve_cosine_y);
                             }
                         }
-                        // wall/entity renderAtPoint calls on tile_below omitted - Animable's
-                        // render_at_point is a real stub leaf already (see model.rs), but
-                        // tile_below's wall/entities are always None given this port's
-                        // object-placement scope (see module doc), so there's nothing to call.
+                        // wall/entity renderAtPoint calls on tile_below omitted - always None.
                     }
 
                     let plain = self.tile_at(gz, gx, gy).as_ref().unwrap().plain_tile.clone();
@@ -1738,11 +1702,7 @@ impl WorldController {
                         }
                     }
 
-                    // Wall/wallDecoration draw + wallCullDirection bookkeeping (Java's j1/j2
-                    // lookup-table block) omitted here: `groundTile.wall`/`wall_decoration` are
-                    // always None (no object-placement pass yet - see module doc), so this
-                    // entire block is unreachable; Java's anIntArray478-484 lookup tables are
-                    // likewise never indexed in this port.
+                    // Wall/wallDecoration draw + wallCullDirection bookkeeping omitted - unreachable.
 
                     let size_or = self.tile_at(gz, gx, gy).as_ref().unwrap().interactive_objects_size_or;
                     if size_or != 0 {
@@ -1762,12 +1722,7 @@ impl WorldController {
                 }
             }
 
-            // wallCullDirection re-draw + entity depth-sort (Java's `if (groundTile.
-            // wallCullDirection != 0)` and `if (groundTile.drawEntities)` blocks) omitted: both
-            // are gated on real walls/entities existing, which this port's tiles never have (see
-            // module doc) - `wall_cull_direction` and `entity_count` stay 0 for every tile, so
-            // both blocks are unreachable.
-
+            // wallCullDirection re-draw + entity depth-sort omitted - unreachable.
             let (visible, wall_cull_direction) = {
                 let t = self.tile_at(gz, gx, gy).as_ref().unwrap();
                 (t.visible, t.wall_cull_direction)
