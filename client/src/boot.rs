@@ -10,7 +10,7 @@ use crate::definition::{
     AnimationSequence, EntityDefinitionIndex, FloorDefinition, GameObjectDefinitionIndex, IdentityKit, ItemDefinitionIndex, SpotAnimation, VarBit, Varp,
 };
 use crate::gfx::{DrawingArea, GameFont, IndexedImage, Minimap, Sprite};
-use crate::ondemand::OnDemandInfo;
+use crate::ondemand::OnDemandFetcher;
 use crate::rasterizer::Rasterizer;
 use crate::rs_interface::{self, RSInterface};
 use crate::scene::{CollisionMap, WorldController};
@@ -142,7 +142,7 @@ pub struct BootSequence {
     archive_wordenc: Option<Archive>,
     archive_sounds: Option<Archive>,
     archive_versions: Option<Archive>,
-    on_demand: Option<OnDemandInfo>,
+    on_demand: Option<OnDemandFetcher>,
 
     tile_flags: Vec<u8>,
     vertex_heights: Vec<i32>,
@@ -523,7 +523,7 @@ impl BootSequence {
             }
             Stage::UnpackMedia => {
                 let archive_versions = self.archive_versions.take().expect("versionlist archive missing");
-                let on_demand = OnDemandInfo::parse(&archive_versions);
+                let on_demand = OnDemandFetcher::start(&archive_versions);
                 self.timer.record(83, "Versionlist parsed");
                 self.on_demand = Some(on_demand);
                 self.stage = Stage::LoadVersionList;
@@ -573,7 +573,7 @@ impl BootSequence {
             }
             Stage::FetchModels => {
                 let on_demand = self.on_demand.as_ref().unwrap();
-                let anim_count = on_demand.anim_count as usize;
+                let anim_count = on_demand.get_anim_count();
                 let cache_dir = &self.cache_dir;
 
                 // Each local-cache lookup only reads, so split the index range across threads,
