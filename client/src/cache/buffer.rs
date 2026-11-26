@@ -124,6 +124,12 @@ impl<'a> Buffer<'a> {
         ((self.data[p] as i32) << 8) + ((self.data[p + 1] as i32 - 128) & 0xff)
     }
 
+    pub fn get_unsigned_short_a(&mut self) -> i32 {
+        let p = self.position;
+        self.position += 2;
+        ((self.data[p + 1] as i32) << 8) + ((self.data[p] as i32 - 128) & 0xff)
+    }
+
     pub fn get_smart_a(&mut self) -> i32 {
         if (self.data[self.position] as i32) < 128 {
             self.get_unsigned_byte() - 64

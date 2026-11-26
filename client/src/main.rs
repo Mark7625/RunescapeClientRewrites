@@ -5,6 +5,7 @@ mod cache;
 mod censor;
 mod definition;
 mod gfx;
+mod net;
 mod ondemand;
 mod rand_util;
 mod rasterizer;
@@ -19,7 +20,10 @@ use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use net::{LoginOutcome, Session};
 
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
@@ -37,12 +41,20 @@ const HEIGHT: i32 = 503;
 // Matches RSApplet's default delayTime of 20ms (50 ticks/sec).
 const FRAME_INTERVAL: Duration = Duration::from_millis(20);
 
+const LOGIN_HOST: &str = "127.0.0.1";
+const LOGIN_PORT: u16 = 43594;
+
 struct RenderState {
     surface: Surface<Rc<Window>, Rc<Window>>,
     drawing_area: DrawingArea,
     boot: Option<BootSequence>,
     title_screen: Option<TitleScreen>,
     game_assets: Option<GameAssets>,
+    login_receiver: Option<mpsc::Receiver<LoginOutcome>>,
+    session: Option<Session>,
+    idle_ticks: i32,
+    last_player_count: usize,
+    last_npc_count: usize,
 }
 
 impl RenderState {
@@ -72,6 +84,8 @@ impl RenderState {
         }
 
         if self.boot.is_none() {
+            self.update_login();
+
             if let Some(title_screen) = &mut self.title_screen {
                 title_screen.tick += 1;
                 self.drawing_area.clear();
@@ -85,6 +99,74 @@ impl RenderState {
             *dst = *src as u32;
         }
         buffer.present().unwrap();
+    }
+
+    fn start_login(&mut self, username: String, password: String) {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = net::login(LOGIN_HOST, LOGIN_PORT, &username, &password);
+            let _ = sender.send(outcome);
+        });
+        self.login_receiver = Some(receiver);
+    }
+
+    fn update_login(&mut self) {
+        if let Some(title_screen) = &mut self.title_screen {
+            if let Some((username, password)) = title_screen.pending_login.take() {
+                self.start_login(username, password);
+            }
+        }
+
+        if let Some(receiver) = &self.login_receiver {
+            if let Ok(outcome) = receiver.try_recv() {
+                self.login_receiver = None;
+                match outcome {
+                    LoginOutcome::Success(session) => {
+                        println!("[net] logged in, rights={} flagged={}", session.rights, session.flagged);
+                        self.idle_ticks = 0;
+                        self.session = Some(session);
+                        if let Some(title_screen) = &mut self.title_screen {
+                            title_screen.login_message_1.clear();
+                            title_screen.login_message_2 = "Connected (no game UI yet).".to_string();
+                        }
+                    }
+                    LoginOutcome::Failed { message1, message2 } => {
+                        if let Some(title_screen) = &mut self.title_screen {
+                            title_screen.login_message_1 = message1;
+                            title_screen.login_message_2 = message2;
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some(session) = &self.session else { return };
+        if !session.is_connected() {
+            println!("[net] disconnected");
+            self.session = None;
+            if let Some(title_screen) = &mut self.title_screen {
+                title_screen.login_message_1.clear();
+                title_screen.login_message_2 = "Disconnected from server.".to_string();
+                title_screen.login_screen_state = 0;
+            }
+            return;
+        }
+
+        // Matches Client.java: super.idleTime++ ; if > 4500 fire the opcode-202 keepalive and
+        // subtract 500 (not reset to 0) so it can fire again after another ~500 frames of
+        // continued idling.
+        self.idle_ticks += 1;
+        if self.idle_ticks > 4500 {
+            self.idle_ticks -= 500;
+            session.send_idle_keepalive();
+        }
+
+        let world = session.world.lock().unwrap();
+        if world.local_player_count != self.last_player_count || world.npc_count != self.last_npc_count {
+            self.last_player_count = world.local_player_count;
+            self.last_npc_count = world.npc_count;
+            println!("[net] nearby players: {}, nearby npcs: {}", self.last_player_count, self.last_npc_count);
+        }
     }
 }
 
@@ -121,6 +203,11 @@ impl ApplicationHandler for App {
             boot: Some(boot),
             title_screen: None,
             game_assets: None,
+            login_receiver: None,
+            session: None,
+            idle_ticks: 0,
+            last_player_count: 0,
+            last_npc_count: 0,
         }));
 
         let render_state = state.clone();
@@ -140,7 +227,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 if let Some(state) = &self.state {
-                    if let Some(title_screen) = &mut state.borrow_mut().title_screen {
+                    let mut state = state.borrow_mut();
+                    state.idle_ticks = 0;
+                    if let Some(title_screen) = &mut state.title_screen {
                         title_screen.handle_click(self.cursor_x, self.cursor_y);
                     }
                 }
@@ -148,7 +237,9 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if let Some(character) = key_to_character(&event.logical_key, event.text.as_deref()) {
                     if let Some(state) = &self.state {
-                        if let Some(title_screen) = &mut state.borrow_mut().title_screen {
+                        let mut state = state.borrow_mut();
+                        state.idle_ticks = 0;
+                        if let Some(title_screen) = &mut state.title_screen {
                             title_screen.handle_character(character);
                         }
                     }

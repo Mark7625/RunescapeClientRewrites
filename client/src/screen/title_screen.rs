@@ -45,6 +45,7 @@ pub struct TitleScreen {
     pub login_message_1: String,
     pub login_message_2: String,
     pub tick: i32,
+    pub pending_login: Option<(String, String)>,
 }
 
 impl TitleScreen {
@@ -110,6 +111,7 @@ impl TitleScreen {
             login_message_1: String::new(),
             login_message_2: "Enter your username & password.".to_string(),
             tick: 0,
+            pending_login: None,
         }
     }
 
@@ -433,8 +435,9 @@ impl TitleScreen {
             let x = BOX_X + X / 2 - 80;
             let button_y = BOX_Y + Y / 2 + 50 + 20;
             if click_x >= x - 75 && click_x <= x + 75 && click_y >= button_y - 20 && click_y <= button_y + 20 {
-                // Login button - networking not implemented yet.
-                println!("login requested: {} / {}", self.entered_username, self.entered_password);
+                self.login_message_1.clear();
+                self.login_message_2 = "Connecting to server...".to_string();
+                self.pending_login = Some((self.entered_username.clone(), self.entered_password.clone()));
                 return;
             }
             let x = BOX_X + X / 2 + 80;
