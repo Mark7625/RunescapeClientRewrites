@@ -1,2 +1,4 @@
 /.idea
 /reference-java/build
+/client/target
+/client/cache
