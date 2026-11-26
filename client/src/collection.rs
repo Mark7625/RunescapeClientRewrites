@@ -206,6 +206,124 @@ impl CacheableQueue {
     }
 }
 
+// Port of DoubleEndedQueue.java - a sentinel-headed circular doubly-linked queue built on
+// Linkable's next/previous pair (distinct from CacheableQueue above, which is built on
+// Cacheable's separate nextCacheable/previousCacheable pair) - push/pop from either end, plus a
+// single-cursor (`current`) forward/backward iteration, matching Java's own field exactly.
+// push_back()/push_front() always allocate a fresh arena slot rather than accepting an
+// already-constructed node to re-link, same simplification as LinkableHashMap::put/
+// CacheableQueue::push above (nothing needs to move an existing entry between queues).
+pub struct DoubleEndedQueue {
+    nodes: Vec<LinkableNode>,
+    sentinel: usize,
+    current: Option<usize>,
+}
+
+impl Default for DoubleEndedQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DoubleEndedQueue {
+    pub fn new() -> Self {
+        DoubleEndedQueue { nodes: vec![LinkableNode { id: 0, next: 0, previous: 0 }], sentinel: 0, current: None }
+    }
+
+    pub fn peek_front(&mut self) -> Option<i64> {
+        let node = self.nodes[self.sentinel].next;
+        if node == self.sentinel {
+            self.current = None;
+            return None;
+        }
+        self.current = Some(self.nodes[node].next);
+        Some(self.nodes[node].id)
+    }
+
+    pub fn peek_back(&mut self) -> Option<i64> {
+        let node = self.nodes[self.sentinel].previous;
+        if node == self.sentinel {
+            self.current = None;
+            return None;
+        }
+        self.current = Some(self.nodes[node].previous);
+        Some(self.nodes[node].id)
+    }
+
+    pub fn get_previous(&mut self) -> Option<i64> {
+        let node = self.current?;
+        if node == self.sentinel {
+            self.current = None;
+            return None;
+        }
+        self.current = Some(self.nodes[node].previous);
+        Some(self.nodes[node].id)
+    }
+
+    pub fn get_next(&mut self) -> Option<i64> {
+        let node = self.current?;
+        if node == self.sentinel {
+            self.current = None;
+            return None;
+        }
+        self.current = Some(self.nodes[node].next);
+        Some(self.nodes[node].id)
+    }
+
+    fn unlink(&mut self, index: usize) {
+        let (previous, next) = (self.nodes[index].previous, self.nodes[index].next);
+        if previous == index {
+            return;
+        }
+        self.nodes[previous].next = next;
+        self.nodes[next].previous = previous;
+        self.nodes[index].next = index;
+        self.nodes[index].previous = index;
+    }
+
+    pub fn push_back(&mut self, id: i64) -> usize {
+        let index = self.nodes.len();
+        self.nodes.push(LinkableNode { id, next: index, previous: index });
+        let previous = self.nodes[self.sentinel].previous;
+        self.nodes[index].previous = previous;
+        self.nodes[index].next = self.sentinel;
+        self.nodes[previous].next = index;
+        self.nodes[self.sentinel].previous = index;
+        index
+    }
+
+    pub fn push_front(&mut self, id: i64) -> usize {
+        let index = self.nodes.len();
+        self.nodes.push(LinkableNode { id, next: index, previous: index });
+        let next = self.nodes[self.sentinel].next;
+        self.nodes[index].previous = self.sentinel;
+        self.nodes[index].next = next;
+        self.nodes[self.sentinel].next = index;
+        self.nodes[next].previous = index;
+        index
+    }
+
+    pub fn pop_front(&mut self) -> Option<i64> {
+        let next = self.nodes[self.sentinel].next;
+        if next == self.sentinel {
+            return None;
+        }
+        let id = self.nodes[next].id;
+        self.unlink(next);
+        Some(id)
+    }
+
+    pub fn clear(&mut self) {
+        loop {
+            let next = self.nodes[self.sentinel].next;
+            if next == self.sentinel {
+                return;
+            }
+            self.unlink(next);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,5 +381,45 @@ mod tests {
         assert_eq!(queue.get_next(), Some(3));
         assert_eq!(queue.get_next(), None);
         assert_eq!(queue.get_size(), 3);
+    }
+
+    #[test]
+    fn double_ended_queue_push_pop_both_ends() {
+        let mut queue = DoubleEndedQueue::new();
+        queue.push_back(1);
+        queue.push_back(2);
+        queue.push_front(0);
+        assert_eq!(queue.peek_front(), Some(0));
+        assert_eq!(queue.peek_back(), Some(2));
+        assert_eq!(queue.pop_front(), Some(0));
+        assert_eq!(queue.pop_front(), Some(1));
+        assert_eq!(queue.pop_front(), Some(2));
+        assert_eq!(queue.pop_front(), None);
+    }
+
+    #[test]
+    fn double_ended_queue_forward_and_backward_iteration() {
+        let mut queue = DoubleEndedQueue::new();
+        queue.push_back(1);
+        queue.push_back(2);
+        queue.push_back(3);
+        assert_eq!(queue.peek_front(), Some(1));
+        assert_eq!(queue.get_next(), Some(2));
+        assert_eq!(queue.get_next(), Some(3));
+        assert_eq!(queue.get_next(), None);
+
+        assert_eq!(queue.peek_back(), Some(3));
+        assert_eq!(queue.get_previous(), Some(2));
+        assert_eq!(queue.get_previous(), Some(1));
+        assert_eq!(queue.get_previous(), None);
+    }
+
+    #[test]
+    fn double_ended_queue_clear() {
+        let mut queue = DoubleEndedQueue::new();
+        queue.push_back(1);
+        queue.push_back(2);
+        queue.clear();
+        assert_eq!(queue.pop_front(), None);
     }
 }

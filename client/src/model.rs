@@ -82,6 +82,31 @@ impl Model {
     pub fn mix_animation_frames(&mut self, _flow_control: Option<&[i32]>, _frame_id_2: i32, _frame_id_1: i32) {}
 }
 
+// Port of ModelHeader.java - the parsed header of a model archive entry (offsets into the raw
+// model data for each section - vertices, triangles, skins, textures, etc). Pure data, no
+// methods in Java either; only meaningful alongside the real Model parser this port doesn't
+// have.
+#[derive(Default)]
+pub struct ModelHeader {
+    pub model_data: Vec<u8>,
+    pub vertex_count: i32,
+    pub triangle_count: i32,
+    pub textured_triangle_count: i32,
+    pub vertex_direction_offset: i32,
+    pub data_offset_x: i32,
+    pub data_offset_y: i32,
+    pub data_offset_z: i32,
+    pub vertex_skin_offset: i32,
+    pub triangle_data_offset: i32,
+    pub triangle_type_offset: i32,
+    pub colour_data_offset: i32,
+    pub texture_pointer_offset: i32,
+    pub triangle_priority_offset: i32,
+    pub triangle_alpha_offset: i32,
+    pub triangle_skin_offset: i32,
+    pub textured_triangle_offset: i32,
+}
+
 // Port of VertexNormal.java - a single vertex's averaged face-normal + magnitude, used by
 // Model's (unported) Gouraud-shading lighting pass. Pure data, no behavior of its own.
 #[derive(Default, Clone, Copy)]
