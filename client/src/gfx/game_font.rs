@@ -1,5 +1,6 @@
 use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::rand_util::JavaRandom;
 use super::drawing_area::DrawingArea;
 
 pub struct GameFont {
@@ -11,6 +12,7 @@ pub struct GameFont {
     glyph_display_width: Vec<i32>,
     pub font_height: i32,
     strikethrough: bool,
+    random: JavaRandom,
 }
 
 impl GameFont {
@@ -101,6 +103,7 @@ impl GameFont {
             glyph_display_width,
             font_height,
             strikethrough: false,
+            random: JavaRandom::new(0),
         }
     }
 
@@ -185,6 +188,66 @@ impl GameFont {
                 height,
                 colour,
             );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_alpha(input: &[i8], mut input_position: i32, input_width: i32, output: &mut [i32], mut output_position: i32, output_width: i32, width: i32, height: i32, colour: i32, alpha: i32) {
+        let colour = (((colour & 0xff00ff).wrapping_mul(alpha) & 0xff00ff00u32 as i32).wrapping_add((colour & 0xff00).wrapping_mul(alpha) & 0xff0000)) >> 8;
+        let alpha = 256 - alpha;
+
+        for _row in -height..0 {
+            for _col in -width..0 {
+                if input[input_position as usize] != 0 {
+                    let output_colour = output[output_position as usize];
+                    output[output_position as usize] =
+                        ((((output_colour & 0xff00ff).wrapping_mul(alpha) & 0xff00ff00u32 as i32).wrapping_add((output_colour & 0xff00).wrapping_mul(alpha) & 0xff0000)) >> 8)
+                            .wrapping_add(colour);
+                }
+                input_position += 1;
+                output_position += 1;
+            }
+            output_position += output_width;
+            input_position += input_width;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_glyph_alpha(&self, drawing_area: &mut DrawingArea, glyph_pixels: &[i8], mut x: i32, mut y: i32, mut width: i32, mut height: i32, colour: i32, alpha: i32) {
+        let mut output_position = x + y * drawing_area.width;
+        let mut output_width = drawing_area.width - width;
+        let mut input_width = 0;
+        let mut input_position = 0;
+
+        if y < drawing_area.top_y {
+            let size = drawing_area.top_y - y;
+            height -= size;
+            y = drawing_area.top_y;
+            input_position += size * width;
+            output_position += size * drawing_area.width;
+        }
+        if y + height >= drawing_area.bottom_y {
+            height -= (y + height) - drawing_area.bottom_y + 1;
+        }
+
+        if x < drawing_area.top_x {
+            let size = drawing_area.top_x - x;
+            width -= size;
+            x = drawing_area.top_x;
+            input_position += size;
+            output_position += size;
+            input_width += size;
+            output_width += size;
+        }
+        if x + width >= drawing_area.bottom_x {
+            let size = (x + width) - drawing_area.bottom_x + 1;
+            width -= size;
+            input_width += size;
+            output_width += size;
+        }
+
+        if width > 0 && height > 0 {
+            Self::render_alpha(glyph_pixels, input_position, input_width, &mut drawing_area.pixels, output_position, output_width, width, height, colour, alpha);
         }
     }
 
@@ -283,6 +346,135 @@ impl GameFont {
     pub fn draw_centred_text(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, y: i32, colour: i32) {
         let width = self.get_text_width(text);
         self.draw_text(drawing_area, text, x - width / 2, y, colour);
+    }
+
+    pub fn draw_text_left(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, y: i32, colour: i32) {
+        let width = self.get_text_width(text);
+        self.draw_text(drawing_area, text, x - width, y, colour);
+    }
+
+    // Draws text with a random (per-seed) opacity over a solid shadow - used for the "flicker"
+    // chat effect.
+    pub fn draw_alpha_text_with_shadow(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, mut y: i32, mut current_colour: i32, seed: i32) {
+        self.random.set_seed(seed as i64);
+        let alpha = 192 + (self.random.next_int() & 0x1f);
+        y -= self.font_height;
+        let mut x = x;
+
+        let bytes = text.as_bytes();
+        let mut c = 0usize;
+        while c < bytes.len() {
+            if bytes[c] == b'@' && c + 4 < bytes.len() && bytes[c + 4] == b'@' {
+                let name = std::str::from_utf8(&bytes[c + 1..c + 4]).unwrap_or("");
+                let colour = self.handle_embedded_effect(name);
+                if colour != -1 {
+                    current_colour = colour;
+                }
+                c += 4;
+            } else {
+                let character = bytes[c] as usize;
+                if bytes[c] != b' ' {
+                    self.draw_glyph_alpha(
+                        drawing_area,
+                        &self.glyph_pixels[character].clone(),
+                        x + self.horizontal_kerning[character] + 1,
+                        y + self.vertical_kerning[character] + 1,
+                        self.glyph_width[character],
+                        self.glyph_height[character],
+                        0,
+                        192,
+                    );
+                    self.draw_glyph_alpha(
+                        drawing_area,
+                        &self.glyph_pixels[character].clone(),
+                        x + self.horizontal_kerning[character],
+                        y + self.vertical_kerning[character],
+                        self.glyph_width[character],
+                        self.glyph_height[character],
+                        current_colour,
+                        alpha,
+                    );
+                }
+                x += self.glyph_display_width[character];
+                if self.random.next_int() & 3 == 0 {
+                    x += 1;
+                }
+            }
+            c += 1;
+        }
+    }
+
+    // Text that waves vertically along a sine wave as `tick` advances - the "wave" chat effect.
+    pub fn draw_vertical_sine_wave_text(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, mut y: i32, colour: i32, tick: i32) {
+        let width = self.get_text_width(text);
+        let mut x = x - width / 2;
+        y -= self.font_height;
+        for (c, &byte) in text.as_bytes().iter().enumerate() {
+            let character = byte as usize;
+            if byte != b' ' {
+                let offset = ((c as f64 / 2.0 + tick as f64 / 5.0).sin() * 5.0) as i32;
+                self.draw_glyph(
+                    drawing_area,
+                    &self.glyph_pixels[character].clone(),
+                    x + self.horizontal_kerning[character],
+                    y + self.vertical_kerning[character] + offset,
+                    self.glyph_width[character],
+                    self.glyph_height[character],
+                    colour,
+                );
+            }
+            x += self.glyph_display_width[character];
+        }
+    }
+
+    // Text that shakes with decaying amplitude the longer it's been displayed - the "shake"
+    // chat effect.
+    pub fn draw_shaking_text(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, mut y: i32, colour: i32, elapsed: i32, tick: i32) {
+        let amplitude = (7.0 - elapsed as f64 / 8.0).max(0.0);
+        let width = self.get_text_width(text);
+        let mut x = x - width / 2;
+        y -= self.font_height;
+        for (c, &byte) in text.as_bytes().iter().enumerate() {
+            let character = byte as usize;
+            if byte != b' ' {
+                let offset = ((c as f64 / 1.5 + tick as f64).sin() * amplitude) as i32;
+                self.draw_glyph(
+                    drawing_area,
+                    &self.glyph_pixels[character].clone(),
+                    x + self.horizontal_kerning[character],
+                    y + self.vertical_kerning[character] + offset,
+                    self.glyph_width[character],
+                    self.glyph_height[character],
+                    colour,
+                );
+            }
+            x += self.glyph_display_width[character];
+        }
+    }
+
+    // Text that waves both vertically and horizontally along sine waves - the "wave2" chat
+    // effect.
+    pub fn draw_vertical_horizontal_sine_wave_text(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, mut y: i32, colour: i32, tick: i32) {
+        let width = self.get_text_width(text);
+        let mut x = x - width / 2;
+        y -= self.font_height;
+        for (c, &byte) in text.as_bytes().iter().enumerate() {
+            let character = byte as usize;
+            if byte != b' ' {
+                let x_offset = ((c as f64 / 5.0 + tick as f64 / 5.0).sin() * 5.0) as i32;
+                let y_offset = ((c as f64 / 3.0 + tick as f64 / 5.0).sin() * 5.0) as i32;
+                self.draw_glyph(
+                    drawing_area,
+                    &self.glyph_pixels[character].clone(),
+                    x + self.horizontal_kerning[character] + x_offset,
+                    y + self.vertical_kerning[character] + y_offset,
+                    self.glyph_width[character],
+                    self.glyph_height[character],
+                    colour,
+                );
+            }
+            x += self.glyph_display_width[character];
+        }
     }
 
     fn handle_embedded_effect(&mut self, name: &str) -> i32 {
