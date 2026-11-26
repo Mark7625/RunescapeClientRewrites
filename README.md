@@ -31,7 +31,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `CullingCluster.java` | 24 | `culling_cluster.rs` | ✅ Ported | |
 | `GameObjectSpawnRequest.java` | 24 | `game_object.rs` | ✅ Ported | |
 | `scene/tile/PlainTile.java` | 24 | `scene_tile.rs` | ✅ Ported | |
-| `ModelHeader.java` | 26 | - | ⬜ Not started | Model-internal header data; no standalone meaning until `Model` itself is ported |
+| `ModelHeader.java` | 26 | `model.rs` | ✅ Ported | |
 | `Skins.java` | 26 | `skins.rs` | ✅ Ported | Only consumer is `Animation.java` (still not started - skeletal-animation pipeline internals) |
 | `RSFrame.java` | 35 | - | ✅ Verified superseded | Re-checked against `main.rs`'s winit setup: title/fixed-size/non-resizable match, and winit's `with_inner_size` already excludes window chrome natively (no need for AWT's `+8/+28` padding + `graphics.translate(4,24)` hack) - no residual gap |
 | `MouseDetection.java` | 38 | `mouse_detection.rs` | ✅ Ported | Real 500-slot sampling logic, ported as a plain method a caller invokes on its own cadence instead of spawning a dedicated thread (nothing drives a timer for it - no packet sends this buffer anywhere) |
@@ -47,13 +47,13 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `NPC.java` (root) | 71 | `net/npc.rs` | ✅ Ported | Methods added directly onto `net::Npc` rather than a separate wrapper type, since it already holds the data they operate on |
 | `Archive.java` | 72 | `cache/archive.rs` | ✅ Ported | |
 | `StationaryGraphic.java` | 80 | `stationary_graphic.rs` | ✅ Ported | |
-| `RSImageProducer.java` | 86 | - | ⬜ Not started / superseded | AWT `ImageProducer`/`ImageConsumer` glue; `gfx/drawing_area.rs` is the architectural equivalent |
+| `RSImageProducer.java` | 86 | `rs_image_producer.rs` | ✅ Ported | Wraps a `DrawingArea` instead of AWT's `ImageProducer`/`ImageConsumer` push protocol; every method present (`addConsumer`/`isConsumer`/`removeConsumer`/`startProduction` track a trivial "has consumer" flag, `drawPixels` kept as a real-but-empty method for call-order fidelity) |
 | `TextClass.java` | 96 | `net/text_class.rs` | ✅ Ported | |
 | `definition/SpotAnimation.java` | 101 | `definition/spot_animation.rs` | ✅ Ported | |
 | `TextInput.java` | 102 | `text_input.rs` | ✅ Ported | |
 | `bzip2/Bzip2DecompressionState.java` | 102 | `cache/bzip2.rs` | ✅ Ported | |
 | `GameObject.java` | 109 | `game_object.rs` | ✅ Ported | |
-| `collection/DoubleEndedQueue.java` | 109 | - | ⬜ Not started | Superseded by `collection.rs` |
+| `collection/DoubleEndedQueue.java` | 109 | `collection.rs` | ✅ Ported | |
 | `Projectile.java` | 116 | `projectile.rs` | ✅ Ported | |
 | `screen/title/FlameColours.java` | 124 | `screen/flame_colours.rs` | 🟡 Needs re-audit | Believed complete from earlier work this session; not yet re-verified method-by-method under this pass |
 | `audio/SoundFilter.java` | 136 | `audio/sound_filter.rs` | ✅ Ported | `coefficient`/`invUnity` are instance fields here instead of Java's shared statics (see file comment) - behaviorally identical for the single-threaded sequential compute-then-read usage |
@@ -61,7 +61,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `Animation.java` | 151 | - | ⬜ Not started | Animation-frame archive decoder - skeletal-animation pipeline internals |
 | `definition/AnimationSequence.java` | 152 | `definition/animation_sequence.rs` | ✅ Ported | |
 | `audio/Effect.java` | 166 | `audio/effect.rs` | ✅ Ported | |
-| `RSSocket.java` | 174 | - | ⬜ Not started / superseded | `net/session.rs` + `net/login.rs` are the architectural equivalent |
+| `RSSocket.java` | 174 | `rs_socket.rs` | ✅ Ported | Async ring-buffered writer (`Mutex<WriterState>` + `Condvar` + a drain thread) in place of Java's `synchronized`/`wait`/`notify`; verified with real loopback-socket tests. No caller in this port (`net/session.rs`/`net/login.rs` talk to `TcpStream` directly) |
 | `definition/FloorDefinition.java` | 174 | `definition/floor_definition.rs` | ✅ Ported | |
 | `Entity.java` | 197 | `net/entity.rs` | ✅ Ported | |
 | `FileCache.java` | 208 | `cache/file_cache.rs` | ✅ Ported | `put()` (write-back) is unreachable until something opens the `File` handles read-write (`boot.rs` opens them read-only today) and actually calls it - no behavioral difference from that, just noting why it's untested at runtime |
@@ -76,7 +76,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `Player.java` (root) | 380 | `net/player.rs` | ✅ Ported | Methods added directly onto `net::Player`, same reasoning as `NPC.java` above |
 | `RSInterface.java` | 390 | `rs_interface.rs` | ✅ Ported | |
 | `definition/GameObjectDefinition.java` | 502 | `definition/game_object_definition.rs` | ✅ Ported | |
-| `screen/title/TitleScreen.java` | 503 | `screen/title_screen.rs` | 🟡 Needs re-audit | Login-screen states + flame animation believed ported; AWT image-producer lifecycle methods superseded, not re-verified line-by-line |
+| `screen/title/TitleScreen.java` | 503 | `screen/title_screen.rs` | 🟡 Partial/Different internals | Re-audited method-by-method. Ported with real logic: `load`→`new`, `drawLoadingText`, `doFlamesDrawing`, `drawFlames`, `updateFlameStrength`, `updateFlameShape`, `drawLoginScreen`→`draw` (incl. the `originalLoginScreen`/`connecting` button-hiding branch). Intentionally not ported as separate methods: `setupImageProducers`/`clearImageProducers`/`imageProducersInitialised`/`nullLoader`/`setupSprites`/`drawTiles` - this port replaced TitleScreen's nine `RSImageProducer` tiles with two direct whole-sprite blits in `new`/`draw`, so their jobs are already done there, not left out |
 | `Sprite.java` | 515 | `gfx/sprite.rs` | ✅ Ported | |
 | `screen/game/Minimap.java` | 556 | `gfx/minimap.rs` | 🟡 Partial | `load`/`draw`/`update_image_producer`/`draw_sprite_clone` (incl. the masked-draw branch via `Sprite::draw_masked`) real; `drawMinimapScene`/`render`/`offsetMinimapIcons` need real `WorldController` scene data (stub only - see over-900 list); `drawTarget` (the off-screen-target arrow, `Sprite::rotate_simple`) not yet wired in |
 | `CollisionMap.java` | 558 | `scene.rs` | ✅ Ported | |
