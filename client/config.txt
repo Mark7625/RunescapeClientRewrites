@@ -1,0 +1,4 @@
+# Client-side settings for additions that aren't part of the original 317 client.
+# Set to false to restore original behavior.
+minimap_scroll_zoom=true
+world_scroll_zoom=true

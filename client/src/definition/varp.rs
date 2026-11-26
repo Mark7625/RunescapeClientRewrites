@@ -1,5 +1,5 @@
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 
 #[derive(Default)]
 pub struct Varp {

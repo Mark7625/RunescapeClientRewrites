@@ -9,7 +9,10 @@ pub struct RSImageProducer {
 
 impl RSImageProducer {
     pub fn new(width: i32, height: i32) -> Self {
-        let mut producer = RSImageProducer { drawing_area: DrawingArea::new(width, height), has_consumer: false };
+        let mut producer = RSImageProducer {
+            drawing_area: DrawingArea::new(width, height),
+            has_consumer: false,
+        };
         producer.draw_pixels();
         producer.draw_pixels();
         producer.draw_pixels();
@@ -29,7 +32,14 @@ impl RSImageProducer {
     // Java pushes pixels to the ImageConsumer here; nothing to do, DrawingArea is already live.
     fn draw_pixels(&self) {}
 
-    pub fn image_update(&self, _image_x: i32, _image_y: i32, _width: i32, _height: i32, _info_flags: i32) -> bool {
+    pub fn image_update(
+        &self,
+        _image_x: i32,
+        _image_y: i32,
+        _width: i32,
+        _height: i32,
+        _info_flags: i32,
+    ) -> bool {
         true
     }
 

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 use crate::client_constants::bitfield_max_value;
 use crate::collection::Cache;
 use crate::definition::VarBit;
@@ -28,20 +28,33 @@ impl EntityDefinitionIndex {
             offset += idx.get_unsigned_le_short();
         }
 
-        EntityDefinitionIndex { stream, stream_offsets, model_cache: RefCell::new(Cache::new(30)) }
+        EntityDefinitionIndex {
+            stream,
+            stream_offsets,
+            model_cache: RefCell::new(Cache::new(30)),
+        }
     }
 
     // Port of EntityDefinition.getDefinition(). Java reuses 20 scratch instances in a
     // round-robin ring as a tiny cache - skipped since it's a pure allocation optimization with
     // no behavioral effect (every call here just reparses the record fresh).
     pub fn get_definition(&self, id: i32) -> EntityDefinition {
-        let Some(&offset) = (id >= 0).then(|| id as usize).and_then(|i| self.stream_offsets.get(i)) else {
-            return EntityDefinition { id: id as i64, ..Default::default() };
+        let Some(&offset) = (id >= 0)
+            .then(|| id as usize)
+            .and_then(|i| self.stream_offsets.get(i))
+        else {
+            return EntityDefinition {
+                id: id as i64,
+                ..Default::default()
+            };
         };
 
         let mut buffer = Buffer::new(&self.stream);
         buffer.position = offset as usize;
-        let mut definition = EntityDefinition { id: id as i64, ..Default::default() };
+        let mut definition = EntityDefinition {
+            id: id as i64,
+            ..Default::default()
+        };
         definition.load_definition(&mut buffer);
         definition
     }
@@ -141,7 +154,11 @@ impl EntityDefinition {
                 30..=39 => {
                     let actions = self.actions.get_or_insert_with(Default::default);
                     let text = stream.get_string();
-                    actions[(opcode - 30) as usize] = if text.eq_ignore_ascii_case("hidden") { None } else { Some(text) };
+                    actions[(opcode - 30) as usize] = if text.eq_ignore_ascii_case("hidden") {
+                        None
+                    } else {
+                        Some(text)
+                    };
                 }
                 40 => {
                     let colour_count = stream.get_unsigned_byte();
@@ -203,13 +220,27 @@ impl EntityDefinition {
     // VarBit/varp bit-extraction against the live client's interface settings. No live varp
     // tracking is wired up yet (see AGENTS.md), so real callers pass an empty settings slice
     // and get None back, same observable result as the old stub.
-    pub fn get_child_definition(&self, index: &EntityDefinitionIndex, var_bits: &[VarBit], interface_settings: &[i32]) -> Option<EntityDefinition> {
+    pub fn get_child_definition(
+        &self,
+        index: &EntityDefinitionIndex,
+        var_bits: &[VarBit],
+        interface_settings: &[i32],
+    ) -> Option<EntityDefinition> {
         let child = if self.var_bit_id != -1 {
             let var_bit = var_bits.get(self.var_bit_id as usize)?;
-            let bit = bitfield_max_value(var_bit.most_significant_bit - var_bit.least_significant_bit);
-            (interface_settings.get(var_bit.config_id as usize).copied().unwrap_or(0) >> var_bit.least_significant_bit) & bit
+            let bit =
+                bitfield_max_value(var_bit.most_significant_bit - var_bit.least_significant_bit);
+            (interface_settings
+                .get(var_bit.config_id as usize)
+                .copied()
+                .unwrap_or(0)
+                >> var_bit.least_significant_bit)
+                & bit
         } else if self.setting_id != -1 {
-            interface_settings.get(self.setting_id as usize).copied().unwrap_or(0)
+            interface_settings
+                .get(self.setting_id as usize)
+                .copied()
+                .unwrap_or(0)
         } else {
             -1
         };
@@ -227,10 +258,26 @@ impl EntityDefinition {
     // defaults anyway. The `?` after the single-model case (Model::get_model returning None even
     // though Model::is_cached claimed true) safely short-circuits to None instead of replicating
     // the NPE Java's own unchecked array access would hit there.
-    pub fn get_child_model(&self, index: &EntityDefinitionIndex, frame_id_2: i32, frame_id_1: i32, frames_from_2: Option<&[i32]>, var_bits: &[VarBit], interface_settings: &[i32]) -> Option<Model> {
+    pub fn get_child_model(
+        &self,
+        index: &EntityDefinitionIndex,
+        frame_id_2: i32,
+        frame_id_1: i32,
+        frames_from_2: Option<&[i32]>,
+        var_bits: &[VarBit],
+        interface_settings: &[i32],
+    ) -> Option<Model> {
         if self.children_ids.is_some() {
-            let child_definition = self.get_child_definition(index, var_bits, interface_settings)?;
-            return child_definition.get_child_model(index, frame_id_2, frame_id_1, frames_from_2, var_bits, interface_settings);
+            let child_definition =
+                self.get_child_definition(index, var_bits, interface_settings)?;
+            return child_definition.get_child_model(
+                index,
+                frame_id_2,
+                frame_id_1,
+                frames_from_2,
+                var_bits,
+                interface_settings,
+            );
         }
         let cached = index.model_cache.borrow_mut().get(self.id).cloned();
         let model = match cached {
@@ -240,15 +287,29 @@ impl EntityDefinition {
                 if !model_ids.iter().all(|&id| Model::is_cached(id)) {
                     return None;
                 }
-                let child_models: Vec<Option<Model>> = model_ids.iter().map(|&id| Model::get_model(id)).collect();
-                let mut model = if child_models.len() == 1 { child_models.into_iter().next().unwrap()? } else { Model::new_merged(&child_models) };
-                if let (Some(modified), Some(original)) = (&self.modified_model_colours, &self.original_model_colours) {
+                let child_models: Vec<Option<Model>> =
+                    model_ids.iter().map(|&id| Model::get_model(id)).collect();
+                let mut model = if child_models.len() == 1 {
+                    child_models.into_iter().next().unwrap()?
+                } else {
+                    Model::new_merged(&child_models)
+                };
+                if let (Some(modified), Some(original)) =
+                    (&self.modified_model_colours, &self.original_model_colours)
+                {
                     for (&m, &o) in modified.iter().zip(original.iter()) {
                         model.recolour(m, o);
                     }
                 }
                 model.create_bones();
-                model.apply_lighting(64 + self.brightness, 850 + self.contrast, -30, -50, -30, true);
+                model.apply_lighting(
+                    64 + self.brightness,
+                    850 + self.contrast,
+                    -30,
+                    -50,
+                    -30,
+                    true,
+                );
                 index.model_cache.borrow_mut().put(self.id, model.clone());
                 model
             }
@@ -274,9 +335,15 @@ impl EntityDefinition {
 
     // Port of EntityDefinition.getHeadModel(), including the children_ids recursion (through the
     // now-real get_child_definition) and the real multi-model merge via Model::new_merged.
-    pub fn get_head_model(&self, index: &EntityDefinitionIndex, var_bits: &[VarBit], interface_settings: &[i32]) -> Option<Model> {
+    pub fn get_head_model(
+        &self,
+        index: &EntityDefinitionIndex,
+        var_bits: &[VarBit],
+        interface_settings: &[i32],
+    ) -> Option<Model> {
         if self.children_ids.is_some() {
-            let child_definition = self.get_child_definition(index, var_bits, interface_settings)?;
+            let child_definition =
+                self.get_child_definition(index, var_bits, interface_settings)?;
             return child_definition.get_head_model(index, var_bits, interface_settings);
         }
         let ids = self.head_model_ids.as_ref()?;
@@ -284,8 +351,14 @@ impl EntityDefinition {
             return None;
         }
         let head_models: Vec<Option<Model>> = ids.iter().map(|&id| Model::get_model(id)).collect();
-        let mut head_model = if head_models.len() == 1 { head_models.into_iter().next().unwrap()? } else { Model::new_merged(&head_models) };
-        if let (Some(modified), Some(original)) = (&self.modified_model_colours, &self.original_model_colours) {
+        let mut head_model = if head_models.len() == 1 {
+            head_models.into_iter().next().unwrap()?
+        } else {
+            Model::new_merged(&head_models)
+        };
+        if let (Some(modified), Some(original)) =
+            (&self.modified_model_colours, &self.original_model_colours)
+        {
             for (&m, &o) in modified.iter().zip(original.iter()) {
                 head_model.recolour(m, o);
             }

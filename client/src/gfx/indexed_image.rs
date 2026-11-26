@@ -1,6 +1,6 @@
-use crate::cache::buffer::Buffer;
-use crate::cache::Archive;
 use super::drawing_area::DrawingArea;
+use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 
 #[derive(Clone)]
 pub struct IndexedImage {
@@ -112,7 +112,16 @@ impl IndexedImage {
         }
     }
 
-    fn draw_inner(&self, fb: &mut DrawingArea, i: i32, j: i32, mut k: i32, l: i32, mut i1: i32, j1: i32) {
+    fn draw_inner(
+        &self,
+        fb: &mut DrawingArea,
+        i: i32,
+        j: i32,
+        mut k: i32,
+        l: i32,
+        mut i1: i32,
+        j1: i32,
+    ) {
         let k1 = -(l >> 2);
         let l = -(l & 3);
         for _l1 in -i..0 {
@@ -169,7 +178,8 @@ impl IndexedImage {
         let mut i = 0usize;
         for x in 0..self.height {
             for y in 0..self.width {
-                let idx = ((y + self.draw_offset_x) >> 1) + ((x + self.draw_offset_y) >> 1) * self.resize_width;
+                let idx = ((y + self.draw_offset_x) >> 1)
+                    + ((x + self.draw_offset_y) >> 1) * self.resize_width;
                 new_pixels[idx as usize] = self.pixels[i];
                 i += 1;
             }

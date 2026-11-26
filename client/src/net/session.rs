@@ -26,11 +26,19 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(stream: TcpStream, encryptor: IsaacRng, decryptor: IsaacRng, rights: i32, flagged: bool) -> Self {
+    pub fn new(
+        stream: TcpStream,
+        encryptor: IsaacRng,
+        decryptor: IsaacRng,
+        rights: i32,
+        flagged: bool,
+    ) -> Self {
         let world = Arc::new(Mutex::new(World::new()));
         let connected = Arc::new(AtomicBool::new(true));
 
-        let reader_stream = stream.try_clone().expect("failed to clone socket for the packet-reader thread");
+        let reader_stream = stream
+            .try_clone()
+            .expect("failed to clone socket for the packet-reader thread");
         let reader_world = world.clone();
         let reader_connected = connected.clone();
         thread::spawn(move || read_loop(reader_stream, decryptor, reader_world, reader_connected));
@@ -95,7 +103,12 @@ impl Session {
     }
 }
 
-fn read_loop(mut stream: TcpStream, mut decryptor: IsaacRng, world: Arc<Mutex<World>>, connected: Arc<AtomicBool>) {
+fn read_loop(
+    mut stream: TcpStream,
+    mut decryptor: IsaacRng,
+    world: Arc<Mutex<World>>,
+    connected: Arc<AtomicBool>,
+) {
     loop {
         let mut opcode_byte = [0u8; 1];
         if stream.read_exact(&mut opcode_byte).is_err() {
@@ -131,17 +144,31 @@ fn read_loop(mut stream: TcpStream, mut decryptor: IsaacRng, world: Arc<Mutex<Wo
 
         let mut buffer = Buffer::new(&payload);
         let mut world = world.lock().unwrap();
-        // Client.java's `tick` is a client-local counter advanced once per game-loop iteration,
-        // not tied to packet arrival - but without a full game loop yet, the player-update packet
-        // (sent once per server tick during normal play) is the closest available proxy.
+        // World::tick is advanced in GameScreen::tick() now, once per real game-loop iteration
+        // (matching Client.java's own free-running `tick` field) - not here. It used to be bumped
+        // once per opcode-81 packet (~600ms) as a stand-in, which also throttled
+        // World::process_entity_movement (and so every other player/NPC's walking-step
+        // interpolation) down to that same ~600ms cadence instead of the ~20ms ticks
+        // Entity::process_walking_step's small per-call step size assumes - the cause of other
+        // players/NPCs appearing to move in slow motion.
         match opcode {
             81 => {
-                world.tick += 1;
                 world.update_players(length, &mut buffer);
             }
             65 => world.update_npcs(length, &mut buffer),
             71 => world.set_tab_interface(&mut buffer),
             99 => world.set_minimap_state(&mut buffer),
+            4 => world.add_stationary_graphic(&mut buffer),
+            117 => world.add_projectile(&mut buffer),
+            151 => world.add_object(&mut buffer),
+            101 => world.remove_object(&mut buffer),
+            147 => world.set_modified_appearance(&mut buffer),
+            84 => world.set_ground_item_count(&mut buffer),
+            44 => world.add_ground_item(&mut buffer),
+            215 => world.add_ground_item_dropped(&mut buffer),
+            156 => world.remove_ground_item(&mut buffer),
+            254 => world.set_hint_icon(&mut buffer),
+            50 => world.update_friend(&mut buffer),
             142 => world.open_overlay_interface(&mut buffer),
             164 => world.open_chatbox_interface(&mut buffer),
             208 => world.set_walkable_interface(&mut buffer),
@@ -163,6 +190,7 @@ fn read_loop(mut stream: TcpStream, mut decryptor: IsaacRng, world: Arc<Mutex<Wo
             53 => world.set_interface_items(&mut buffer),
             34 => world.update_interface_items(&mut buffer, length),
             73 => world.set_region(&mut buffer),
+            241 => world.set_construct_map(&mut buffer),
             _ => {}
         }
     }

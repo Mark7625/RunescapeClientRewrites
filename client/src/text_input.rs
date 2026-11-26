@@ -2,9 +2,10 @@
 // letters/punctuation into a half-byte each, with a 2-nibble escape for the rest), used to
 // compress outgoing public chat text and decompress it back for display.
 const VALID_CHARS: [char; 61] = [
-    ' ', 'e', 't', 'a', 'o', 'i', 'h', 'n', 's', 'r', 'd', 'l', 'u', 'm', 'w', 'c', 'y', 'f', 'g', 'p', 'b', 'v', 'k', 'x', 'j', 'q', 'z', '0', '1', '2',
-    '3', '4', '5', '6', '7', '8', '9', ' ', '!', '?', '.', ',', ':', ';', '(', ')', '-', '&', '*', '\\', '\'', '@', '#', '+', '=', '\u{a3}', '$', '%', '"',
-    '[', ']',
+    ' ', 'e', 't', 'a', 'o', 'i', 'h', 'n', 's', 'r', 'd', 'l', 'u', 'm', 'w', 'c', 'y', 'f', 'g',
+    'p', 'b', 'v', 'k', 'x', 'j', 'q', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ' ',
+    '!', '?', '.', ',', ':', ';', '(', ')', '-', '&', '*', '\\', '\'', '@', '#', '+', '=',
+    '\u{a3}', '$', '%', '"', '[', ']',
 ];
 
 pub fn process_text(text: &str) -> String {
@@ -59,7 +60,10 @@ pub fn write_to_stream(text: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut pending: i32 = -1;
     for character in text.chars() {
-        let mut character_code = VALID_CHARS.iter().position(|&c| c == character).unwrap_or(0) as i32;
+        let mut character_code = VALID_CHARS
+            .iter()
+            .position(|&c| c == character)
+            .unwrap_or(0) as i32;
         if character_code > 12 {
             character_code += 195;
         }

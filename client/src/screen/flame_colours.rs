@@ -75,25 +75,42 @@ impl FlameColours {
         if self.random1 > 0 {
             for strength in 0..256usize {
                 self.current_flame_colours[strength] = if self.random1 > 768 {
-                    Self::rotate_flame_colour(self.red_flame_colours[strength], self.green_flame_colours[strength], 1024 - self.random1)
+                    Self::rotate_flame_colour(
+                        self.red_flame_colours[strength],
+                        self.green_flame_colours[strength],
+                        1024 - self.random1,
+                    )
                 } else if self.random1 > 256 {
                     self.green_flame_colours[strength]
                 } else {
-                    Self::rotate_flame_colour(self.green_flame_colours[strength], self.red_flame_colours[strength], 256 - self.random1)
+                    Self::rotate_flame_colour(
+                        self.green_flame_colours[strength],
+                        self.red_flame_colours[strength],
+                        256 - self.random1,
+                    )
                 };
             }
         } else if self.random2 > 0 {
             for strength in 0..256usize {
                 self.current_flame_colours[strength] = if self.random2 > 768 {
-                    Self::rotate_flame_colour(self.red_flame_colours[strength], self.blue_flame_colours[strength], 1024 - self.random2)
+                    Self::rotate_flame_colour(
+                        self.red_flame_colours[strength],
+                        self.blue_flame_colours[strength],
+                        1024 - self.random2,
+                    )
                 } else if self.random2 > 256 {
                     self.blue_flame_colours[strength]
                 } else {
-                    Self::rotate_flame_colour(self.blue_flame_colours[strength], self.red_flame_colours[strength], 256 - self.random2)
+                    Self::rotate_flame_colour(
+                        self.blue_flame_colours[strength],
+                        self.red_flame_colours[strength],
+                        256 - self.random2,
+                    )
                 };
             }
         } else {
-            self.current_flame_colours.copy_from_slice(&self.red_flame_colours);
+            self.current_flame_colours
+                .copy_from_slice(&self.red_flame_colours);
         }
     }
 
@@ -117,8 +134,16 @@ impl FlameColours {
 
     fn rotate_flame_colour(r: i32, g: i32, b: i32) -> i32 {
         let alpha = 256 - b;
-        ((r & 0xFF00FF).wrapping_mul(alpha).wrapping_add((g & 0xFF00FF).wrapping_mul(b)) & 0xFF00FF00u32 as i32)
-            .wrapping_add((r & 0x00FF00).wrapping_mul(alpha).wrapping_add((g & 0x00FF00).wrapping_mul(b)) & 0xFF0000)
+        ((r & 0xFF00FF)
+            .wrapping_mul(alpha)
+            .wrapping_add((g & 0xFF00FF).wrapping_mul(b))
+            & 0xFF00FF00u32 as i32)
+            .wrapping_add(
+                (r & 0x00FF00)
+                    .wrapping_mul(alpha)
+                    .wrapping_add((g & 0x00FF00).wrapping_mul(b))
+                    & 0xFF0000,
+            )
             >> 8
     }
 }

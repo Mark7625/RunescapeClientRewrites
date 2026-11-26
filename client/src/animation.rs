@@ -1,13 +1,14 @@
 // Port of Animation.java. `animations`/`opaque` (Java statics) become an owning AnimationTable;
-// `animationSkins` becomes Rc<Skins> (shared reference).
-use std::rc::Rc;
+// `animationSkins` becomes Arc<Skins> (shared reference - Arc rather than Rc since the table
+// this builds lives in a global static, which requires Sync/Send).
+use std::sync::Arc;
 
 use crate::cache::buffer::Buffer;
 use crate::skins::Skins;
 
 pub struct Animation {
     pub display_length: i32,
-    pub animation_skins: Rc<Skins>,
+    pub animation_skins: Arc<Skins>,
     pub frame_count: i32,
     pub opcode_table: Vec<i32>,
     pub transformation_x: Vec<i32>,
@@ -24,7 +25,10 @@ impl AnimationTable {
     pub fn init(size: usize) -> Self {
         let mut animations = Vec::with_capacity(size + 1);
         animations.resize_with(size + 1, || None);
-        AnimationTable { animations, opaque: vec![true; size + 1] }
+        AnimationTable {
+            animations,
+            opaque: vec![true; size + 1],
+        }
     }
 
     pub fn for_frame_id(&self, frame_id: usize) -> Option<&Animation> {
@@ -73,7 +77,7 @@ impl AnimationTable {
         let mut base_buffer = Buffer::new(data);
         base_buffer.position = offset;
 
-        let base = Rc::new(Skins::new(&mut base_buffer));
+        let base = Arc::new(Skins::new(&mut base_buffer));
         let count = header_buffer.get_unsigned_le_short();
 
         // Fixed-size scratch arrays matching Java's own `new int[500]` - a real constant from
@@ -113,11 +117,27 @@ impl AnimationTable {
                     }
                     transformation_indices[transformation] = index;
 
-                    let standard = if base.opcodes[index as usize] == 3 { 128 } else { 0 };
+                    let standard = if base.opcodes[index as usize] == 3 {
+                        128
+                    } else {
+                        0
+                    };
 
-                    transform_x[transformation] = if attribute & 1 != 0 { transformation_buffer.get_smart_a() } else { standard };
-                    transform_y[transformation] = if attribute & 2 != 0 { transformation_buffer.get_smart_a() } else { standard };
-                    transform_z[transformation] = if attribute & 4 != 0 { transformation_buffer.get_smart_a() } else { standard };
+                    transform_x[transformation] = if attribute & 1 != 0 {
+                        transformation_buffer.get_smart_a()
+                    } else {
+                        standard
+                    };
+                    transform_y[transformation] = if attribute & 2 != 0 {
+                        transformation_buffer.get_smart_a()
+                    } else {
+                        standard
+                    };
+                    transform_z[transformation] = if attribute & 4 != 0 {
+                        transformation_buffer.get_smart_a()
+                    } else {
+                        standard
+                    };
 
                     highest_index = index;
                     transformation += 1;
@@ -130,7 +150,7 @@ impl AnimationTable {
 
             self.animations[id] = Some(Animation {
                 display_length,
-                animation_skins: Rc::clone(&base),
+                animation_skins: Arc::clone(&base),
                 frame_count: transformation as i32,
                 opcode_table: transformation_indices[..transformation].to_vec(),
                 transformation_x: transform_x[..transformation].to_vec(),
@@ -186,7 +206,9 @@ mod tests {
         let mut table = AnimationTable::init(1);
         table.decode(&data);
 
-        let anim = table.for_frame_id(0).expect("animation 0 should be decoded");
+        let anim = table
+            .for_frame_id(0)
+            .expect("animation 0 should be decoded");
         assert_eq!(anim.display_length, 10);
         assert_eq!(anim.frame_count, 1);
         assert_eq!(anim.transformation_x, vec![5]);

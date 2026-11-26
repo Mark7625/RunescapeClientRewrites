@@ -1,5 +1,5 @@
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 use crate::rand_util::rand_f64;
 
 pub struct FloorDefinition {
@@ -124,7 +124,11 @@ impl FloorDefinition {
         self.lightness = (l * 256.0) as i32;
         self.saturation = self.saturation.clamp(0, 255);
         self.lightness = self.lightness.clamp(0, 255);
-        self.hue_divisor = if l > 0.5 { ((1.0 - l) * s * 512.0) as i32 } else { (l * s * 512.0) as i32 };
+        self.hue_divisor = if l > 0.5 {
+            ((1.0 - l) * s * 512.0) as i32
+        } else {
+            (l * s * 512.0) as i32
+        };
         if self.hue_divisor < 1 {
             self.hue_divisor = 1;
         }

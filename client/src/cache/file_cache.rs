@@ -11,7 +11,11 @@ pub struct FileCache {
 
 impl FileCache {
     pub fn new(data_file: File, index_file: File, store_id: i32) -> Self {
-        FileCache { data_file, index_file, store_id }
+        FileCache {
+            data_file,
+            index_file,
+            store_id,
+        }
     }
 
     pub fn decompress(&mut self, index: i32) -> Option<Vec<u8>> {
@@ -46,7 +50,11 @@ impl FileCache {
             if unread > 512 {
                 unread = 512;
             }
-            if self.data_file.read_exact(&mut buffer[0..(unread as usize + 8)]).is_err() {
+            if self
+                .data_file
+                .read_exact(&mut buffer[0..(unread as usize + 8)])
+                .is_err()
+            {
                 return None;
             }
 
@@ -56,7 +64,10 @@ impl FileCache {
                 ((buffer[4] as i32) << 16) + ((buffer[5] as i32) << 8) + buffer[6] as i32;
             let decompressed_store_id = buffer[7] as i32;
 
-            if decompressed_index != index || decompressed_part != part || decompressed_store_id != self.store_id {
+            if decompressed_index != index
+                || decompressed_part != part
+                || decompressed_store_id != self.store_id
+            {
                 return None;
             }
 
@@ -100,13 +111,17 @@ impl FileCache {
                 return false;
             }
             let sector = ((buffer[3] as i32) << 16) + ((buffer[4] as i32) << 8) + buffer[5] as i32;
-            let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else { return false };
+            let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else {
+                return false;
+            };
             if sector <= 0 || sector as i64 > data_len / 520 {
                 return false;
             }
             sector
         } else {
-            let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else { return false };
+            let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else {
+                return false;
+            };
             let mut sector = ((data_len + 519) / 520) as i32;
             if sector == 0 {
                 sector = 1;
@@ -134,12 +149,18 @@ impl FileCache {
                 if self.data_file.read_exact(&mut buffer[0..8]).is_ok() {
                     let decompressed_index = ((buffer[0] as i32) << 8) + buffer[1] as i32;
                     let decompressed_part = ((buffer[2] as i32) << 8) + buffer[3] as i32;
-                    decompressed_sector = ((buffer[4] as i32) << 16) + ((buffer[5] as i32) << 8) + buffer[6] as i32;
+                    decompressed_sector =
+                        ((buffer[4] as i32) << 16) + ((buffer[5] as i32) << 8) + buffer[6] as i32;
                     let decompressed_store_id = buffer[7] as i32;
-                    if decompressed_index != index || decompressed_part != part || decompressed_store_id != self.store_id {
+                    if decompressed_index != index
+                        || decompressed_part != part
+                        || decompressed_store_id != self.store_id
+                    {
                         return false;
                     }
-                    let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else { return false };
+                    let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else {
+                        return false;
+                    };
                     if decompressed_sector < 0 || decompressed_sector as i64 > data_len / 520 {
                         return false;
                     }
@@ -148,7 +169,9 @@ impl FileCache {
 
             if decompressed_sector == 0 {
                 exists = false;
-                let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else { return false };
+                let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else {
+                    return false;
+                };
                 decompressed_sector = ((data_len + 519) / 520) as i32;
                 if decompressed_sector == 0 {
                     decompressed_sector += 1;
@@ -179,7 +202,11 @@ impl FileCache {
             if unwritten > 512 {
                 unwritten = 512;
             }
-            if self.data_file.write_all(&data[written as usize..(written + unwritten) as usize]).is_err() {
+            if self
+                .data_file
+                .write_all(&data[written as usize..(written + unwritten) as usize])
+                .is_err()
+            {
                 return false;
             }
             written += unwritten;

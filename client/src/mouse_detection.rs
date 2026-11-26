@@ -12,7 +12,12 @@ pub struct MouseDetection {
 
 impl Default for MouseDetection {
     fn default() -> Self {
-        MouseDetection { coords_x: [0; 500], coords_y: [0; 500], coords_index: 0, running: true }
+        MouseDetection {
+            coords_x: [0; 500],
+            coords_y: [0; 500],
+            coords_index: 0,
+            running: true,
+        }
     }
 }
 

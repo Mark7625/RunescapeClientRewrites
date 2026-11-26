@@ -1,5 +1,5 @@
-use crate::cache::buffer::Buffer;
 use super::envelope::Envelope;
+use crate::cache::buffer::Buffer;
 
 // Java keeps `coefficient`/`invUnity` (and their float-precision `_coefficient`/`_invUnity`
 // scratch versions) as *static* fields shared across every SoundFilter instance - Instrument.java
@@ -36,13 +36,16 @@ impl Default for SoundFilter {
 
 impl SoundFilter {
     fn adapt_magnitude(&self, direction: usize, i: usize, f: f32) -> f32 {
-        let mut alpha = self.pair_magnitude[direction][0][i] as f32 + f * (self.pair_magnitude[direction][1][i] - self.pair_magnitude[direction][0][i]) as f32;
+        let mut alpha = self.pair_magnitude[direction][0][i] as f32
+            + f * (self.pair_magnitude[direction][1][i] - self.pair_magnitude[direction][0][i])
+                as f32;
         alpha *= 0.001525879;
         1.0 - 10f32.powf(-alpha / 20.0)
     }
 
     fn adapt_phase(&self, f: f32, i: usize, direction: usize) -> f32 {
-        let mut alpha = self.pair_phase[direction][0][i] as f32 + f * (self.pair_phase[direction][1][i] - self.pair_phase[direction][0][i]) as f32;
+        let mut alpha = self.pair_phase[direction][0][i] as f32
+            + f * (self.pair_phase[direction][1][i] - self.pair_phase[direction][0][i]) as f32;
         alpha *= 0.0001220703;
         self.normalise(alpha)
     }
@@ -65,10 +68,14 @@ impl SoundFilter {
             let mag = self.adapt_magnitude(direction, pair, f);
             let phase = -2.0 * mag * self.adapt_phase(f, pair, direction).cos();
             let coeff = mag * mag;
-            self.coefficient_f[direction][pair * 2 + 1] = self.coefficient_f[direction][pair * 2 - 1] * coeff;
-            self.coefficient_f[direction][pair * 2] = self.coefficient_f[direction][pair * 2 - 1] * phase + self.coefficient_f[direction][pair * 2 - 2] * coeff;
+            self.coefficient_f[direction][pair * 2 + 1] =
+                self.coefficient_f[direction][pair * 2 - 1] * coeff;
+            self.coefficient_f[direction][pair * 2] = self.coefficient_f[direction][pair * 2 - 1]
+                * phase
+                + self.coefficient_f[direction][pair * 2 - 2] * coeff;
             for j1 in (2..=pair * 2 - 1).rev() {
-                self.coefficient_f[direction][j1] += self.coefficient_f[direction][j1 - 1] * phase + self.coefficient_f[direction][j1 - 2] * coeff;
+                self.coefficient_f[direction][j1] += self.coefficient_f[direction][j1 - 1] * phase
+                    + self.coefficient_f[direction][j1 - 2] * coeff;
             }
             self.coefficient_f[direction][1] += self.coefficient_f[direction][0] * phase + coeff;
             self.coefficient_f[direction][0] += phase;
@@ -80,7 +87,8 @@ impl SoundFilter {
             }
         }
         for pair in 0..self.pair_count[direction] as usize * 2 {
-            self.coefficient[direction][pair] = (self.coefficient_f[direction][pair] * 65536.0) as i32;
+            self.coefficient[direction][pair] =
+                (self.coefficient_f[direction][pair] * 65536.0) as i32;
         }
 
         self.pair_count[direction] * 2
@@ -117,7 +125,8 @@ impl SoundFilter {
                         self.pair_magnitude[direction][1][pair] = stream.get_unsigned_le_short();
                     } else {
                         self.pair_phase[direction][1][pair] = self.pair_phase[direction][0][pair];
-                        self.pair_magnitude[direction][1][pair] = self.pair_magnitude[direction][0][pair];
+                        self.pair_magnitude[direction][1][pair] =
+                            self.pair_magnitude[direction][0][pair];
                     }
                 }
             }

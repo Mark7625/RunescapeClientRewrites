@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
+use super::flame_colours::FlameColours;
 use crate::cache::Archive;
 use crate::gfx::{DrawingArea, GameFont, IndexedImage, Sprite};
 use crate::rand_util::rand_f64;
-use super::flame_colours::FlameColours;
 
 const X: i32 = 360;
 const Y: i32 = 200;
@@ -53,31 +53,42 @@ impl TitleScreen {
         // None of these touch shared state, so load them on separate threads instead of one
         // after another - the flame shape's initial random noise + blur pass is pure CPU work
         // with no archive dependency, so it runs alongside the sprite/image decompression.
-        let (title_sprite, title_sprite_mirror, logo_sprite, title_box_image, title_button_image, title_flame_rune_images, (title_flames, title_flames_temp)) =
-            std::thread::scope(|scope| {
-                let h_title = scope.spawn(|| {
-                    let title_data = archive.decompress_file("title.dat").unwrap();
-                    let title_sprite = Sprite::from_jpeg(&title_data);
-                    let title_sprite_mirror = title_sprite.flipped_horizontally();
-                    (title_sprite, title_sprite_mirror)
-                });
-                let h_logo = scope.spawn(|| Sprite::from_archive(archive, "logo", 0));
-                let h_box = scope.spawn(|| IndexedImage::new(archive, "titlebox", 0));
-                let h_button = scope.spawn(|| IndexedImage::new(archive, "titlebutton", 0));
-                let h_runes = scope.spawn(|| (0..12).map(|r| IndexedImage::new(archive, "runes", r)).collect::<Vec<IndexedImage>>());
-                let h_flames = scope.spawn(initial_flame_shape);
-
-                let (title_sprite, title_sprite_mirror) = h_title.join().unwrap();
-                (
-                    title_sprite,
-                    title_sprite_mirror,
-                    h_logo.join().unwrap(),
-                    h_box.join().unwrap(),
-                    h_button.join().unwrap(),
-                    h_runes.join().unwrap(),
-                    h_flames.join().unwrap(),
-                )
+        let (
+            title_sprite,
+            title_sprite_mirror,
+            logo_sprite,
+            title_box_image,
+            title_button_image,
+            title_flame_rune_images,
+            (title_flames, title_flames_temp),
+        ) = std::thread::scope(|scope| {
+            let h_title = scope.spawn(|| {
+                let title_data = archive.decompress_file("title.dat").unwrap();
+                let title_sprite = Sprite::from_jpeg(&title_data);
+                let title_sprite_mirror = title_sprite.flipped_horizontally();
+                (title_sprite, title_sprite_mirror)
             });
+            let h_logo = scope.spawn(|| Sprite::from_archive(archive, "logo", 0));
+            let h_box = scope.spawn(|| IndexedImage::new(archive, "titlebox", 0));
+            let h_button = scope.spawn(|| IndexedImage::new(archive, "titlebutton", 0));
+            let h_runes = scope.spawn(|| {
+                (0..12)
+                    .map(|r| IndexedImage::new(archive, "runes", r))
+                    .collect::<Vec<IndexedImage>>()
+            });
+            let h_flames = scope.spawn(initial_flame_shape);
+
+            let (title_sprite, title_sprite_mirror) = h_title.join().unwrap();
+            (
+                title_sprite,
+                title_sprite_mirror,
+                h_logo.join().unwrap(),
+                h_box.join().unwrap(),
+                h_button.join().unwrap(),
+                h_runes.join().unwrap(),
+                h_flames.join().unwrap(),
+            )
+        });
 
         let flame_left_base = crop_sprite(&title_sprite, 0, 0, 128, 265);
         let flame_right_base = crop_sprite(&title_sprite_mirror, 255, 0, 128, 265);
@@ -168,14 +179,21 @@ impl TitleScreen {
             self.flame_shape_index -= self.title_flames.len() as i32;
             let image = (rand_f64() * 12.0) as usize;
             let rune_image = &self.title_flame_rune_images[image];
-            let rune_data = (rune_image.pixels.clone(), rune_image.width, rune_image.height, rune_image.draw_offset_x, rune_image.draw_offset_y);
+            let rune_data = (
+                rune_image.pixels.clone(),
+                rune_image.width,
+                rune_image.height,
+                rune_image.draw_offset_x,
+                rune_image.draw_offset_y,
+            );
             self.update_flame_shape(Some(rune_data));
         }
 
         for x in 1..255i32 {
             for y in 1..127i32 {
                 let pos = (y + (x << 7)) as usize;
-                let mask_pos = ((pos as i32 + self.flame_shape_index) & (self.title_flames.len() as i32 - 1)) as usize;
+                let mask_pos = ((pos as i32 + self.flame_shape_index)
+                    & (self.title_flames.len() as i32 - 1)) as usize;
                 let mut i4 = self.an_int_array_829[pos + 128] - self.title_flames[mask_pos] / 5;
                 if i4 < 0 {
                     i4 = 0;
@@ -186,14 +204,16 @@ impl TitleScreen {
 
         self.an_int_array_969.copy_within(1..256, 0);
         let tick = self.tick as f64;
-        self.an_int_array_969[255] =
-            ((tick / 14.0).sin() * 16.0 + (tick / 15.0).sin() * 14.0 + (tick / 16.0).sin() * 12.0) as i32;
+        self.an_int_array_969[255] = ((tick / 14.0).sin() * 16.0
+            + (tick / 15.0).sin() * 14.0
+            + (tick / 16.0).sin() * 12.0) as i32;
     }
 
     fn do_flames_drawing(&mut self) {
         self.flame_colours.change_colours();
 
-        self.flame_left_buffer.copy_from_slice(&self.flame_left_base);
+        self.flame_left_buffer
+            .copy_from_slice(&self.flame_left_base);
 
         let mut i1: i32 = 0;
         let mut pos: i32 = 1152;
@@ -220,7 +240,8 @@ impl TitleScreen {
             pos += j2;
         }
 
-        self.flame_right_buffer.copy_from_slice(&self.flame_right_base);
+        self.flame_right_buffer
+            .copy_from_slice(&self.flame_right_base);
 
         let mut i1: i32 = 0;
         let mut pos: i32 = 1176;
@@ -248,7 +269,11 @@ impl TitleScreen {
 
     pub fn draw(&mut self, drawing_area: &mut DrawingArea, connecting: bool) {
         self.title_sprite.draw_inverse(drawing_area, 0, 0);
-        self.title_sprite_mirror.draw_inverse(drawing_area, drawing_area.width - self.title_sprite.width, 0);
+        self.title_sprite_mirror.draw_inverse(
+            drawing_area,
+            drawing_area.width - self.title_sprite.width,
+            0,
+        );
 
         let now = Instant::now();
         if now - self.last_flame_update >= FLAME_INTERVAL {
@@ -259,7 +284,8 @@ impl TitleScreen {
         }
         self.draw_flames(drawing_area);
 
-        self.logo_sprite.draw_image(drawing_area, 382 - self.logo_sprite.width / 2, 18);
+        self.logo_sprite
+            .draw_image(drawing_area, 382 - self.logo_sprite.width / 2, 18);
         self.title_box_image.draw(drawing_area, BOX_X, BOX_Y);
 
         if self.login_screen_state == 0 {
@@ -284,12 +310,27 @@ impl TitleScreen {
             _y += 30;
             let mut _x = BOX_X + X / 2 - 80;
             let __y = BOX_Y + Y / 2 + 20;
-            self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
-            self.font_bold.draw_centred_text_with_potential_shadow(drawing_area, "New User", _x, __y + 5, 0xFFFFFF, true);
+            self.title_button_image
+                .draw(drawing_area, _x - 73, __y - 20);
+            self.font_bold.draw_centred_text_with_potential_shadow(
+                drawing_area,
+                "New User",
+                _x,
+                __y + 5,
+                0xFFFFFF,
+                true,
+            );
             _x = BOX_X + X / 2 + 80;
-            self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
-            self.font_bold
-                .draw_centred_text_with_potential_shadow(drawing_area, "Existing User", _x, __y + 5, 0xFFFFFF, true);
+            self.title_button_image
+                .draw(drawing_area, _x - 73, __y - 20);
+            self.font_bold.draw_centred_text_with_potential_shadow(
+                drawing_area,
+                "Existing User",
+                _x,
+                __y + 5,
+                0xFFFFFF,
+                true,
+            );
         }
         if self.login_screen_state == 2 {
             let mut _y = BOX_Y + Y / 2 - 40;
@@ -322,7 +363,11 @@ impl TitleScreen {
                 );
                 _y += 30;
             }
-            let username_cursor = if self.login_screen_focus == 0 && self.tick % 40 < 20 { "@yel@|" } else { "" };
+            let username_cursor = if self.login_screen_focus == 0 && self.tick % 40 < 20 {
+                "@yel@|"
+            } else {
+                ""
+            };
             self.font_bold.draw_text_with_potential_shadow(
                 drawing_area,
                 &format!("Username: {}{}", self.entered_username, username_cursor),
@@ -332,7 +377,11 @@ impl TitleScreen {
                 true,
             );
             _y += 15;
-            let password_cursor = if self.login_screen_focus == 1 && self.tick % 40 < 20 { "@yel@|" } else { "" };
+            let password_cursor = if self.login_screen_focus == 1 && self.tick % 40 < 20 {
+                "@yel@|"
+            } else {
+                ""
+            };
             let masked_password: String = "*".repeat(self.entered_password.chars().count());
             self.font_bold.draw_text_with_potential_shadow(
                 drawing_area,
@@ -347,11 +396,27 @@ impl TitleScreen {
             if !connecting {
                 let mut _x = BOX_X + X / 2 - 80;
                 let __y = BOX_Y + Y / 2 + 50;
-                self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
-                self.font_bold.draw_centred_text_with_potential_shadow(drawing_area, "Login", _x, __y + 5, 0xFFFFFF, true);
+                self.title_button_image
+                    .draw(drawing_area, _x - 73, __y - 20);
+                self.font_bold.draw_centred_text_with_potential_shadow(
+                    drawing_area,
+                    "Login",
+                    _x,
+                    __y + 5,
+                    0xFFFFFF,
+                    true,
+                );
                 _x = BOX_X + X / 2 + 80;
-                self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
-                self.font_bold.draw_centred_text_with_potential_shadow(drawing_area, "Cancel", _x, __y + 5, 0xFFFFFF, true);
+                self.title_button_image
+                    .draw(drawing_area, _x - 73, __y - 20);
+                self.font_bold.draw_centred_text_with_potential_shadow(
+                    drawing_area,
+                    "Cancel",
+                    _x,
+                    __y + 5,
+                    0xFFFFFF,
+                    true,
+                );
             }
         }
         if self.login_screen_state == 3 {
@@ -401,8 +466,16 @@ impl TitleScreen {
             );
             let _x = BOX_X + X / 2;
             let __y = BOX_Y + Y / 2 + 50;
-            self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
-            self.font_bold.draw_centred_text_with_potential_shadow(drawing_area, "Cancel", _x, __y + 5, 0xFFFFFF, true);
+            self.title_button_image
+                .draw(drawing_area, _x - 73, __y - 20);
+            self.font_bold.draw_centred_text_with_potential_shadow(
+                drawing_area,
+                "Cancel",
+                _x,
+                __y + 5,
+                0xFFFFFF,
+                true,
+            );
         }
     }
 
@@ -412,7 +485,12 @@ impl TitleScreen {
     }
 
     // Port of drawLoadingText(gameGraphics, percentage, text).
-    pub fn draw_loading_text(&mut self, drawing_area: &mut DrawingArea, percentage: i32, text: &str) {
+    pub fn draw_loading_text(
+        &mut self,
+        drawing_area: &mut DrawingArea,
+        percentage: i32,
+        text: &str,
+    ) {
         let loading_bar_height = Y / 2 - 18 - 20;
         self.font_bold.draw_centred_text(
             drawing_area,
@@ -421,9 +499,27 @@ impl TitleScreen {
             BOX_Y + (Y / 2 - 26 - 20),
             0xFFFFFF,
         );
-        drawing_area.draw_unfilled_rectangle(BOX_X + X / 2 - 152, 304, 34, 0x8C1111, BOX_Y + loading_bar_height);
-        drawing_area.draw_unfilled_rectangle(BOX_X + X / 2 - 151, 302, 32, 0, BOX_Y + loading_bar_height + 1);
-        drawing_area.draw_filled_rectangle(BOX_X + X / 2 - 150, BOX_Y + loading_bar_height + 2, percentage * 3, 30, 0x8C1111);
+        drawing_area.draw_unfilled_rectangle(
+            BOX_X + X / 2 - 152,
+            304,
+            34,
+            0x8C1111,
+            BOX_Y + loading_bar_height,
+        );
+        drawing_area.draw_unfilled_rectangle(
+            BOX_X + X / 2 - 151,
+            302,
+            32,
+            0,
+            BOX_Y + loading_bar_height + 1,
+        );
+        drawing_area.draw_filled_rectangle(
+            BOX_X + X / 2 - 150,
+            BOX_Y + loading_bar_height + 2,
+            percentage * 3,
+            30,
+            0x8C1111,
+        );
         drawing_area.draw_filled_rectangle(
             BOX_X + X / 2 - 150 + percentage * 3,
             BOX_Y + loading_bar_height + 2,
@@ -431,7 +527,13 @@ impl TitleScreen {
             30,
             0,
         );
-        self.font_bold.draw_centred_text(drawing_area, text, BOX_X + X / 2, BOX_Y + (Y / 2 + 5 - 20), 0xFFFFFF);
+        self.font_bold.draw_centred_text(
+            drawing_area,
+            text,
+            BOX_X + X / 2,
+            BOX_Y + (Y / 2 + 5 - 20),
+            0xFFFFFF,
+        );
     }
 
     pub fn handle_click(&mut self, click_x: i32, click_y: i32) {
@@ -463,14 +565,23 @@ impl TitleScreen {
 
             let x = BOX_X + X / 2 - 80;
             let button_y = BOX_Y + Y / 2 + 50 + 20;
-            if click_x >= x - 75 && click_x <= x + 75 && click_y >= button_y - 20 && click_y <= button_y + 20 {
+            if click_x >= x - 75
+                && click_x <= x + 75
+                && click_y >= button_y - 20
+                && click_y <= button_y + 20
+            {
                 self.login_message_1.clear();
                 self.login_message_2 = "Connecting to server...".to_string();
-                self.pending_login = Some((self.entered_username.clone(), self.entered_password.clone()));
+                self.pending_login =
+                    Some((self.entered_username.clone(), self.entered_password.clone()));
                 return;
             }
             let x = BOX_X + X / 2 + 80;
-            if click_x >= x - 75 && click_x <= x + 75 && click_y >= button_y - 20 && click_y <= button_y + 20 {
+            if click_x >= x - 75
+                && click_x <= x + 75
+                && click_y >= button_y - 20
+                && click_y <= button_y + 20
+            {
                 self.login_screen_state = 0;
                 return;
             }
@@ -484,9 +595,9 @@ impl TitleScreen {
     }
 
     pub fn handle_character(&mut self, character: i32) {
-        const VALID_USER_PASS_CHARS: &str =
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!\"\u{a3}$%^&*()-_=+[{]};:'@#~,<.>/?\\| ";
-        let valid_character = character >= 0 && VALID_USER_PASS_CHARS.chars().any(|c| c as i32 == character);
+        const VALID_USER_PASS_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!\"\u{a3}$%^&*()-_=+[{]};:'@#~,<.>/?\\| ";
+        let valid_character =
+            character >= 0 && VALID_USER_PASS_CHARS.chars().any(|c| c as i32 == character);
 
         if self.login_screen_focus == 0 {
             if character == 8 && !self.entered_username.is_empty() {
@@ -529,8 +640,11 @@ fn initial_flame_shape() -> (Vec<i32>, Vec<i32>) {
         for x in 1..255 {
             for y in 1..127 {
                 let pos = y + (x << 7);
-                title_flames_temp[pos] =
-                    (title_flames[pos - 1] + title_flames[pos + 1] + title_flames[pos - 128] + title_flames[pos + 128]) / 4;
+                title_flames_temp[pos] = (title_flames[pos - 1]
+                    + title_flames[pos + 1]
+                    + title_flames[pos - 128]
+                    + title_flames[pos + 128])
+                    / 4;
             }
         }
         std::mem::swap(&mut title_flames, &mut title_flames_temp);
@@ -544,21 +658,38 @@ fn crop_sprite(sprite: &Sprite, x: i32, y: i32, w: i32, h: i32) -> Vec<i32> {
         let src_start = ((x + (y + row) * sprite.width) as usize).min(sprite.pixels.len());
         let src_end = (src_start + w as usize).min(sprite.pixels.len());
         let dst_start = (row * w) as usize;
-        out[dst_start..dst_start + (src_end - src_start)].copy_from_slice(&sprite.pixels[src_start..src_end]);
+        out[dst_start..dst_start + (src_end - src_start)]
+            .copy_from_slice(&sprite.pixels[src_start..src_end]);
     }
     out
 }
 
 fn blend(colour: i32, bg: i32, strength: i32, off: i32) -> i32 {
-    ((colour & 0xFF00ff).wrapping_mul(strength).wrapping_add((bg & 0xFF00FF).wrapping_mul(off)) & 0xFF00FF00u32 as i32)
-        .wrapping_add((colour & 0xFF00).wrapping_mul(strength).wrapping_add((bg & 0xFF00).wrapping_mul(off)) & 0xFF0000)
+    ((colour & 0xFF00ff)
+        .wrapping_mul(strength)
+        .wrapping_add((bg & 0xFF00FF).wrapping_mul(off))
+        & 0xFF00FF00u32 as i32)
+        .wrapping_add(
+            (colour & 0xFF00)
+                .wrapping_mul(strength)
+                .wrapping_add((bg & 0xFF00).wrapping_mul(off))
+                & 0xFF0000,
+        )
         >> 8
 }
 
-fn blit_buffer(drawing_area: &mut DrawingArea, buffer: &[i32], dest_x: i32, dest_y: i32, w: i32, h: i32) {
+fn blit_buffer(
+    drawing_area: &mut DrawingArea,
+    buffer: &[i32],
+    dest_x: i32,
+    dest_y: i32,
+    w: i32,
+    h: i32,
+) {
     for row in 0..h {
         let src_start = (row * w) as usize;
         let dst_start = (dest_x + (dest_y + row) * drawing_area.width) as usize;
-        drawing_area.pixels[dst_start..dst_start + w as usize].copy_from_slice(&buffer[src_start..src_start + w as usize]);
+        drawing_area.pixels[dst_start..dst_start + w as usize]
+            .copy_from_slice(&buffer[src_start..src_start + w as usize]);
     }
 }

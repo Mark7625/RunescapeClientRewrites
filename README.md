@@ -58,7 +58,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `screen/title/FlameColours.java` | 124 | `screen/flame_colours.rs` | ✅ Ported | Re-audited method-by-method; all 5 methods present with matching logic |
 | `audio/SoundFilter.java` | 136 | `audio/sound_filter.rs` | ✅ Ported | `coefficient`/`invUnity` are instance fields here instead of Java's shared statics (see file comment) - behaviorally identical for the single-threaded sequential compute-then-read usage |
 | `definition/IdentityKit.java` | 143 | `definition/identity_kit.rs` | ✅ Ported | |
-| `Animation.java` | 151 | `animation.rs` | ✅ Ported | Java's shared `animations`/`opaque` statics become an owning `AnimationTable`; `animationSkins` becomes `Rc<Skins>` (shared reference, not Rust-implicit). No caller yet (`Client.java`/`Model.java`, both out of scope) but ported with real logic and unit-tested against hand-built archive bytes |
+| `Animation.java` | 151 | `animation.rs` | ✅ Ported | Java's shared `animations`/`opaque` statics become an owning `AnimationTable`; `animationSkins` becomes `Arc<Skins>` (`Rc` originally, switched to `Arc` once `model.rs`'s global `ANIMATION_TABLE` static needed it `Sync`). Now has a real caller: `boot.rs`'s `FetchModels` stage decodes every fetched animation archive into one `AnimationTable` and hands it to `model::init_animations()` |
 | `definition/AnimationSequence.java` | 152 | `definition/animation_sequence.rs` | ✅ Ported | |
 | `audio/Effect.java` | 166 | `audio/effect.rs` | ✅ Ported | |
 | `RSSocket.java` | 174 | `rs_socket.rs` | ✅ Ported | Async ring-buffered writer (`Mutex<WriterState>` + `Condvar` + a drain thread) in place of Java's `synchronized`/`wait`/`notify`; verified with real loopback-socket tests. No caller in this port (`net/session.rs`/`net/login.rs` talk to `TcpStream` directly) |
@@ -78,7 +78,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `definition/GameObjectDefinition.java` | 502 | `definition/game_object_definition.rs` | ✅ Ported | |
 | `screen/title/TitleScreen.java` | 503 | `screen/title_screen.rs` | 🟡 Partial/Different internals | Re-audited method-by-method. Ported with real logic: `load`→`new`, `drawLoadingText`, `doFlamesDrawing`, `drawFlames`, `updateFlameStrength`, `updateFlameShape`, `drawLoginScreen`→`draw` (incl. the `originalLoginScreen`/`connecting` button-hiding branch). Intentionally not ported as separate methods: `setupImageProducers`/`clearImageProducers`/`imageProducersInitialised`/`nullLoader`/`setupSprites`/`drawTiles` - this port replaced TitleScreen's nine `RSImageProducer` tiles with two direct whole-sprite blits in `new`/`draw`, so their jobs are already done there, not left out |
 | `Sprite.java` | 515 | `gfx/sprite.rs` | ✅ Ported | |
-| `screen/game/Minimap.java` | 556 | `gfx/minimap.rs` | 🟡 Partial | `load`/`draw`/`update_image_producer`/`draw_sprite_clone` (incl. the masked-draw branch via `Sprite::draw_masked`) real; `drawMinimapScene`/`render`/`offsetMinimapIcons` need real `WorldController` scene data (stub only - see over-900 list); `drawTarget` (the off-screen-target arrow, `Sprite::rotate_simple`) not yet wired in |
+| `screen/game/Minimap.java` | 556 | `gfx/minimap.rs` | ✅ Ported - every method has a real Rust equivalent, cross-checked line-by-line against the Java source: `load`/`draw`/`setupImageProducer`/`update_image_producer`/`render`/`drawMinimapScene`/`offsetMinimapIcons`/`shouldMoveIcon`/`calculateSizes` (incl. the masked-draw branch via `Sprite::draw_masked`, fed by real `WorldController` wall/decoration/object data - see `scene/WorldController.java`'s row), the ground-item/player/NPC dots (`World::ground_items`, now real `(item_id, item_count)` pairs - see `Client.java`'s row - with friend/team differentiation resolved by `game_screen.rs` from `World::friends`/`Player::resolve_team`), hint-icon *targeting* (`drawTarget`/`minimap_edge_image.rotate_simple`, the flashing quest/NPC/player marker - `game_screen.rs` resolves the `tick % 20 < 10` flash gate and all three `hintIconType` cases), and `drawSprite`/`drawTarget` themselves (free functions, not methods, so callers can pass `&mut self.minimap_image_producer` alongside `&self.{sprite field}`/`&self.minimap_background_image` without the `&mut self` + `&self.field` borrow conflict a method would hit) are all real. Fixed two real gaps surfaced by a careful re-check against the Java source: the player/NPC dot loops were missing Java's own visibility/clickable filters entirely (`player.isVisible()`; `npc.isVisible()` plus resolving `childrenIDs` via `getChildDefinition` then checking `definition.visibleMinimap && definition.clickable`) - every player/NPC was getting a dot regardless, not just the ones Java would actually show. The destination flag (click-to-walk target) is real now too, as `destination_target: Option<(i32, i32)>` (pre-resolved by the caller, same pattern as `hint_target`) - always `None` today since this port has no `doWalkTo`/click-to-walk pathfinding to ever set a destination (see `AGENTS.md`), so the draw call is real but inert, same "ported but no live trigger yet" status several other pieces in this port carry. Doesn't yet replicate `World::ground_items`' own local-grid shift on a sub-region-reload move or the `playerListId` dropper-echo exclusion on opcode 215 - both are `World`'s/`Client.java`'s own scope, not Minimap's (Minimap only ever reads `items[x][y]`, it doesn't shift anything itself). `zoom` also now has a Rust-only scroll-wheel input path (`GameScreen::handle_mouse_wheel`, gated by `client/config.txt`'s `minimap_scroll_zoom` - this revision has no such input originally) |
 | `CollisionMap.java` | 558 | `scene.rs` | ✅ Ported | |
 | `RSApplet.java` | 607 | - | ⬜ Not started / superseded | Java Applet lifecycle; `main.rs`'s winit event loop is the architectural equivalent, not a literal port |
 | `definition/ItemDefinition.java` | 610 | `definition/item_definition.rs` | ✅ Ported | |
@@ -91,11 +91,176 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | Class | Lines | Rust file | Status |
 |---|---:|---|---|
 | `Censor.java` | 1146 | `censor.rs` | ✅ Ported (done despite being over the threshold) |
-| `Region.java` | 1517 | `region.rs` | 🟡 Partial - the terrain-loading slice is ported (constructor, `createRegion`, `loadTerrainBlock`/`Subblock`/`Tile`, `initiateVertexHeights`, the noise/HSL helpers); object/wall/NPC placement (`loadObjectBlock`, `forceRenderObject`, `renderObject`, `regionCached`, `passivelyRequestGameObjectModels`) is not |
-| `Model.java` | 1978 | `model.rs` | 🟡 Stub - real method/field surface for callers, no actual 3D geometry |
-| `Rasterizer.java` | 2094 | `rasterizer.rs` | 🟡 Partial - texture unpacking/palette and the gouraud triangle fill (`drawShadedTriangle`/`method375`) are ported; the textured triangle fill (`drawTexturedTriangle`/`method379`) and flat fill (`drawFlatTriangle`/`method377`, unused by terrain) are not |
-| `scene/WorldController.java` | 2342 | `scene.rs` | 🟡 Partial - the full camera/render/traversal/occlusion pipeline is ported (`render`, `renderPlainTile`/`renderShapedTile`, the private `renderTile` traversal, `renderTile` terrain dispatch, `setupViewport`/`onScreen`, `createCullingCluster`/`processCulling`/`method320-324`, `applyBridgeMode`, `initToNull`, `setHeightLevel`, `setTileLogicHeight`); object/wall/entity placement (`addWall`, `addEntityB`, `addGroundDecoration`, ...) and the model-lighting half of `shadeModels` (`mergeNormals`/`method306`/`method307`) are not - every branch gated on those stays real code that's currently unreachable (nothing populates a `Tile`'s wall/entity slots yet). Mouse-tile-picking (`request2DTrace`/`isMouseWithinTriangle`) is also not ported |
-| `Client.java` | 10631 | (many files) | 🟡 Partial - not a 1:1 port of the monolith, but large swaths of its logic are ported piecemeal into focused modules (`net/world.rs`, `net/session.rs`, `screen/game_screen.rs`, `main.rs`, `net/text_class.rs`, `client_constants.rs`, `camera.rs` (`setCameraPosition`/`setStandardCameraPosition` - the real player-follow camera, arrow-key yaw/pitch, terrain-height pitch booster; no CS2 camera scripting/cutscenes, this revision has no scroll-zoom input either), `region.rs`'s `GameScreen::load_region` (`loadRegion`/`initialiseRegionLoading`'s map-square-fetch loop, minus object data and the instanced/construct-map path) ...) per `AGENTS.md`'s code-quality guidance against reproducing a single god-object |
+| `Region.java` | 1517 | `region.rs` | ✅ Ported - every method has a real Rust equivalent, cross-checked method-by-method against the Java source: the terrain-loading slice (constructor, `createRegion`, `loadTerrainBlock`/`Subblock`/`Tile`, `initiateVertexHeights`, the noise/HSL helpers incl. `generateHSLBitset`/`getVisibilityPlane`/`mixLightnessSigned`), the static map-load object-placement slice (`loadObjectBlock`, `renderObject`, building real `Animable`s via `make_renderable` - either a static `Model` via `GameObjectDefinition::get_model_at` or a fresh `GameObject`, mirroring Java's `getModelAt(...)`/`new GameObject(...)` branch exactly per object type - including the type 10/11 solid-object `tileShadowIntensity` footprint and the type 4-8 wall-decoration `adjustToTerrain` vertex-height rotation), `regionCached`/`passivelyRequestGameObjectModels` (Buffer-walking parity checks against `GameObjectDefinition::model_cached`/`passively_request_models` - both functionally inert in this port, since models resolve synchronously against the local cache rather than Java's async on-demand fetch), `modelTypeCached` (used by `game_screen.rs::spawn_game_objects` to gate a spawn/despawn on model availability), the construct-map/opcode-241 instanced-region slice (`loadObjectSubblock`/`loadTerrainSubblock`, the latter and `TiledUtils.getRotatedLandscapeChunkX/Y` - now `get_rotated_landscape_chunk_x/y` in `scene_tile.rs` - having already existed unused from earlier work this port's own history doesn't fully capture), and `forceRenderObject` (the dynamic single-object spawn/despawn server packet - a near-duplicate of `renderObject`'s per-type dispatch, reusing `make_renderable`, but never touching `tileShadowIntensity`/`tileCullingBitsets`/the `low_memory` visibility gate/`lowest_plane` - genuine differences from `renderObject`, confirmed against the real Java source, not omissions). See `scene/WorldController.java`'s and `Client.java`'s rows for the full pipelines `forceRenderObject`/`loadObjectSubblock` feed into |
+| `Model.java` | 1978 | `model.rs` | ✅ Ported - geometry decode, skeletal-animation deformation, the three merge/copy constructors, and the full render half (`applyLighting`/`handleShading`/`mixLightness`, `renderAtPoint`/`renderSingle` and their `method483`/`method485` clip+depth-sort+rasterise machinery, plus `mirror`/`recolour`/`scaleT`/`rotate90Degrees`/`rotateX`/`calculateDiagonalsAndBounds`/`replaceWithModel`) are all real now, unit-tested against the real cache (`decodes_real_model_geometry_without_panicking`, `animates_a_real_skinned_model_without_panicking`, `copy_constructors_merge_transform_and_adjust_real_models_without_panicking`, `renders_real_lit_models_without_panicking` - the latter checks real painted pixels, not just "doesn't panic", across both render entry points plus a close-range camera that forces near-plane clipping through `clip_and_rasterise`). The mouse-picking half of `renderAtPoint`/`method483`/`method486` is real now too: `method486` (a screen-space "is the cursor within this triangle" test, not a true point-in-triangle test - ported faithfully as-is) is `point_in_triangle`, and `renderAtPoint`'s own bounding-box precheck (the `aBoolean1684`/`uid`/`singleTile` branch that either records a hit directly or defers to the per-triangle test) is real too, both unit-tested (`point_in_triangle_matches_java_method486`, `render_at_point_records_a_pick_hit_under_the_cursor` - the latter hand-builds a minimal single-triangle model with a camera setup chosen to be hand-verifiable against the frustum checks, rather than reusing `renders_real_lit_models_without_panicking`'s 45-degree-pitch setup, which is only proven to keep *some* real models in frustum, not any specific hand-built one). Java's `aBoolean1684`/`cursorX`/`cursorY` statics become an explicit `Option<PickRequest>` parameter threaded through `render_at_point`/`rasterize_triangles` (and `Animable::render_at_point`) instead, with the hit `uid` (if any) returned rather than pushed onto a shared `resourceId[]`/`resourceCount` pair - a `PickRequest` is `Copy` and cheap to pass by value at every call site, which sidesteps needing a live mutable borrow of a shared accumulator alongside everything else a render traversal already borrows. Driven live now by `scene/WorldController.java`'s `request_2d_trace`/`update_cursor_position` (see that row). `nullLoader`/`resetModel` are intentionally not ported - both are pure JVM memory-pressure-relief calls (logout teardown, a low-memory-mode periodic cache eviction loop) that don't correspond to anything in this port's architecture at all: `RenderScratch` is already allocated fresh per render call rather than kept as long-lived static arrays, and the `SINE`/`COSINE`/`HSLtoRGB` tables are small fixed lookup tables this port's lazy statics are only ever better off keeping cached, never clearing - there's nothing for either Java method to have a Rust equivalent *of*. `transformFrame`/`transform_frame`'s rotate step and the render half's `method485` both need `Model.SINE`/`COSINE`/`Rasterizer.anIntArray1469` - the sine/cosine tables are independently recomputed in `model.rs`'s own lazy static (see `transformFrame`'s original note on this); `anIntArray1469` (Java's `modelIntArray4` alias) was added to `Rasterizer` itself (`an_int_array_1469`) since `clip_and_rasterise` already takes a `&Rasterizer`. One deliberate behavioral difference from `getModel`/`isCached`: resolves synchronously against the local cache instead of Java's async on-demand fetch (see `model::init`'s doc comment). The copy constructors use `.clone()` uniformly wherever Java's share-vs-copy flag would produce identical content under Rust's ownership model, while preserving the real `None`-vs-`Some` differences that matter (`triangleAlpha`, `triangleHSLA/B/C`) and `new_merged`'s oversized vertex-array-vs-`vertex_count` quirk. `Animable` (the shared `getRotatedModel`/`renderAtPoint` base) is now real too - an `AnimableKind` enum (`Model` or `GameObject`, the only two concrete types Region's static object placement ever constructs) rather than a Rust trait, since no other concrete `Animable` subtype reaches a shared field in the current call graph yet (see its own doc comment). `render_at_point`/`render_single` are now called live every frame, by `scene.rs`'s `walk_tile` and, for players/NPCs, `game_screen.rs`'s `render_players`/`render_npcs` - see those rows. Fixed a real bug surfaced by the latter: `replace_with_model` was slicing `vertices_x/y/z` down to `vertex_count`, but a merged player/NPC appearance model's `vertex_skin` (built by `create_bones` from `new_merged`'s oversized pre-dedup buffer) can reference padding indices past `vertex_count` - truncating left those indices pointing past the end of the freshly-shortened `Vec`. Fixed by cloning the vertex arrays in full instead, matching every other copy constructor's already-established "oversized buffer stays oversized" handling. Fixed a second real bug surfaced the same way (a live crash in `rasterize_triangles`, `buckets[depth as usize]` indexed with a negative depth): `new_merged` was being used for two genuinely different Java constructors - `Model(int modelCount, Model[] models)` (vertex-deduplicating, used for equipment/body-part merging) and `Model(Model[] models)` (modelCount hardcoded to 2, no dedup, copies the already-resolved `triangleHSLA/B/C` straight across, and calls `calculateDiagonals()` itself at the end). `net/npc.rs`/`net/player.rs`'s spot-animation-graphic-onto-body and modified-appearance-onto-body merges need the second constructor, not the first, but were calling `new_merged` (the first) - which never recomputes `diagonal_3d`/`diagonal_3d_above_origin` for the combined geometry (every `new_merged` caller that actually needs it recomputes it some other way downstream), leaving them at their zero default and breaking `rasterize_triangles`'s depth-bucket indexing for the merged result. Added `new_combined` as the real port of the second constructor and repointed those three call sites at it |
+| `Rasterizer.java` | 2094 | `rasterizer.rs` | ✅ Ported (triangle-fill surface) - texture unpacking/palette, the gouraud triangle fill (`drawShadedTriangle`/`method375`), the flat fill (`drawFlatTriangle`/`method377`, unit-tested - two triangles tiling a rectangle with no gaps), and the textured fill (`drawTexturedTriangle`/`method379`/`getTexturePixels`, unit-tested against the real cache - per-pixel UV sampling confirmed to vary correctly, not just "doesn't panic") are all real now. `getTexturePixels`'s cache-populate half is split into its own `ensure_texture_loaded(&mut self, ...)`, called once before `draw_textured_triangle(&self, ...)`, since Rust can't prove a `&mut self` call and a long-lived `&self` borrow over the texel cache are safe at once the way Java's unchecked statics can. Also carries `anIntArray1469` (`an_int_array_1469`, a `0x10000/j` reciprocal table) for `Model::clip_and_rasterise`'s use. Real caller now: `Model`'s render pipeline (`render_at_point`/`render_single`) |
+| `scene/WorldController.java` | 2342 | `scene.rs` | ✅ Ported - the full camera/render/traversal/occlusion pipeline is ported (`render`, `renderPlainTile`/`renderShapedTile`, the private `renderTile` traversal, `renderTile` terrain dispatch, `setupViewport`/`onScreen`, `createCullingCluster`/`processCulling`/`method320-324`, `applyBridgeMode`, `initToNull`, `setHeightLevel`, `setTileLogicHeight`), plus object/wall/decoration placement and its minimap-facing readers (`addWall`, `addWallDecoration`, `addGroundDecoration`, `addEntityB`/`addEntityC`, `displaceWallDecoration`, `getConfig`, `getWallObjectHash`, `getInteractibleObjectHash`, `getGroundDecorationHash`, `drawMinimapTile`) - fed by `Region::render_object`'s static map-load pass (see `Region.java`'s row). The private `renderTile(Tile,boolean)` traversal (`walk_tile`) now does real per-frame rendering too: the tile-below wall/entity pass, the main wall/wallDecoration draw with the wall-cull-direction bookkeeping (`anIntArray478-484`, ported as `AN_INT_ARRAY_478..484`), the two-sided wall-decoration "which side is the camera on" branch (`faceOffsetX2/Y2/X3/Y3`), the `flag1`-gated ground-decoration draw, the wall-cull-direction re-draw, the multi-object depth-sort (one logical `InteractiveObject` can span several tiles - `Tile`/`WorldController` hold `Rc<RefCell<InteractiveObject>>` instead of an owned value so stepping its animation or stamping its per-frame dedup generation through any one tile slot is visible through every other slot it occupies, matching Java's shared object reference), and the hide-branch's wall/wallDecoration re-draw. Verified against the real cache via `count_placed_renderables` (a test-only diagnostic - 3683 real `Wall`/`WallDecoration`/`GroundDecoration`/`InteractiveObject` renderables after one real region load in `render_game_screen_frame`). `addGroundItemTile`/`removeGroundItemTile` and the main `renderTile`'s GroundItemTile draw (second/third/first, in that order, gated on `anInt52 == 0`) are real now too - fed by `game_screen.rs`'s `spawn_ground_item` (see `Client.java`'s row for the opcode-driven World-side queue that feeds it). The common `addEntity(z, worldX, worldY, worldZ, yaw, entity, uid, delta, accountForYaw)` overload is real now too - `add_entity_c` gained the `isDynamic` flag Java always had, feeding a real `interactive_object_cache` (a growable `Vec<Rc<RefCell<InteractiveObject>>>` instead of Java's fixed 5000-slot scratch array) that `clear_interactive_object_cache` (also real now) fully detaches from every tile it occupies once per frame, right after `render()` - see `Client.java`'s row for the per-frame players/NPCs rebuild that drives it. The value-returning `getWallObject`/`getWallDecoration`/`getGroundDecoration`/`getInteractiveObject` getters are real too (parity with the existing hash-returning variants). `shadeModels`/`method306`/`method307`/`mergeNormals` are real now too - the one-time post-region-load pass (called from `Region::create_region`, matching `Region.java`'s own `shadeModels(-10,-50,-50)` call) that blends lighting normals between adjacent walls/entities/ground-decorations before resolving every `delay_shading` object's (e.g. ground decorations) final per-triangle HSL via `Model::handle_shading` - previously-missing, left those objects' HSL at their zero-initialized default (rendering solid black). Getting two independently-mutable `&mut Model`s out of the same `tile_array`/`Rc<RefCell<InteractiveObject>>` storage for `Model::merge_normals` needs a take-the-model-out-of-its-tile-slot-and-put-it-back dance around each merge call; harmless since this only ever runs once. The 11-arg `addEntity` overload (used by a player's temporary server-forced appearance override) is real now too, as `add_entity_local_bounds` - a thin wrapper over the already-real `add_entity_c`, same as the other two overloads. `removeWallObject`/`removeWallDecoration`/`removeInteractiveObject`/`removeGroundDecoration`/`getWallDecorationHash` are real now too, needed for the dynamic object add/remove/replace packets (see `Client.java`'s row) - `remove_interactive_object` reuses the existing `remove_entity` (the same per-tile detach `clear_interactive_object_cache` already used). Mouse-tile-picking is real now too, completing `Model.java`'s own render-side pick mechanism (see that row): `request2DTrace`/`isMouseWithinTriangle` are `request_2d_trace`/`is_mouse_within_triangle` - the former arms `render_plain_tile`/`render_shaped_tile`'s terrain-tile barycentric hit test (a real point-in-triangle test, unlike Model's own simplified one) for the next `render()` call only, matching Java's one-shot `clicked`/`clickedTileX/Y` fields exactly (including the `an_int_446`-driven frame-time-budget early-exit also clearing it). `update_cursor_position` matches Java's `Model.cursorX`/`cursorY`/`aBoolean1684 = true` being set unconditionally every frame right before `render()` (not one-shot like the click case) - `game_screen.rs::draw` calls it every frame with the live mouse position (threaded from `main.rs`'s own `App`/`RenderState` cursor tracking, which didn't reach the render path for any other reason before), and every `Animable::render_at_point` call in `walk_tile` passes the resulting `PickRequest` (computed once per `walk_tile` call as a plain local, not via a `&self` method call, since the method would conflict with the many `self.tile_array` borrows those call sites already need), collecting hits into `pick_resource_ids`. `handle_click` now calls `request_2d_trace` for a click inside the 3D viewport. Nothing yet consumes `clicked_tile()`/`pick_resource_ids()` downstream (no click-to-walk/right-click-menu-building system exists in this port) - same "real but not yet consumed" status several other pieces here already have |
+| `Client.java` | 10631 | (many files) | 🟡 Partial - not a 1:1 port of the monolith, but large swaths of its logic are ported piecemeal into focused modules (`net/world.rs`, `net/session.rs`, `screen/game_screen.rs`, `main.rs`, `net/text_class.rs`, `client_constants.rs`, `camera.rs` (`setCameraPosition`/`setStandardCameraPosition` - the real player-follow camera, arrow-key yaw/pitch, terrain-height pitch booster, plus a Rust-only `zoom` field for scroll-wheel camera zoom - no CS2 camera scripting/cutscenes, this revision has no scroll-zoom input of its own), `region.rs`'s `GameScreen::load_region` (`loadRegion`/`initialiseRegionLoading`'s map-square-fetch loop, now including object data via `Region::load_object_block`, and now including the instanced/construct-map path too - opcode 241, `World::set_construct_map` parses the `constructMapTiles` bitfield, `load_region`'s `else` branch resolves it directly against the local cache per source tile instead of replicating Java's two-pass dedup-table-then-async-fetch design), `renderGameView`'s per-frame dynamic-entity rebuild (`game_screen.rs`'s `render_players`/`render_npcs`/`render_projectiles`/`render_stationary_graphics`, all real now, called in the same order Java's `renderGameView` does - every visible player/NPC/projectile/stationary graphic gets resolved to a real `Model` and registered through `WorldController::add_entity` before `render()`'s traversal, then torn back down right after via `clear_interactive_object_cache`, exactly matching Java's per-frame cycle). Projectiles (opcode 117) and stationary graphics (opcode 4) are real end-to-end now: `net/world.rs`'s `add_projectile`/`add_stationary_graphic` parse the packet into a `PendingProjectile`/`PendingStationaryGraphic` (Java constructs the real object synchronously inside the packet handler using `Client.getFloorDrawHeight`, which reads Client's own map fields directly - this port's networking thread has no `Region` access, so resolution is deferred to `GameScreen::tick()`, the first point `Region`'s floor-height data is reachable, and the `tick` stamped in is whatever `GameScreen::tick()` is currently on instead of the exact instant the packet arrived - a frame or so later, same class of approximation as other deferred packet effects elsewhere in this port). Ground items' real 3D render path is wired too: `World::ground_items` now tracks `(item_id, item_count)` per tile (was presence-only ids, for the minimap dot); opcodes 44/215/156 (add/add-dropped/remove) and the newly-added opcode 84 (update stack count) mark the tile dirty, and `GameScreen::spawn_ground_item` (port of `Client.spawnGroundItem`) drains dirty tiles each tick, picks the highest-value/most-distinct up-to-three items, and calls `WorldController::add_ground_item_tile`. `RSInterface::get_animated_model`'s modelType-3 case (`Client.localPlayer.getHeadModel()`) is wired too - `game_screen.rs`'s `draw_interface` resolves the real local player's head model once per call via `Player::get_head_model` and threads it through. The dynamic object add/remove/replace packets (opcodes 101/151/147) are real end-to-end now: `net/world.rs`'s `add_object`/`remove_object`/`set_modified_appearance` parse each packet into a `PendingObjectSpawn`/`PendingModifiedAppearance` (same deferred-to-`GameScreen::tick()` pattern as projectiles/stationary graphics, since `createObjectSpawnRequest`'s `WorldController` hash/config lookups and opcode 147's `GameObjectDefinition::getModelAt` both need data only `GameScreen` holds); `GameScreen` owns the real `spawn_object_list` queue and ports `configureSpawnRequest`/`createObjectSpawnRequest`/`despawnGameObject`/`spawnGameObjects` (the last called once per tick, mirroring Java's own per-tick `delayUntilRespawn`/`delayUntilSpawn` countdown-then-swap state machine). Opcode 147's player-targeting half is real too - `modifiedAppearanceStartTime/EndTime`/`playerModel`/`anInt1711`/`anInt1713`/`localX`/`localY`/`playerTileHeight/Width` are now actually written (previously only ever read), and `render_players` checks the modified-appearance window and registers through the new 11-arg `addEntity` overload exactly like Java, before falling through to the normal per-player path ...) per `AGENTS.md`'s code-quality guidance against reproducing a single god-object |
+
+## Packet checklist
+
+### Incoming (server → client)
+
+| Opcode | Name | Implemented |
+|---:|---|---|
+| 1 | Reset Animations | No |
+| 4 | Add Stationary Graphic | Yes |
+| 8 | Set Interface Model | Yes |
+| 24 | Flash Sidebar Tab | Yes |
+| 27 | Open Text Input Dialog | No |
+| 34 | Update Interface Items | Yes |
+| 35 | Camera Shake | No |
+| 36 | Set Config (byte) | No |
+| 44 | Add Ground Item | Yes |
+| 50 | Update Friend List | Yes |
+| 53 | Set Interface Items | Yes |
+| 60 | Batch/Group Packet | No |
+| 61 | Set Multicombat Zone | No |
+| 64 | Clear Region Ground Items | No |
+| 65 | Update NPCs | Yes |
+| 68 | Reset Interface Config | No |
+| 70 | Set Interface Position | No |
+| 71 | Set Tab Interface | Yes |
+| 72 | Clear Interface Slots | No |
+| 73 | Set Region | Yes |
+| 74 | Change Music Track | No |
+| 75 | Set Interface Secondary Model | Yes |
+| 78 | Clear Walk Destination | No |
+| 79 | Set Interface Scroll | Yes |
+| 81 | Update Players | Yes |
+| 84 | Set Ground Item Count | Yes |
+| 85 | Set Player Position | No |
+| 87 | Set Config (int) | No |
+| 97 | Open Viewport Interface | Yes |
+| 99 | Set Minimap State | Yes |
+| 101 | Remove Object | Yes |
+| 104 | Set Menu Action Text | No |
+| 105 | Play Area Sound | No |
+| 106 | Set Current Tab | Yes |
+| 107 | End Cutscene | No |
+| 109 | Logout | No |
+| 110 | Update Run Energy | No |
+| 114 | System Update Timer | No |
+| 117 | Add Projectile | Yes |
+| 121 | Queue Music Track | No |
+| 122 | Set Interface Colour | Yes |
+| 126 | Set Interface Text | Yes |
+| 134 | Update Skill | No |
+| 142 | Open Overlay Interface | Yes |
+| 147 | Set Modified Appearance | Yes |
+| 151 | Add Object | Yes |
+| 156 | Remove Ground Item | Yes |
+| 160 | Animate Object | No |
+| 164 | Open Chatbox Interface | Yes |
+| 166 | Camera Orbit | No |
+| 171 | Set Interface Hover-Only | Yes |
+| 174 | Queue Sound Effect | No |
+| 176 | Recovery/Membership Info | No |
+| 177 | Move Cutscene Camera | No |
+| 185 | Set Self Appearance Model | No |
+| 187 | Open Amount Input Dialog | No |
+| 196 | Receive Private Chat Message | No |
+| 200 | Set Interface Animation | Yes |
+| 206 | Set Chat Mode | No |
+| 208 | Set Walkable Interface | Yes |
+| 214 | Load Ignore List | No |
+| 215 | Add Dropped Ground Item | Yes |
+| 218 | Set Dialog | Yes |
+| 219 | Close All Interfaces | Yes |
+| 221 | Set Friends List Status | No |
+| 230 | Set Interface Model Transform | Yes |
+| 240 | Update Weight | No |
+| 241 | Set Construct Map | Yes |
+| 246 | Set Interface Item Model | Yes |
+| 248 | Open Interface | Yes |
+| 249 | Set Membership Status | No |
+| 253 | Receive Public Chat Message | No |
+| 254 | Set Hint Icon | Yes |
+
+### Outgoing (client → server)
+
+| Opcode | Name | Implemented |
+|---:|---|---|
+| 0 | Idle Keepalive | Yes |
+| 3 | Window Focus Changed | No |
+| 4 | Send Public Chat | No |
+| 14 | Use Item On Player | No |
+| 16 | Interface/Item Click | No |
+| 17 | NPC Action | No |
+| 18 | NPC Action | No |
+| 21 | NPC Action | No |
+| 23 | Object Action | No |
+| 25 | Use Item On Object | No |
+| 35 | Cast Spell On Object | No |
+| 36 | Walk Queue Overflow Flush | No |
+| 39 | Player Action | No |
+| 40 | Continue Dialogue | No |
+| 41 | Interface/Item Click | No |
+| 43 | Interface/Item Click | No |
+| 45 | Mouse Movement Telemetry | No |
+| 53 | Use Item On Item | No |
+| 57 | Use Item On NPC | No |
+| 60 | Name Input Submit | No |
+| 70 | Object Action | No |
+| 72 | NPC Action | No |
+| 73 | Attack/Interact Player | No |
+| 74 | Delete Ignore | No |
+| 75 | Interface/Item Click | No |
+| 79 | Object Action | No |
+| 86 | Camera Moved | No |
+| 87 | Interface/Item Click | No |
+| 95 | Send Chat Mode | Yes |
+| 98 | Walk Request (Approach) | No |
+| 101 | Confirm Appearance | No |
+| 103 | Debug Command | No |
+| 117 | Interface/Item Click | No |
+| 120 | Tab Stopped Flashing | No |
+| 121 | Region Load Done | No |
+| 122 | Interface/Item Click | No |
+| 126 | Send Private Message | No |
+| 128 | Attack/Trade Player | No |
+| 129 | Interface/Item Click | No |
+| 130 | Close Top Interfaces | No |
+| 131 | Cast Spell On NPC | No |
+| 132 | Object Action | No |
+| 133 | Add Ignore | No |
+| 135 | Interface/Item Click | No |
+| 139 | Follow Player | No |
+| 145 | Interface/Item Click | No |
+| 150 | Region Load Counter Ping | No |
+| 153 | NPC Action | No |
+| 155 | NPC Action | No |
+| 156 | Object Action | No |
+| 164 | Walk Request (Ground Click) | No |
+| 181 | Cast Spell On Object (Walk) | No |
+| 185 | Interface Button Click | No |
+| 188 | Add Friend | No |
+| 192 | Use Item On Object | No |
+| 202 | Idle/AFK Notice | Yes |
+| 208 | Bank Amount Input | No |
+| 210 | Region Load Sentinel | No |
+| 214 | Inventory Drag Swap | No |
+| 215 | Delete Friend | No |
+| 218 | Report Abuse | No |
+| 228 | Object Action | No |
+| 234 | Object Action | No |
+| 236 | Object Action | No |
+| 237 | Cast Spell On Interface Item | No |
+| 241 | Mouse Click Event | No |
+| 246 | Anti-Bot Decoy Packet | No |
+| 248 | Minimap Walk Request | No |
+| 249 | Cast Spell On Player | No |
+| 252 | Object Action | No |
+| 253 | Object Action | No |
+
+Login handshake (separate, pre-ISAAC code path, before the table above applies):
+
+| Opcode | Name | Implemented |
+|---:|---|---|
+| 14 | Session Key Request | Yes |
+| 10 | Credentials Block | Yes |
+| 16 | Fresh Login | Yes |
+| 18 | Reconnect Login | No |
 
 ## Screenshots
 

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 use crate::gfx::Sprite;
 
 fn sprite_name_to_hash(sprite_name: &str) -> i64 {
@@ -100,12 +100,11 @@ impl RSInterface {
         self.inventory_stack_size.swap(original_slot, new_slot);
     }
 
-    // Port of RSInterface.getAnimatedModel(). Real recolour/transform/lighting chain; only the
-    // Model::get_model()/EntityDefinitionIndex::get_head_model()/ItemDefinitionIndex::
-    // get_inventory_model() leaf calls it bottoms out at are stubbed (see model.rs).
-    // `local_player_head_model` stands in for Java's `Client.localPlayer.getHeadModel()`
-    // (modelType 3) - there's no root-package Player wrapper to call that on yet, so the caller
-    // passes whatever it already has (None today).
+    // Port of RSInterface.getAnimatedModel() - real recolour/transform/lighting chain, every leaf
+    // call it bottoms out at (Model::get_model()/EntityDefinitionIndex::get_head_model()/
+    // ItemDefinitionIndex::get_inventory_model()) is real too. `local_player_head_model` stands in
+    // for Java's `Client.localPlayer.getHeadModel()` (modelType 3) - the caller (game_screen.rs's
+    // draw_interface) resolves the real local player's head model once per call and threads it in.
     pub fn get_animated_model(
         &self,
         frame1_id: i32,
@@ -115,12 +114,27 @@ impl RSInterface {
         items: &crate::definition::ItemDefinitionIndex,
         local_player_head_model: Option<crate::model::Model>,
     ) -> Option<crate::model::Model> {
-        let (model_type, model_id) = if active { (self.model_type_active, self.model_id_active) } else { (self.model_type_default, self.model_id_default) };
-        let model = self.get_model(model_type, model_id, entities, items, local_player_head_model)?;
-        if frame2_id == -1 && frame1_id == -1 && model.triangle_skin.is_none() {
+        let (model_type, model_id) = if active {
+            (self.model_type_active, self.model_id_active)
+        } else {
+            (self.model_type_default, self.model_id_default)
+        };
+        let model = self.get_model(
+            model_type,
+            model_id,
+            entities,
+            items,
+            local_player_head_model,
+        )?;
+        if frame2_id == -1 && frame1_id == -1 && model.is_lit() {
             return Some(model);
         }
-        let mut animated_model = crate::model::Model::new_transformed(true, frame2_id == -1 && frame1_id == -1, false, &model);
+        let mut animated_model = crate::model::Model::new_transformed(
+            true,
+            frame2_id == -1 && frame1_id == -1,
+            false,
+            &model,
+        );
         if frame2_id != -1 || frame1_id != -1 {
             animated_model.create_bones();
         }
@@ -149,9 +163,15 @@ impl RSInterface {
     ) -> Option<crate::model::Model> {
         match model_type {
             1 => crate::model::Model::get_model(model_id),
-            2 => entities.get_definition(model_id).get_head_model(entities, &[], &[]),
+            2 => entities
+                .get_definition(model_id)
+                .get_head_model(entities, &[], &[]),
             3 => local_player_head_model,
-            4 => crate::definition::item_definition::get_inventory_model(items, &items.get_definition(model_id), 50),
+            4 => crate::definition::item_definition::get_inventory_model(
+                items,
+                &items.get_definition(model_id),
+                50,
+            ),
             _ => None,
         }
     }
@@ -173,7 +193,11 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
             id = stream.get_unsigned_le_short();
         }
 
-        let mut rs_interface = RSInterface { id, parent_id, ..Default::default() };
+        let mut rs_interface = RSInterface {
+            id,
+            parent_id,
+            ..Default::default()
+        };
         rs_interface.type_ = stream.get_unsigned_byte();
         rs_interface.action_type = stream.get_unsigned_byte();
         rs_interface.content_type = stream.get_unsigned_le_short();
@@ -182,7 +206,8 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
         rs_interface.alpha = stream.get_unsigned_byte();
         rs_interface.hovered_popup = stream.get_unsigned_byte();
         if rs_interface.hovered_popup != 0 {
-            rs_interface.hovered_popup = ((rs_interface.hovered_popup - 1) << 8) + stream.get_unsigned_byte();
+            rs_interface.hovered_popup =
+                ((rs_interface.hovered_popup - 1) << 8) + stream.get_unsigned_byte();
         } else {
             rs_interface.hovered_popup = -1;
         }
@@ -301,7 +326,13 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
                     let sprite_id: i32 = sprite_name[comma + 1..].parse().unwrap_or(0);
                     let name = &sprite_name[..comma];
                     let key = (sprite_name_to_hash(name) << 8) + sprite_id as i64;
-                    sprite_requests.push(SpriteRequest { cache_index: id as usize, slot: SpriteSlot::Default, key, name: name.to_string(), sprite_id });
+                    sprite_requests.push(SpriteRequest {
+                        cache_index: id as usize,
+                        slot: SpriteSlot::Default,
+                        key,
+                        name: name.to_string(),
+                        sprite_id,
+                    });
                 }
             }
             let sprite_name = stream.get_string();
@@ -310,7 +341,13 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
                     let sprite_id: i32 = sprite_name[comma + 1..].parse().unwrap_or(0);
                     let name = &sprite_name[..comma];
                     let key = (sprite_name_to_hash(name) << 8) + sprite_id as i64;
-                    sprite_requests.push(SpriteRequest { cache_index: id as usize, slot: SpriteSlot::Active, key, name: name.to_string(), sprite_id });
+                    sprite_requests.push(SpriteRequest {
+                        cache_index: id as usize,
+                        slot: SpriteSlot::Active,
+                        key,
+                        name: name.to_string(),
+                        sprite_id,
+                    });
                 }
             }
         }
@@ -318,17 +355,27 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
             let mut interface_id = stream.get_unsigned_byte();
             if interface_id != 0 {
                 rs_interface.model_type_default = 1;
-                rs_interface.model_id_default = ((interface_id - 1) << 8) + stream.get_unsigned_byte();
+                rs_interface.model_id_default =
+                    ((interface_id - 1) << 8) + stream.get_unsigned_byte();
             }
             interface_id = stream.get_unsigned_byte();
             if interface_id != 0 {
                 rs_interface.model_type_active = 1;
-                rs_interface.model_id_active = ((interface_id - 1) << 8) + stream.get_unsigned_byte();
+                rs_interface.model_id_active =
+                    ((interface_id - 1) << 8) + stream.get_unsigned_byte();
             }
             interface_id = stream.get_unsigned_byte();
-            rs_interface.animation_id_default = if interface_id != 0 { ((interface_id - 1) << 8) + stream.get_unsigned_byte() } else { -1 };
+            rs_interface.animation_id_default = if interface_id != 0 {
+                ((interface_id - 1) << 8) + stream.get_unsigned_byte()
+            } else {
+                -1
+            };
             interface_id = stream.get_unsigned_byte();
-            rs_interface.animation_id_active = if interface_id != 0 { ((interface_id - 1) << 8) + stream.get_unsigned_byte() } else { -1 };
+            rs_interface.animation_id_active = if interface_id != 0 {
+                ((interface_id - 1) << 8) + stream.get_unsigned_byte()
+            } else {
+                -1
+            };
             rs_interface.model_zoom = stream.get_unsigned_le_short();
             rs_interface.model_rotation_x = stream.get_unsigned_le_short();
             rs_interface.model_rotation_y = stream.get_unsigned_le_short();
@@ -392,22 +439,38 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
 // Sprite decompression (bzip2) is the expensive part of loading an interface's sprites, not the
 // buffer parsing above, so the actual Sprite::from_archive calls are deferred to here and run
 // across threads, deduplicated by the same hash+id key get_image used to use.
-fn resolve_sprites(cache: &mut [RSInterface], media_archive: &Archive, requests: Vec<SpriteRequest>) {
+fn resolve_sprites(
+    cache: &mut [RSInterface],
+    media_archive: &Archive,
+    requests: Vec<SpriteRequest>,
+) {
     let mut unique: HashMap<i64, (String, i32)> = HashMap::new();
     for request in &requests {
-        unique.entry(request.key).or_insert_with(|| (request.name.clone(), request.sprite_id));
+        unique
+            .entry(request.key)
+            .or_insert_with(|| (request.name.clone(), request.sprite_id));
     }
-    let unique_jobs: Vec<(i64, String, i32)> = unique.into_iter().map(|(key, (name, sprite_id))| (key, name, sprite_id)).collect();
+    let unique_jobs: Vec<(i64, String, i32)> = unique
+        .into_iter()
+        .map(|(key, (name, sprite_id))| (key, name, sprite_id))
+        .collect();
 
     let resolved = crate::util::parallel_for(unique_jobs.len(), |i| {
         let (key, name, sprite_id) = &unique_jobs[i];
-        (*key, Arc::new(Sprite::from_archive(media_archive, name, *sprite_id)))
+        (
+            *key,
+            Arc::new(Sprite::from_archive(media_archive, name, *sprite_id)),
+        )
     });
     let sprite_cache: HashMap<i64, Arc<Sprite>> = resolved.into_iter().collect();
 
     for request in requests {
-        let Some(sprite) = sprite_cache.get(&request.key) else { continue };
-        let Some(interface) = cache.get_mut(request.cache_index) else { continue };
+        let Some(sprite) = sprite_cache.get(&request.key) else {
+            continue;
+        };
+        let Some(interface) = cache.get_mut(request.cache_index) else {
+            continue;
+        };
         match request.slot {
             SpriteSlot::Array(i) => {
                 if i < interface.sprites.len() {

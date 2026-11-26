@@ -1,8 +1,56 @@
 use std::collections::VecDeque;
 
 use crate::culling_cluster::CullingCluster;
-use crate::scene_object::InteractiveObject;
-use crate::scene_tile::{PlainTile, ShapedTile, Tile};
+use crate::model::{Animable, Model, PickRequest};
+use crate::scene_object::{
+    GroundDecoration, GroundItemTile, InteractiveObject, Wall, WallDecoration,
+};
+use crate::scene_tile::{PlainTile, ShapedTile, SharedEntity, Tile};
+
+// WorldController.java's tileShapePoints/tileShapeIndices - used only by draw_minimap_tile().
+// 13 entries (shape 0..=12), matching ShapedTile.shape's real range (clippingPath 1..=12, plus
+// the unused all-zero shape 0 slot) - a transcription miscount previously dropped the last row,
+// which made any shape==12 tile panic (index out of bounds) and abort render() partway through.
+const TILE_SHAPE_POINTS: [[i32; 16]; 13] = [
+    [0; 16],
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1],
+    [1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+    [0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+    [0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0],
+    [1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 1, 1],
+    [1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1],
+];
+
+const TILE_SHAPE_INDICES: [[i32; 16]; 4] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [12, 8, 4, 0, 13, 9, 5, 1, 14, 10, 6, 2, 15, 11, 7, 3],
+    [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+    [3, 7, 11, 15, 2, 6, 10, 14, 1, 5, 9, 13, 0, 4, 8, 12],
+];
+
+// WorldController.java's faceOffsetX2/Y2/X3/Y3 - the two-sided wall-decoration offset tables
+// used by renderTile's "configBits & 0x100/0x200" branch (a decoration rendered on whichever
+// side of its wall the camera is currently on).
+const FACE_OFFSET_X2: [i32; 4] = [53, -53, -53, 53];
+const FACE_OFFSET_Y2: [i32; 4] = [-53, -53, 53, 53];
+const FACE_OFFSET_X3: [i32; 4] = [-45, 45, 45, -45];
+const FACE_OFFSET_Y3: [i32; 4] = [45, 45, -45, -45];
+
+// WorldController.java's anIntArray478..484 - wall-occlusion-direction lookup tables indexed by
+// `j1` (0..8, the camera's quadrant relative to the current tile, computed in renderTile).
+const AN_INT_ARRAY_478: [i32; 9] = [19, 55, 38, 155, 255, 110, 137, 205, 76];
+const AN_INT_ARRAY_479: [i32; 9] = [160, 192, 80, 96, 0, 144, 80, 48, 160];
+const AN_INT_ARRAY_480: [i32; 9] = [76, 8, 137, 4, 0, 1, 38, 2, 19];
+const AN_INT_ARRAY_481: [i32; 9] = [0, 0, 2, 0, 0, 2, 1, 1, 0];
+const AN_INT_ARRAY_482: [i32; 9] = [2, 0, 0, 2, 0, 0, 0, 4, 4];
+const AN_INT_ARRAY_483: [i32; 9] = [0, 4, 4, 8, 0, 0, 8, 0, 0];
+const AN_INT_ARRAY_484: [i32; 9] = [1, 1, 0, 0, 0, 8, 0, 0, 8];
 
 // Port of CollisionMap.java.
 pub struct CollisionMap {
@@ -18,7 +66,13 @@ impl CollisionMap {
         let width = 104;
         let height = 104;
         let clipping_data = vec![vec![0i32; height as usize]; width as usize];
-        let mut map = CollisionMap { inset_x: 0, inset_y: 0, width, height, clipping_data };
+        let mut map = CollisionMap {
+            inset_x: 0,
+            inset_y: 0,
+            width,
+            height,
+            clipping_data,
+        };
         map.reset();
         map
     }
@@ -26,7 +80,15 @@ impl CollisionMap {
     pub fn reset(&mut self) {
         for x in 0..self.width as usize {
             for y in 0..self.height as usize {
-                self.clipping_data[x][y] = if x == 0 || y == 0 || x == self.width as usize - 1 || y == self.height as usize - 1 { 0xffffff } else { 0x1000000 };
+                self.clipping_data[x][y] = if x == 0
+                    || y == 0
+                    || x == self.width as usize - 1
+                    || y == self.height as usize - 1
+                {
+                    0xffffff
+                } else {
+                    0x1000000
+                };
             }
         }
     }
@@ -51,14 +113,26 @@ impl CollisionMap {
         self.clipping_data[x as usize][y as usize] &= 0xdfffff;
     }
 
-    pub fn mark_solid_occupant(&mut self, x: i32, y: i32, width: i32, height: i32, orientation: i32, impenetrable: bool) {
+    pub fn mark_solid_occupant(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        orientation: i32,
+        impenetrable: bool,
+    ) {
         let mut occupied = 256;
         if impenetrable {
             occupied += 0x20000;
         }
         let x = x - self.inset_x;
         let y = y - self.inset_y;
-        let (width, height) = if orientation == 1 || orientation == 3 { (height, width) } else { (width, height) };
+        let (width, height) = if orientation == 1 || orientation == 3 {
+            (height, width)
+        } else {
+            (width, height)
+        };
         for _x in x..x + width {
             if _x >= 0 && _x < self.width {
                 for _y in y..y + height {
@@ -70,14 +144,26 @@ impl CollisionMap {
         }
     }
 
-    pub fn unmark_solid_occupant(&mut self, x: i32, y: i32, width: i32, height: i32, orientation: i32, impenetrable: bool) {
+    pub fn unmark_solid_occupant(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        orientation: i32,
+        impenetrable: bool,
+    ) {
         let mut occupied = 256;
         if impenetrable {
             occupied += 0x20000;
         }
         let x = x - self.inset_x;
         let y = y - self.inset_y;
-        let (width, height) = if orientation == 1 || orientation == 3 { (height, width) } else { (width, height) };
+        let (width, height) = if orientation == 1 || orientation == 3 {
+            (height, width)
+        } else {
+            (width, height)
+        };
         for _x in x..x + width {
             if _x >= 0 && _x < self.width {
                 for _y in y..y + height {
@@ -89,7 +175,14 @@ impl CollisionMap {
         }
     }
 
-    pub fn mark_wall(&mut self, y: i32, orientation: i32, x: i32, position: i32, impenetrable: bool) {
+    pub fn mark_wall(
+        &mut self,
+        y: i32,
+        orientation: i32,
+        x: i32,
+        position: i32,
+        impenetrable: bool,
+    ) {
         let x = x - self.inset_x;
         let y = y - self.inset_y;
 
@@ -231,7 +324,14 @@ impl CollisionMap {
         }
     }
 
-    pub fn unmark_wall(&mut self, x: i32, y: i32, position: i32, orientation: i32, impenetrable: bool) {
+    pub fn unmark_wall(
+        &mut self,
+        x: i32,
+        y: i32,
+        position: i32,
+        orientation: i32,
+        impenetrable: bool,
+    ) {
         let x = x - self.inset_x;
         let y = y - self.inset_y;
         if position == 0 {
@@ -373,24 +473,60 @@ impl CollisionMap {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn reached_facing_object(&self, start_x: i32, start_y: i32, end_x: i32, end_y: i32, end_distance_x: i32, end_distance_y: i32, surroundings: i32) -> bool {
+    pub fn reached_facing_object(
+        &self,
+        start_x: i32,
+        start_y: i32,
+        end_x: i32,
+        end_y: i32,
+        end_distance_x: i32,
+        end_distance_y: i32,
+        surroundings: i32,
+    ) -> bool {
         let end_x2 = end_x + end_distance_x - 1;
         let end_y2 = end_y + end_distance_y - 1;
         if start_x >= end_x && start_x <= end_x2 && start_y >= end_y && start_y <= end_y2 {
             return true;
         }
-        let tile = self.clipping_data[(start_x - self.inset_x) as usize][(start_y - self.inset_y) as usize];
-        if start_x == end_x - 1 && start_y >= end_y && start_y <= end_y2 && tile & 8 == 0 && surroundings & 8 == 0 {
+        let tile = self.clipping_data[(start_x - self.inset_x) as usize]
+            [(start_y - self.inset_y) as usize];
+        if start_x == end_x - 1
+            && start_y >= end_y
+            && start_y <= end_y2
+            && tile & 8 == 0
+            && surroundings & 8 == 0
+        {
             return true;
         }
-        if start_x == end_x2 + 1 && start_y >= end_y && start_y <= end_y2 && tile & 0x80 == 0 && surroundings & 2 == 0 {
+        if start_x == end_x2 + 1
+            && start_y >= end_y
+            && start_y <= end_y2
+            && tile & 0x80 == 0
+            && surroundings & 2 == 0
+        {
             return true;
         }
-        (start_y == end_y - 1 && start_x >= end_x && start_x <= end_x2 && tile & 2 == 0 && surroundings & 4 == 0)
-            || (start_y == end_y2 + 1 && start_x >= end_x && start_x <= end_x2 && tile & 0x20 == 0 && surroundings & 1 == 0)
+        (start_y == end_y - 1
+            && start_x >= end_x
+            && start_x <= end_x2
+            && tile & 2 == 0
+            && surroundings & 4 == 0)
+            || (start_y == end_y2 + 1
+                && start_x >= end_x
+                && start_x <= end_x2
+                && tile & 0x20 == 0
+                && surroundings & 1 == 0)
     }
 
-    pub fn reached_wall(&self, start_x: i32, start_y: i32, end_x: i32, end_y: i32, end_position: i32, end_orientation: i32) -> bool {
+    pub fn reached_wall(
+        &self,
+        start_x: i32,
+        start_y: i32,
+        end_x: i32,
+        end_y: i32,
+        end_position: i32,
+        end_orientation: i32,
+    ) -> bool {
         if start_x == end_x && start_y == end_y {
             return true;
         }
@@ -406,10 +542,16 @@ impl CollisionMap {
                     if start_x == end_x - 1 && start_y == end_y {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y + 1 && tile_at(start_x, start_y) & 0x1280120 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y + 1
+                        && tile_at(start_x, start_y) & 0x1280120 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y - 1 && tile_at(start_x, start_y) & 0x1280102 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y - 1
+                        && tile_at(start_x, start_y) & 0x1280102 == 0
+                    {
                         return true;
                     }
                 }
@@ -417,10 +559,16 @@ impl CollisionMap {
                     if start_x == end_x && start_y == end_y + 1 {
                         return true;
                     }
-                    if start_x == end_x - 1 && start_y == end_y && tile_at(start_x, start_y) & 0x1280108 == 0 {
+                    if start_x == end_x - 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x1280108 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x + 1 && start_y == end_y && tile_at(start_x, start_y) & 0x1280180 == 0 {
+                    if start_x == end_x + 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x1280180 == 0
+                    {
                         return true;
                     }
                 }
@@ -428,10 +576,16 @@ impl CollisionMap {
                     if start_x == end_x + 1 && start_y == end_y {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y + 1 && tile_at(start_x, start_y) & 0x1280120 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y + 1
+                        && tile_at(start_x, start_y) & 0x1280120 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y - 1 && tile_at(start_x, start_y) & 0x1280102 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y - 1
+                        && tile_at(start_x, start_y) & 0x1280102 == 0
+                    {
                         return true;
                     }
                 }
@@ -439,10 +593,16 @@ impl CollisionMap {
                     if start_x == end_x && start_y == end_y - 1 {
                         return true;
                     }
-                    if start_x == end_x - 1 && start_y == end_y && tile_at(start_x, start_y) & 0x1280108 == 0 {
+                    if start_x == end_x - 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x1280108 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x + 1 && start_y == end_y && tile_at(start_x, start_y) & 0x1280180 == 0 {
+                    if start_x == end_x + 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x1280180 == 0
+                    {
                         return true;
                     }
                 }
@@ -458,15 +618,24 @@ impl CollisionMap {
                     if start_x == end_x && start_y == end_y + 1 {
                         return true;
                     }
-                    if start_x == end_x + 1 && start_y == end_y && tile_at(start_x, start_y) & 0x1280180 == 0 {
+                    if start_x == end_x + 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x1280180 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y - 1 && tile_at(start_x, start_y) & 0x1280102 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y - 1
+                        && tile_at(start_x, start_y) & 0x1280102 == 0
+                    {
                         return true;
                     }
                 }
                 1 => {
-                    if start_x == end_x - 1 && start_y == end_y && tile_at(start_x, start_y) & 0x1280108 == 0 {
+                    if start_x == end_x - 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x1280108 == 0
+                    {
                         return true;
                     }
                     if start_x == end_x && start_y == end_y + 1 {
@@ -475,15 +644,24 @@ impl CollisionMap {
                     if start_x == end_x + 1 && start_y == end_y {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y - 1 && tile_at(start_x, start_y) & 0x1280102 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y - 1
+                        && tile_at(start_x, start_y) & 0x1280102 == 0
+                    {
                         return true;
                     }
                 }
                 2 => {
-                    if start_x == end_x - 1 && start_y == end_y && tile_at(start_x, start_y) & 0x1280108 == 0 {
+                    if start_x == end_x - 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x1280108 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y + 1 && tile_at(start_x, start_y) & 0x1280120 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y + 1
+                        && tile_at(start_x, start_y) & 0x1280120 == 0
+                    {
                         return true;
                     }
                     if start_x == end_x + 1 && start_y == end_y {
@@ -497,10 +675,16 @@ impl CollisionMap {
                     if start_x == end_x - 1 && start_y == end_y {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y + 1 && tile_at(start_x, start_y) & 0x1280120 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y + 1
+                        && tile_at(start_x, start_y) & 0x1280120 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x + 1 && start_y == end_y && tile_at(start_x, start_y) & 0x1280180 == 0 {
+                    if start_x == end_x + 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x1280180 == 0
+                    {
                         return true;
                     }
                     if start_x == end_x && start_y == end_y - 1 {
@@ -527,7 +711,15 @@ impl CollisionMap {
         false
     }
 
-    pub fn reached_wall_decoration(&self, start_x: i32, start_y: i32, end_x: i32, end_y: i32, end_position: i32, end_orientation: i32) -> bool {
+    pub fn reached_wall_decoration(
+        &self,
+        start_x: i32,
+        start_y: i32,
+        end_x: i32,
+        end_y: i32,
+        end_position: i32,
+        end_orientation: i32,
+    ) -> bool {
         if start_x == end_x && start_y == end_y {
             return true;
         }
@@ -538,37 +730,65 @@ impl CollisionMap {
         let tile_at = |x: i32, y: i32| self.clipping_data[x as usize][y as usize];
 
         if end_position == 6 || end_position == 7 {
-            let end_orientation = if end_position == 7 { (end_orientation + 2) & 3 } else { end_orientation };
+            let end_orientation = if end_position == 7 {
+                (end_orientation + 2) & 3
+            } else {
+                end_orientation
+            };
             match end_orientation {
                 0 => {
-                    if start_x == end_x + 1 && start_y == end_y && tile_at(start_x, start_y) & 0x80 == 0 {
+                    if start_x == end_x + 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x80 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y - 1 && tile_at(start_x, start_y) & 2 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y - 1
+                        && tile_at(start_x, start_y) & 2 == 0
+                    {
                         return true;
                     }
                 }
                 1 => {
-                    if start_x == end_x - 1 && start_y == end_y && tile_at(start_x, start_y) & 8 == 0 {
+                    if start_x == end_x - 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 8 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y - 1 && tile_at(start_x, start_y) & 2 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y - 1
+                        && tile_at(start_x, start_y) & 2 == 0
+                    {
                         return true;
                     }
                 }
                 2 => {
-                    if start_x == end_x - 1 && start_y == end_y && tile_at(start_x, start_y) & 8 == 0 {
+                    if start_x == end_x - 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 8 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y + 1 && tile_at(start_x, start_y) & 0x20 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y + 1
+                        && tile_at(start_x, start_y) & 0x20 == 0
+                    {
                         return true;
                     }
                 }
                 3 => {
-                    if start_x == end_x + 1 && start_y == end_y && tile_at(start_x, start_y) & 0x80 == 0 {
+                    if start_x == end_x + 1
+                        && start_y == end_y
+                        && tile_at(start_x, start_y) & 0x80 == 0
+                    {
                         return true;
                     }
-                    if start_x == end_x && start_y == end_y + 1 && tile_at(start_x, start_y) & 0x20 == 0 {
+                    if start_x == end_x
+                        && start_y == end_y + 1
+                        && tile_at(start_x, start_y) & 0x20 == 0
+                    {
                         return true;
                     }
                 }
@@ -593,8 +813,18 @@ impl CollisionMap {
     }
 }
 
-// Port of scene::WorldController.java. Object/wall/entity placement (addWall, addEntityB, ...)
-// is a separate, later pass, so Tile.wall/entity_count stay None/0 for now.
+// Port of scene::WorldController.java. addWall/addWallDecoration/addGroundDecoration/addEntityB
+// populate Tile.wall/wall_decoration/ground_decoration/interactive_objects from Region's static
+// map-load placement (see region.rs's render_object), each holding a real Animable now (Model or
+// GameObject - see model.rs's AnimableKind). walk_tile's per-frame traversal (the real target of
+// Java's private renderTile(Tile,boolean)) calls render_at_point on all of them - walls, wall
+// decorations (including the two-sided "which side is the camera on" case), ground decorations,
+// the wall-cull-direction re-draw, and the multi-object depth-sort - all real now too. What's NOT
+// ported: dynamic single-object spawn/despawn server packets (Region.forceRenderObject,
+// removeWall/removeWallDecoration/...), GroundItemTile rendering (dynamic ground items are
+// World's own opcode-driven feature, not Region's static placement - nothing constructs a
+// GroundItemTile yet, so that branch is skipped rather than wired to always-empty data), and
+// mouse-tile-picking (request2DTrace/isMouseWithinTriangle).
 pub struct WorldController {
     map_size_z: i32,
     map_size_x: i32,
@@ -602,8 +832,12 @@ pub struct WorldController {
     tile_array: Vec<Option<Tile>>,
     an_int_array_array_array_445: Vec<i32>,
     an_int_448: i32,
-    interactive_object_cache: Vec<Option<()>>,
-    interactive_object_cache_current_pos: i32,
+    // Java's interactiveObjectCache[5000]/interactiveObjectCacheCurrentPos - every dynamically
+    // added entity (players/NPCs/projectiles/stationary graphics, added fresh each frame via
+    // add_entity) this frame, so clear_interactive_object_cache can fully remove them again
+    // afterward. A growable Vec instead of a fixed-size scratch array + counter - same "local Vec
+    // replaces Java's reused static array" simplification as RenderScratch/walk_tile's sort_list.
+    interactive_object_cache: Vec<SharedEntity>,
     an_int_array_486: Vec<i32>,
     an_int_array_487: Vec<i32>,
     an_int_488: i32,
@@ -643,7 +877,29 @@ pub struct WorldController {
     tile_list: VecDeque<(i32, i32, i32)>,
     an_int_446: i32,
 
-    interactive_objects: Vec<Option<InteractiveObject>>,
+    // Port of WorldController's mouse-tile-picking state (`clicked`/`clickX`/`clickY`/
+    // `clickedTileX`/`clickedTileY`) - set by request_2d_trace, consumed by the terrain-tile
+    // triangle tests in render_plain_tile/render_shaped_tile during the next render() call, then
+    // cleared again at the end of that same render() call (matching Java's own `clicked = false`
+    // at the end of its two tile-traversal loops, including the time-budget early-exit case).
+    clicked: bool,
+    click_x: i32,
+    click_y: i32,
+    clicked_tile_x: i32,
+    clicked_tile_y: i32,
+    // Port of `Model.cursorX`/`cursorY`/`aBoolean1684` - unlike clicked/clickX/clickY above
+    // (one-shot, only active for the render() call right after a real click), Java sets these
+    // (and aBoolean1684=true) unconditionally every single frame right before calling render(),
+    // so every object actually drawn gets mouse-pick-tested continuously, not just on click -
+    // feeds whatever currently-hovered-object highlighting/right-click-menu-building Client.java
+    // does with `Model.resourceId[]`/`resourceCount` afterward. See `update_cursor_position`.
+    cursor_x: i32,
+    cursor_y: i32,
+    // Port of `Model.resourceId[]`/`resourceCount` - a growable Vec instead of Java's fixed array
+    // + counter pair, same simplification used throughout this port. Cleared at the start of each
+    // render() call (matching Client.java zeroing `Model.resourceCount` immediately before its
+    // own `worldController.render(...)` call).
+    pick_resource_ids: Vec<i32>,
 }
 
 impl WorldController {
@@ -656,10 +912,13 @@ impl WorldController {
             map_size_x,
             map_size_y,
             tile_array: Vec::new(),
-            an_int_array_array_array_445: vec![0i32; (map_size_z * (map_size_x + 1) * (map_size_y + 1)) as usize],
+            an_int_array_array_array_445: vec![
+                0i32;
+                (map_size_z * (map_size_x + 1) * (map_size_y + 1))
+                    as usize
+            ],
             an_int_448: 0,
-            interactive_object_cache: vec![None; 5000],
-            interactive_object_cache_current_pos: 0,
+            interactive_object_cache: Vec::new(),
             an_int_array_486: vec![0i32; 10000],
             an_int_array_487: vec![0i32; 10000],
             an_int_488: 0,
@@ -691,9 +950,18 @@ impl WorldController {
             processed_culling_clusters: Vec::new(),
             tile_list: VecDeque::new(),
             an_int_446: 0,
-            interactive_objects: vec![None; 100],
+            clicked: false,
+            click_x: 0,
+            click_y: 0,
+            clicked_tile_x: -1,
+            clicked_tile_y: -1,
+            cursor_x: 0,
+            cursor_y: 0,
+            pick_resource_ids: Vec::new(),
         };
-        controller.tile_array = (0..map_size_z * map_size_x * map_size_y).map(|_| None).collect();
+        controller.tile_array = (0..map_size_z * map_size_x * map_size_y)
+            .map(|_| None)
+            .collect();
         controller.init_to_null();
         controller
     }
@@ -713,7 +981,17 @@ impl WorldController {
         }
     }
 
-    pub fn create_culling_cluster(&mut self, plane: i32, highest_x: i32, lowest_x: i32, highest_y: i32, lowest_y: i32, highest_z: i32, lowest_z: i32, search_mask: i32) {
+    pub fn create_culling_cluster(
+        &mut self,
+        plane: i32,
+        highest_x: i32,
+        lowest_x: i32,
+        highest_y: i32,
+        lowest_y: i32,
+        highest_z: i32,
+        lowest_z: i32,
+        search_mask: i32,
+    ) {
         let cluster = CullingCluster {
             tile_start_x: lowest_x / 128,
             tile_end_x: highest_x / 128,
@@ -737,7 +1015,58 @@ impl WorldController {
         self.culling_clusters = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         self.tile_list.clear();
         self.tile_visibility_maps = Vec::new();
-        self.interactive_object_cache_current_pos = 0;
+        self.interactive_object_cache.clear();
+    }
+
+    // Port of WorldController.remove() - fully detaches one dynamic entity from every tile it
+    // occupies (shifting later slots down, recomputing interactive_objects_size_or), identified
+    // by Rc pointer identity matching Java's reference `!=` comparison.
+    fn remove_entity(&mut self, entity: &SharedEntity) {
+        let (z, tile_left, tile_right, tile_top, tile_bottom) = {
+            let e = entity.borrow();
+            (e.z, e.tile_left, e.tile_right, e.tile_top, e.tile_bottom)
+        };
+        for x in tile_left..=tile_right {
+            for y in tile_top..=tile_bottom {
+                let idx = self.idx(z, x, y);
+                let Some(tile) = self.tile_array[idx].as_mut() else {
+                    continue;
+                };
+                let mut found = None;
+                for e in 0..tile.entity_count as usize {
+                    if tile.interactive_objects[e]
+                        .as_ref()
+                        .is_some_and(|candidate| std::rc::Rc::ptr_eq(candidate, entity))
+                    {
+                        found = Some(e);
+                        break;
+                    }
+                }
+                if let Some(e) = found {
+                    tile.entity_count -= 1;
+                    for e2 in e..tile.entity_count as usize {
+                        tile.interactive_objects[e2] = tile.interactive_objects[e2 + 1].clone();
+                        tile.interactive_objects_size[e2] = tile.interactive_objects_size[e2 + 1];
+                    }
+                    tile.interactive_objects[tile.entity_count as usize] = None;
+                }
+                tile.interactive_objects_size_or = 0;
+                for e in 0..tile.entity_count as usize {
+                    tile.interactive_objects_size_or |= tile.interactive_objects_size[e];
+                }
+            }
+        }
+    }
+
+    // Port of WorldController.clearInteractiveObjectCache() - removes every entity added this
+    // frame via add_entity (players/NPCs/projectiles/stationary graphics), called once right
+    // after render()'s traversal so the next frame starts from a clean slate (matching Java's
+    // per-frame "re-add everything dynamic, render, then tear it all back down again" cycle).
+    pub fn clear_interactive_object_cache(&mut self) {
+        let entities = std::mem::take(&mut self.interactive_object_cache);
+        for entity in &entities {
+            self.remove_entity(entity);
+        }
     }
 
     fn on_screen(&self, x: i32, y: i32, z: i32) -> bool {
@@ -753,7 +1082,16 @@ impl WorldController {
         l1 >= self.left && l1 <= self.right && i2 >= self.top && i2 <= self.bottom
     }
 
-    pub fn setup_viewport(&mut self, sine: &[i32], cosine: &[i32], i: i32, j: i32, viewport_width: i32, viewport_height: i32, ai: &[i32]) {
+    pub fn setup_viewport(
+        &mut self,
+        sine: &[i32],
+        cosine: &[i32],
+        i: i32,
+        j: i32,
+        viewport_width: i32,
+        viewport_height: i32,
+        ai: &[i32],
+    ) {
         self.left = 0;
         self.top = 0;
         self.right = viewport_width;
@@ -787,7 +1125,12 @@ impl WorldController {
                             }
                             world_z += 128;
                         }
-                        tile_on_screen[tos_idx(angle_pointer_y, angle_pointer_x, (x + 25 + 1) as usize, (y + 25 + 1) as usize)] = visible;
+                        tile_on_screen[tos_idx(
+                            angle_pointer_y,
+                            angle_pointer_x,
+                            (x + 25 + 1) as usize,
+                            (y + 25 + 1) as usize,
+                        )] = visible;
                     }
                 }
                 angle_x += 64;
@@ -805,17 +1148,42 @@ impl WorldController {
                         let mut visible = false;
                         'label0: for f in -1..=1i32 {
                             for g in -1..=1i32 {
-                                let a = tile_on_screen[tos_idx(angle_pointer_y, angle_pointer_x, (relative_x + f + 25 + 1) as usize, (relative_z + g + 25 + 1) as usize)];
-                                let b = tile_on_screen[tos_idx(angle_pointer_y, (angle_pointer_x + 1) % 31, (relative_x + f + 25 + 1) as usize, (relative_z + g + 25 + 1) as usize)];
-                                let c = tile_on_screen[tos_idx(angle_pointer_y + 1, angle_pointer_x, (relative_x + f + 25 + 1) as usize, (relative_z + g + 25 + 1) as usize)];
-                                let d = tile_on_screen[tos_idx(angle_pointer_y + 1, (angle_pointer_x + 1) % 31, (relative_x + f + 25 + 1) as usize, (relative_z + g + 25 + 1) as usize)];
+                                let a = tile_on_screen[tos_idx(
+                                    angle_pointer_y,
+                                    angle_pointer_x,
+                                    (relative_x + f + 25 + 1) as usize,
+                                    (relative_z + g + 25 + 1) as usize,
+                                )];
+                                let b = tile_on_screen[tos_idx(
+                                    angle_pointer_y,
+                                    (angle_pointer_x + 1) % 31,
+                                    (relative_x + f + 25 + 1) as usize,
+                                    (relative_z + g + 25 + 1) as usize,
+                                )];
+                                let c = tile_on_screen[tos_idx(
+                                    angle_pointer_y + 1,
+                                    angle_pointer_x,
+                                    (relative_x + f + 25 + 1) as usize,
+                                    (relative_z + g + 25 + 1) as usize,
+                                )];
+                                let d = tile_on_screen[tos_idx(
+                                    angle_pointer_y + 1,
+                                    (angle_pointer_x + 1) % 31,
+                                    (relative_x + f + 25 + 1) as usize,
+                                    (relative_z + g + 25 + 1) as usize,
+                                )];
                                 if a || b || c || d {
                                     visible = true;
                                     break 'label0;
                                 }
                             }
                         }
-                        self.tile_visibility_maps[tvm_idx(angle_pointer_y, angle_pointer_x, (relative_x + 25) as usize, (relative_z + 25) as usize)] = visible;
+                        self.tile_visibility_maps[tvm_idx(
+                            angle_pointer_y,
+                            angle_pointer_x,
+                            (relative_x + 25) as usize,
+                            (relative_z + 25) as usize,
+                        )] = visible;
                     }
                 }
             }
@@ -823,7 +1191,8 @@ impl WorldController {
     }
 
     fn tile_visible(&self, angle_pointer_y: usize, angle_pointer_x: usize, x: i32, y: i32) -> bool {
-        self.tile_visibility_maps[((angle_pointer_y * 32 + angle_pointer_x) * 51 + x as usize) * 51 + y as usize]
+        self.tile_visibility_maps
+            [((angle_pointer_y * 32 + angle_pointer_x) * 51 + x as usize) * 51 + y as usize]
     }
 
     pub fn apply_bridge_mode(&mut self, x: i32, y: i32) {
@@ -836,9 +1205,13 @@ impl WorldController {
             if let Some(moved_tile) = self.tile_array[i].as_mut() {
                 moved_tile.z -= 1;
                 for e in 0..moved_tile.entity_count as usize {
-                    if let Some(entity) = moved_tile.interactive_objects[e].as_mut() {
-                        if (entity.uid >> 29 & 3) == 2 && entity.tile_left == x && entity.tile_top == y {
-                            entity.world_z -= 1;
+                    if let Some(entity) = moved_tile.interactive_objects[e].as_ref() {
+                        let mut entity = entity.borrow_mut();
+                        if (entity.uid >> 29 & 3) == 2
+                            && entity.tile_left == x
+                            && entity.tile_top == y
+                        {
+                            entity.z -= 1;
                         }
                     }
                 }
@@ -851,6 +1224,599 @@ impl WorldController {
         self.tile_array[i3] = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_wall(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        draw_height: i32,
+        orientation: i32,
+        orientation2: i32,
+        uid: i32,
+        primary: Option<Animable>,
+        secondary: Option<Animable>,
+        obj_conf: i8,
+    ) {
+        if primary.is_none() && secondary.is_none() {
+            return;
+        }
+        let wall = Wall {
+            x: x * 128 + 64,
+            y: y * 128 + 64,
+            z: draw_height,
+            orientation,
+            orientation2,
+            primary,
+            secondary,
+            uid,
+            obj_conf,
+        };
+        for _z in (0..=z).rev() {
+            self.ensure_tile(_z, x, y);
+        }
+        let dest = self.idx(z, x, y);
+        self.tile_array[dest].as_mut().unwrap().wall = Some(wall);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_wall_decoration(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        draw_height: i32,
+        offset_x: i32,
+        offset_y: i32,
+        face: i32,
+        uid: i32,
+        renderable: Option<Animable>,
+        obj_conf: i8,
+        face_bits: i32,
+    ) {
+        if renderable.is_none() {
+            return;
+        }
+        let wall_decoration = WallDecoration {
+            x: x * 128 + 64 + offset_x,
+            y: y * 128 + 64 + offset_y,
+            z: draw_height,
+            config_bits: face_bits,
+            face,
+            renderable,
+            uid,
+            obj_conf,
+        };
+        for _z in (0..=z).rev() {
+            self.ensure_tile(_z, x, y);
+        }
+        let dest = self.idx(z, x, y);
+        self.tile_array[dest].as_mut().unwrap().wall_decoration = Some(wall_decoration);
+    }
+
+    pub fn add_ground_decoration(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        draw_height: i32,
+        uid: i32,
+        renderable: Option<Animable>,
+        obj_conf: i8,
+    ) {
+        if renderable.is_none() {
+            return;
+        }
+        let ground_decoration = GroundDecoration {
+            x: x * 128 + 64,
+            y: y * 128 + 64,
+            z: draw_height,
+            renderable,
+            uid,
+            obj_conf,
+        };
+        self.ensure_tile(z, x, y);
+        let dest = self.idx(z, x, y);
+        self.tile_array[dest].as_mut().unwrap().ground_decoration = Some(ground_decoration);
+    }
+
+    // Port of WorldController.addGroundItemTile() - the dynamic (opcode-driven) counterpart to
+    // add_ground_decoration above; World::spawn_ground_item (game_screen.rs) resolves which up-to-
+    // three items on a tile this wraps and calls this once per tile change.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_ground_item_tile(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        draw_height: i32,
+        uid: i32,
+        first_ground_item: Option<Animable>,
+        second_ground_item: Option<Animable>,
+        third_ground_item: Option<Animable>,
+    ) {
+        let mut an_int_52 = 0;
+        let idx = self.idx(z, x, y);
+        if let Some(Some(tile)) = self.tile_array.get(idx) {
+            for e in 0..tile.entity_count as usize {
+                if let Some(entity) = &tile.interactive_objects[e] {
+                    if let Some(model) = entity
+                        .borrow()
+                        .renderable
+                        .as_ref()
+                        .and_then(|r| r.as_static_model())
+                    {
+                        if model.an_int_1654 > an_int_52 {
+                            an_int_52 = model.an_int_1654;
+                        }
+                    }
+                }
+            }
+        }
+        self.ensure_tile(z, x, y);
+        self.tile_array[idx].as_mut().unwrap().ground_item_tile = Some(GroundItemTile {
+            x: x * 128 + 64,
+            y: y * 128 + 64,
+            z: draw_height,
+            first_ground_item,
+            second_ground_item,
+            third_ground_item,
+            uid,
+            an_int_52,
+        });
+    }
+
+    // Port of WorldController.removeGroundItemTile().
+    pub fn remove_ground_item_tile(&mut self, x: i32, y: i32, z: i32) {
+        let idx = self.idx(z, x, y);
+        if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
+            tile.ground_item_tile = None;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_entity_c(
+        &mut self,
+        min_x: i32,
+        min_y: i32,
+        z: i32,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+        rotation: i32,
+        tile_width: i32,
+        tile_height: i32,
+        uid: i32,
+        renderable: Option<Animable>,
+        is_dynamic: bool,
+        obj_conf: i8,
+    ) -> bool {
+        for x in min_x..min_x + tile_height {
+            for y in min_y..min_y + tile_width {
+                if x < 0 || y < 0 || x >= self.map_size_x || y >= self.map_size_y {
+                    return false;
+                }
+                if let Some(tile) = self.tile_at(z, x, y) {
+                    if tile.entity_count >= 5 {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        let entity = InteractiveObject {
+            z,
+            world_z,
+            world_x,
+            world_y,
+            renderable,
+            rotation,
+            tile_left: min_x,
+            tile_top: min_y,
+            tile_right: (min_x + tile_height) - 1,
+            tile_bottom: (min_y + tile_width) - 1,
+            an_int_527: 0,
+            an_int_528: 0,
+            uid,
+            obj_conf,
+        };
+        // One entity shared (not copied) across every tile slot it occupies - see
+        // scene_object.rs's InteractiveObject doc comment for why.
+        let entity = std::rc::Rc::new(std::cell::RefCell::new(entity));
+
+        for x in min_x..min_x + tile_height {
+            for y in min_y..min_y + tile_width {
+                let mut size = 0;
+                if x > min_x {
+                    size += 0b0001;
+                }
+                if x < (min_x + tile_height) - 1 {
+                    size += 0b0100;
+                }
+                if y > min_y {
+                    size += 0b1000;
+                }
+                if y < (min_y + tile_width) - 1 {
+                    size += 0b0010;
+                }
+
+                for _z in (0..=z).rev() {
+                    self.ensure_tile(_z, x, y);
+                }
+
+                let dest = self.idx(z, x, y);
+                let tile = self.tile_array[dest].as_mut().unwrap();
+                let count = tile.entity_count as usize;
+                tile.interactive_objects[count] = Some(std::rc::Rc::clone(&entity));
+                tile.interactive_objects_size[count] = size;
+                tile.interactive_objects_size_or |= size;
+                tile.entity_count += 1;
+            }
+        }
+
+        if is_dynamic {
+            self.interactive_object_cache.push(entity);
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_entity_b(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        world_z: i32,
+        rotation: i32,
+        tile_width: i32,
+        tile_height: i32,
+        uid: i32,
+        renderable: Option<Animable>,
+        obj_conf: i8,
+    ) -> bool {
+        if renderable.is_none() {
+            return true;
+        }
+        let world_x = x * 128 + 64 * tile_height;
+        let world_y = y * 128 + 64 * tile_width;
+        self.add_entity_c(
+            x,
+            y,
+            z,
+            world_x,
+            world_y,
+            world_z,
+            rotation,
+            tile_width,
+            tile_height,
+            uid,
+            renderable,
+            false,
+            obj_conf,
+        )
+    }
+
+    // Port of the 11-arg `addEntity(x, y, z, worldX, worldY, worldZ, rotation, tileWidth,
+    // tileHeight, entity, uid)` overload - used only by renderPlayers' modified-appearance
+    // override branch (`game_screen.rs::render_players`), where `x`/`y` are the player's own
+    // already-resolved `local_x`/`local_y` tile-left/tile-top bounds (not deltas from a centre
+    // point, unlike every other addEntity overload) and `tileWidth`/`tileHeight` are the matching
+    // tile-right/tile-bottom bounds (`player_tile_width`/`player_tile_height`).
+    pub fn add_entity_local_bounds(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+        rotation: i32,
+        tile_width: i32,
+        tile_height: i32,
+        renderable: Option<Animable>,
+        uid: i32,
+    ) -> bool {
+        if renderable.is_none() {
+            return true;
+        }
+        self.add_entity_c(
+            x,
+            y,
+            z,
+            world_x,
+            world_y,
+            world_z,
+            rotation,
+            (tile_width - y) + 1,
+            (tile_height - x) + 1,
+            uid,
+            renderable,
+            true,
+            0,
+        )
+    }
+
+    // Port of the common `addEntity(z, worldX, worldY, worldZ, yaw, entity, uid, delta,
+    // accountForYaw)` overload - used by Java's renderPlayers/renderNPCs/renderProjectiles/
+    // renderStationaryGraphics to register every dynamic (per-frame) entity before render()'s
+    // traversal, which clear_interactive_object_cache() then undoes right after.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_entity(
+        &mut self,
+        z: i32,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+        yaw: i32,
+        renderable: Option<Animable>,
+        uid: i32,
+        delta: i32,
+        account_for_yaw: bool,
+    ) -> bool {
+        if renderable.is_none() {
+            return true;
+        }
+        let mut min_x = world_x - delta;
+        let mut min_y = world_y - delta;
+        let mut max_x = world_x + delta;
+        let mut max_y = world_y + delta;
+        if account_for_yaw {
+            if yaw > 640 && yaw < 1408 {
+                max_y += 128;
+            }
+            if yaw > 1152 && yaw < 1920 {
+                max_x += 128;
+            }
+            if yaw > 1664 || yaw < 384 {
+                min_y -= 128;
+            }
+            if yaw > 128 && yaw < 896 {
+                min_x -= 128;
+            }
+        }
+        min_x /= 128;
+        min_y /= 128;
+        max_x /= 128;
+        max_y /= 128;
+        self.add_entity_c(
+            min_x,
+            min_y,
+            z,
+            world_x,
+            world_y,
+            world_z,
+            yaw,
+            (max_y - min_y) + 1,
+            (max_x - min_x) + 1,
+            uid,
+            renderable,
+            true,
+            0,
+        )
+    }
+
+    pub fn displace_wall_decoration(&mut self, y: i32, displacement: i32, x: i32, z: i32) {
+        let i = self.idx(z, x, y);
+        let Some(tile) = self.tile_array[i].as_mut() else {
+            return;
+        };
+        if let Some(wall_decoration) = tile.wall_decoration.as_mut() {
+            let abs_x = x * 128 + 64;
+            let abs_y = y * 128 + 64;
+            wall_decoration.x = abs_x + ((wall_decoration.x - abs_x) * displacement) / 16;
+            wall_decoration.y = abs_y + ((wall_decoration.y - abs_y) * displacement) / 16;
+        }
+    }
+
+    pub fn get_config(&self, uid: i32, x: i32, y: i32, z: i32) -> i32 {
+        let Some(tile) = self.tile_at(z, x, y) else {
+            return -1;
+        };
+        if let Some(wall) = &tile.wall {
+            if wall.uid == uid {
+                return (wall.obj_conf as i32) & 0xff;
+            }
+        }
+        if let Some(wall_decoration) = &tile.wall_decoration {
+            if wall_decoration.uid == uid {
+                return (wall_decoration.obj_conf as i32) & 0xff;
+            }
+        }
+        if let Some(ground_decoration) = &tile.ground_decoration {
+            if ground_decoration.uid == uid {
+                return (ground_decoration.obj_conf as i32) & 0xff;
+            }
+        }
+        for e in 0..tile.entity_count as usize {
+            if let Some(entity) = &tile.interactive_objects[e] {
+                let entity = entity.borrow();
+                if entity.uid == uid {
+                    return (entity.obj_conf as i32) & 0xff;
+                }
+            }
+        }
+        -1
+    }
+
+    pub fn get_ground_decoration_hash(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.tile_at(z, x, y)
+            .as_ref()
+            .and_then(|t| t.ground_decoration.as_ref())
+            .map_or(0, |gd| gd.uid)
+    }
+
+    pub fn get_interactible_object_hash(&self, x: i32, y: i32, z: i32) -> i32 {
+        let Some(tile) = self.tile_at(z, x, y) else {
+            return 0;
+        };
+        for e in 0..tile.entity_count as usize {
+            if let Some(entity) = &tile.interactive_objects[e] {
+                let entity = entity.borrow();
+                if (entity.uid >> 29 & 3) == 2 && entity.tile_left == x && entity.tile_top == y {
+                    return entity.uid;
+                }
+            }
+        }
+        0
+    }
+
+    pub fn get_wall_object_hash(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.tile_at(z, x, y)
+            .as_ref()
+            .and_then(|t| t.wall.as_ref())
+            .map_or(0, |wall| wall.uid)
+    }
+
+    pub fn get_wall_decoration_hash(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.tile_at(z, x, y)
+            .as_ref()
+            .and_then(|t| t.wall_decoration.as_ref())
+            .map_or(0, |wd| wd.uid)
+    }
+
+    // Port of WorldController.removeGroundDecoration()/removeWallDecoration()/removeWallObject() -
+    // the dynamic (opcode-driven) counterparts to the add_* placement methods, used by
+    // despawn_game_object (game_object.rs) when an object is replaced/removed after region load.
+    pub fn remove_ground_decoration(&mut self, x: i32, y: i32, z: i32) {
+        let idx = self.idx(z, x, y);
+        if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
+            tile.ground_decoration = None;
+        }
+    }
+
+    pub fn remove_wall_decoration(&mut self, x: i32, y: i32, z: i32) {
+        let idx = self.idx(z, x, y);
+        if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
+            tile.wall_decoration = None;
+        }
+    }
+
+    pub fn remove_wall_object(&mut self, x: i32, y: i32, z: i32) {
+        let idx = self.idx(z, x, y);
+        if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
+            tile.wall = None;
+        }
+    }
+
+    // Port of WorldController.removeInteractiveObject() - finds the one real (uid type bits ==
+    // 2, i.e. placed by Region's static object placement, not a per-frame dynamic entity) object
+    // whose own top-left tile is (x,y) and fully detaches it via remove_entity.
+    pub fn remove_interactive_object(&mut self, x: i32, y: i32, z: i32) {
+        let idx = self.idx(z, x, y);
+        let Some(Some(tile)) = self.tile_array.get(idx) else {
+            return;
+        };
+        let mut target = None;
+        for e in 0..tile.entity_count as usize {
+            if let Some(entity) = &tile.interactive_objects[e] {
+                let b = entity.borrow();
+                if (b.uid >> 29 & 3) == 2 && b.tile_left == x && b.tile_top == y {
+                    target = Some(entity.clone());
+                    break;
+                }
+            }
+        }
+        if let Some(entity) = target {
+            self.remove_entity(&entity);
+        }
+    }
+
+    // Value-returning counterparts to the four hash getters above - Java's
+    // getWallObject/getWallDecoration/getGroundDecoration/getInteractiveObject, used by mouse
+    // click/examine handling (not ported yet - see scene.rs's module doc on mouse-tile-picking).
+    // Wall/WallDecoration/GroundDecoration are plain Clone (each owned by exactly one tile slot,
+    // no sharing concern); InteractiveObject returns the shared Rc itself, same as everywhere
+    // else in this file.
+    pub fn get_wall_object(&self, x: i32, y: i32, z: i32) -> Option<Wall> {
+        self.tile_at(z, x, y).as_ref()?.wall.clone()
+    }
+
+    pub fn get_wall_decoration(&self, x: i32, y: i32, z: i32) -> Option<WallDecoration> {
+        self.tile_at(z, x, y).as_ref()?.wall_decoration.clone()
+    }
+
+    pub fn get_ground_decoration(&self, x: i32, y: i32, z: i32) -> Option<GroundDecoration> {
+        self.tile_at(z, x, y).as_ref()?.ground_decoration.clone()
+    }
+
+    pub fn get_interactive_object(&self, x: i32, y: i32, z: i32) -> Option<SharedEntity> {
+        let tile = self.tile_at(z, x, y).as_ref()?;
+        for e in 0..tile.entity_count as usize {
+            let entity = tile.interactive_objects[e].as_ref().unwrap();
+            let (uid, tile_left, tile_top) = {
+                let e = entity.borrow();
+                (e.uid, e.tile_left, e.tile_top)
+            };
+            if (uid >> 29 & 3) == 2 && tile_left == x && tile_top == y {
+                return Some(std::rc::Rc::clone(entity));
+            }
+        }
+        None
+    }
+
+    // Port of drawMinimapTile(). tileShapePoints/tileShapeIndices are WorldController's own
+    // minimap-raster lookup tables (distinct from ShapedTile's triangle-mesh ones in
+    // scene_tile.rs), so they're module consts below rather than reused from there.
+    pub fn draw_minimap_tile(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        pixels: &mut [i32],
+        mut pixel_pointer: usize,
+    ) {
+        const SCAN_LENGTH: usize = 512;
+        let Some(tile) = self.tile_at(z, x, y) else {
+            return;
+        };
+        if let Some(plain_tile) = &tile.plain_tile {
+            let colour_rgb = plain_tile.colour_rgb;
+            if colour_rgb == 0 {
+                return;
+            }
+            for _ in 0..4 {
+                pixels[pixel_pointer] = colour_rgb;
+                pixels[pixel_pointer + 1] = colour_rgb;
+                pixels[pixel_pointer + 2] = colour_rgb;
+                pixels[pixel_pointer + 3] = colour_rgb;
+                pixel_pointer += SCAN_LENGTH;
+            }
+            return;
+        }
+        let Some(shaped_tile) = &tile.shaped_tile else {
+            return;
+        };
+        let shape_points = TILE_SHAPE_POINTS[shaped_tile.shape as usize];
+        let shape_indices = TILE_SHAPE_INDICES[shaped_tile.rotation as usize];
+        let underlay_rgb = shaped_tile.underlay_rgb;
+        let overlay_rgb = shaped_tile.overlay_rgb;
+        let mut shape_pointer = 0;
+        if underlay_rgb != 0 {
+            for _ in 0..4 {
+                for offset in 0..4 {
+                    pixels[pixel_pointer + offset] =
+                        if shape_points[shape_indices[shape_pointer] as usize] != 0 {
+                            overlay_rgb
+                        } else {
+                            underlay_rgb
+                        };
+                    shape_pointer += 1;
+                }
+                pixel_pointer += SCAN_LENGTH;
+            }
+            return;
+        }
+        for _ in 0..4 {
+            for offset in 0..4 {
+                if shape_points[shape_indices[shape_pointer] as usize] != 0 {
+                    pixels[pixel_pointer + offset] = overlay_rgb;
+                }
+                shape_pointer += 1;
+            }
+            pixel_pointer += SCAN_LENGTH;
+        }
+    }
+
     pub fn init_to_null(&mut self) {
         for tile in self.tile_array.iter_mut() {
             *tile = None;
@@ -861,16 +1827,19 @@ impl WorldController {
         for clusters in self.culling_clusters.iter_mut() {
             clusters.clear();
         }
-        self.interactive_object_cache_current_pos = 0;
-        for cache in self.interactive_object_cache.iter_mut() {
-            *cache = None;
-        }
+        self.interactive_object_cache.clear();
     }
 
     // Java's method320 - true if the tile at (x,y,z) is NOT hidden behind an active
     // CullingCluster this frame (all four corners pass is_point_occluded), memoised per-frame
     // via an_int_448 (an epoch counter bumped once per render() call).
-    fn is_tile_occluded(&mut self, vertex_heights: &[Vec<Vec<i32>>], x: i32, y: i32, z: i32) -> bool {
+    fn is_tile_occluded(
+        &mut self,
+        vertex_heights: &[Vec<Vec<i32>>],
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> bool {
         let idx = (((z * (self.map_size_x + 1) + x) * (self.map_size_y + 1)) + y) as usize;
         let l = self.an_int_array_array_array_445[idx];
         if l == -self.an_int_448 {
@@ -881,17 +1850,41 @@ impl WorldController {
         }
         let world_x = x << 7;
         let world_y = y << 7;
-        let occluded = self.is_point_occluded(world_x + 1, world_y + 1, vertex_heights[z as usize][x as usize][y as usize])
-            && self.is_point_occluded((world_x + 128) - 1, world_y + 1, vertex_heights[z as usize][(x + 1) as usize][y as usize])
-            && self.is_point_occluded((world_x + 128) - 1, (world_y + 128) - 1, vertex_heights[z as usize][(x + 1) as usize][(y + 1) as usize])
-            && self.is_point_occluded(world_x + 1, (world_y + 128) - 1, vertex_heights[z as usize][x as usize][(y + 1) as usize]);
-        self.an_int_array_array_array_445[idx] = if occluded { self.an_int_448 } else { -self.an_int_448 };
+        let occluded = self.is_point_occluded(
+            world_x + 1,
+            world_y + 1,
+            vertex_heights[z as usize][x as usize][y as usize],
+        ) && self.is_point_occluded(
+            (world_x + 128) - 1,
+            world_y + 1,
+            vertex_heights[z as usize][(x + 1) as usize][y as usize],
+        ) && self.is_point_occluded(
+            (world_x + 128) - 1,
+            (world_y + 128) - 1,
+            vertex_heights[z as usize][(x + 1) as usize][(y + 1) as usize],
+        ) && self.is_point_occluded(
+            world_x + 1,
+            (world_y + 128) - 1,
+            vertex_heights[z as usize][x as usize][(y + 1) as usize],
+        );
+        self.an_int_array_array_array_445[idx] = if occluded {
+            self.an_int_448
+        } else {
+            -self.an_int_448
+        };
         occluded
     }
 
     // Java's method321 - wall-occlusion test (dead code in this port: only called with a real
     // `Tile.wall`, which is always None - see module doc).
-    fn is_wall_occluded(&mut self, vertex_heights: &[Vec<Vec<i32>>], x: i32, y: i32, z: i32, wall_type: i32) -> bool {
+    fn is_wall_occluded(
+        &mut self,
+        vertex_heights: &[Vec<Vec<i32>>],
+        x: i32,
+        y: i32,
+        z: i32,
+        wall_type: i32,
+    ) -> bool {
         if !self.is_tile_occluded(vertex_heights, x, y, z) {
             return false;
         }
@@ -919,7 +1912,8 @@ impl WorldController {
                         return false;
                     }
                 }
-                return self.is_point_occluded(pos_x, pos_y, z2) && self.is_point_occluded(pos_x, pos_y + 128, z2);
+                return self.is_point_occluded(pos_x, pos_y, z2)
+                    && self.is_point_occluded(pos_x, pos_y + 128, z2);
             }
             if wall_type == 2 {
                 if pos_y < self.camera_pos_y {
@@ -938,7 +1932,8 @@ impl WorldController {
                         return false;
                     }
                 }
-                return self.is_point_occluded(pos_x, pos_y + 128, z2) && self.is_point_occluded(pos_x + 128, pos_y + 128, z2);
+                return self.is_point_occluded(pos_x, pos_y + 128, z2)
+                    && self.is_point_occluded(pos_x + 128, pos_y + 128, z2);
             }
             if wall_type == 4 {
                 if pos_x < self.camera_pos_x {
@@ -957,7 +1952,8 @@ impl WorldController {
                         return false;
                     }
                 }
-                return self.is_point_occluded(pos_x + 128, pos_y, z2) && self.is_point_occluded(pos_x + 128, pos_y + 128, z2);
+                return self.is_point_occluded(pos_x + 128, pos_y, z2)
+                    && self.is_point_occluded(pos_x + 128, pos_y + 128, z2);
             }
             if wall_type == 8 {
                 if pos_y > self.camera_pos_y {
@@ -976,7 +1972,8 @@ impl WorldController {
                         return false;
                     }
                 }
-                return self.is_point_occluded(pos_x, pos_y, z2) && self.is_point_occluded(pos_x + 128, pos_y, z2);
+                return self.is_point_occluded(pos_x, pos_y, z2)
+                    && self.is_point_occluded(pos_x + 128, pos_y, z2);
             }
         }
         if !self.is_point_occluded(pos_x + 64, pos_y + 64, z3) {
@@ -999,32 +1996,75 @@ impl WorldController {
     }
 
     // Java's method322 - wall-decoration-occlusion test (dead code in this port - see module doc).
-    fn is_wall_decoration_occluded(&mut self, vertex_heights: &[Vec<Vec<i32>>], z: i32, x: i32, y: i32, offset_z: i32) -> bool {
+    fn is_wall_decoration_occluded(
+        &mut self,
+        vertex_heights: &[Vec<Vec<i32>>],
+        z: i32,
+        x: i32,
+        y: i32,
+        offset_z: i32,
+    ) -> bool {
         if !self.is_tile_occluded(vertex_heights, x, y, z) {
             return false;
         }
         let _x = x << 7;
         let _y = y << 7;
-        self.is_point_occluded(_x + 1, _y + 1, vertex_heights[z as usize][x as usize][y as usize] - offset_z)
-            && self.is_point_occluded((_x + 128) - 1, _y + 1, vertex_heights[z as usize][(x + 1) as usize][y as usize] - offset_z)
-            && self.is_point_occluded((_x + 128) - 1, (_y + 128) - 1, vertex_heights[z as usize][(x + 1) as usize][(y + 1) as usize] - offset_z)
-            && self.is_point_occluded(_x + 1, (_y + 128) - 1, vertex_heights[z as usize][x as usize][(y + 1) as usize] - offset_z)
+        self.is_point_occluded(
+            _x + 1,
+            _y + 1,
+            vertex_heights[z as usize][x as usize][y as usize] - offset_z,
+        ) && self.is_point_occluded(
+            (_x + 128) - 1,
+            _y + 1,
+            vertex_heights[z as usize][(x + 1) as usize][y as usize] - offset_z,
+        ) && self.is_point_occluded(
+            (_x + 128) - 1,
+            (_y + 128) - 1,
+            vertex_heights[z as usize][(x + 1) as usize][(y + 1) as usize] - offset_z,
+        ) && self.is_point_occluded(
+            _x + 1,
+            (_y + 128) - 1,
+            vertex_heights[z as usize][x as usize][(y + 1) as usize] - offset_z,
+        )
     }
 
     // Java's method323 - multi-tile entity-occlusion test (dead code in this port - see module
     // doc; only ever called with a real `InteractiveObject`, which nothing constructs yet).
     #[allow(clippy::too_many_arguments)]
-    fn is_region_occluded(&mut self, vertex_heights: &[Vec<Vec<i32>>], minimum_x: i32, maximum_x: i32, minimum_y: i32, maximum_y: i32, z: i32, offset_z: i32) -> bool {
+    fn is_region_occluded(
+        &mut self,
+        vertex_heights: &[Vec<Vec<i32>>],
+        minimum_x: i32,
+        maximum_x: i32,
+        minimum_y: i32,
+        maximum_y: i32,
+        z: i32,
+        offset_z: i32,
+    ) -> bool {
         if minimum_x == maximum_x && minimum_y == maximum_y {
             if !self.is_tile_occluded(vertex_heights, minimum_x, minimum_y, z) {
                 return false;
             }
             let _x = minimum_x << 7;
             let _y = minimum_y << 7;
-            return self.is_point_occluded(_x + 1, _y + 1, vertex_heights[z as usize][minimum_x as usize][minimum_y as usize] - offset_z)
-                && self.is_point_occluded((_x + 128) - 1, _y + 1, vertex_heights[z as usize][(minimum_x + 1) as usize][minimum_y as usize] - offset_z)
-                && self.is_point_occluded((_x + 128) - 1, (_y + 128) - 1, vertex_heights[z as usize][(minimum_x + 1) as usize][(minimum_y + 1) as usize] - offset_z)
-                && self.is_point_occluded(_x + 1, (_y + 128) - 1, vertex_heights[z as usize][minimum_x as usize][(minimum_y + 1) as usize] - offset_z);
+            return self.is_point_occluded(
+                _x + 1,
+                _y + 1,
+                vertex_heights[z as usize][minimum_x as usize][minimum_y as usize] - offset_z,
+            ) && self.is_point_occluded(
+                (_x + 128) - 1,
+                _y + 1,
+                vertex_heights[z as usize][(minimum_x + 1) as usize][minimum_y as usize] - offset_z,
+            ) && self.is_point_occluded(
+                (_x + 128) - 1,
+                (_y + 128) - 1,
+                vertex_heights[z as usize][(minimum_x + 1) as usize][(minimum_y + 1) as usize]
+                    - offset_z,
+            ) && self.is_point_occluded(
+                _x + 1,
+                (_y + 128) - 1,
+                vertex_heights[z as usize][minimum_x as usize][(minimum_y + 1) as usize] - offset_z,
+            );
         }
         for x in minimum_x..=maximum_x {
             for y in minimum_y..=maximum_y {
@@ -1058,10 +2098,14 @@ impl WorldController {
                 1 => {
                     let i1 = cluster.world_start_x - x;
                     if i1 > 0 {
-                        let j2 = cluster.world_start_y + (cluster.world_distance_from_camera_start_y * i1 >> 8);
-                        let k3 = cluster.world_end_y + (cluster.world_distance_from_camera_end_y * i1 >> 8);
-                        let l4 = cluster.world_end_z + (cluster.world_distance_from_camera_start_z * i1 >> 8);
-                        let i6 = cluster.world_start_z + (cluster.world_distance_from_camera_end_z * i1 >> 8);
+                        let j2 = cluster.world_start_y
+                            + (cluster.world_distance_from_camera_start_y * i1 >> 8);
+                        let k3 = cluster.world_end_y
+                            + (cluster.world_distance_from_camera_end_y * i1 >> 8);
+                        let l4 = cluster.world_end_z
+                            + (cluster.world_distance_from_camera_start_z * i1 >> 8);
+                        let i6 = cluster.world_start_z
+                            + (cluster.world_distance_from_camera_end_z * i1 >> 8);
                         if y >= j2 && y <= k3 && z >= l4 && z <= i6 {
                             return true;
                         }
@@ -1070,10 +2114,14 @@ impl WorldController {
                 2 => {
                     let j1 = x - cluster.world_start_x;
                     if j1 > 0 {
-                        let k2 = cluster.world_start_y + (cluster.world_distance_from_camera_start_y * j1 >> 8);
-                        let l3 = cluster.world_end_y + (cluster.world_distance_from_camera_end_y * j1 >> 8);
-                        let i5 = cluster.world_end_z + (cluster.world_distance_from_camera_start_z * j1 >> 8);
-                        let j6 = cluster.world_start_z + (cluster.world_distance_from_camera_end_z * j1 >> 8);
+                        let k2 = cluster.world_start_y
+                            + (cluster.world_distance_from_camera_start_y * j1 >> 8);
+                        let l3 = cluster.world_end_y
+                            + (cluster.world_distance_from_camera_end_y * j1 >> 8);
+                        let i5 = cluster.world_end_z
+                            + (cluster.world_distance_from_camera_start_z * j1 >> 8);
+                        let j6 = cluster.world_start_z
+                            + (cluster.world_distance_from_camera_end_z * j1 >> 8);
                         if y >= k2 && y <= l3 && z >= i5 && z <= j6 {
                             return true;
                         }
@@ -1082,10 +2130,14 @@ impl WorldController {
                 3 => {
                     let k1 = cluster.world_start_y - y;
                     if k1 > 0 {
-                        let l2 = cluster.world_start_x + (cluster.world_distance_from_camera_start_x * k1 >> 8);
-                        let i4 = cluster.world_end_x + (cluster.world_distance_from_camera_end_x * k1 >> 8);
-                        let j5 = cluster.world_end_z + (cluster.world_distance_from_camera_start_z * k1 >> 8);
-                        let k6 = cluster.world_start_z + (cluster.world_distance_from_camera_end_z * k1 >> 8);
+                        let l2 = cluster.world_start_x
+                            + (cluster.world_distance_from_camera_start_x * k1 >> 8);
+                        let i4 = cluster.world_end_x
+                            + (cluster.world_distance_from_camera_end_x * k1 >> 8);
+                        let j5 = cluster.world_end_z
+                            + (cluster.world_distance_from_camera_start_z * k1 >> 8);
+                        let k6 = cluster.world_start_z
+                            + (cluster.world_distance_from_camera_end_z * k1 >> 8);
                         if x >= l2 && x <= i4 && z >= j5 && z <= k6 {
                             return true;
                         }
@@ -1094,10 +2146,14 @@ impl WorldController {
                 4 => {
                     let l1 = y - cluster.world_start_y;
                     if l1 > 0 {
-                        let i3 = cluster.world_start_x + (cluster.world_distance_from_camera_start_x * l1 >> 8);
-                        let j4 = cluster.world_end_x + (cluster.world_distance_from_camera_end_x * l1 >> 8);
-                        let k5 = cluster.world_end_z + (cluster.world_distance_from_camera_start_z * l1 >> 8);
-                        let l6 = cluster.world_start_z + (cluster.world_distance_from_camera_end_z * l1 >> 8);
+                        let i3 = cluster.world_start_x
+                            + (cluster.world_distance_from_camera_start_x * l1 >> 8);
+                        let j4 = cluster.world_end_x
+                            + (cluster.world_distance_from_camera_end_x * l1 >> 8);
+                        let k5 = cluster.world_end_z
+                            + (cluster.world_distance_from_camera_start_z * l1 >> 8);
+                        let l6 = cluster.world_start_z
+                            + (cluster.world_distance_from_camera_end_z * l1 >> 8);
                         if x >= i3 && x <= j4 && z >= k5 && z <= l6 {
                             return true;
                         }
@@ -1106,10 +2162,14 @@ impl WorldController {
                 5 => {
                     let i2 = z - cluster.world_end_z;
                     if i2 > 0 {
-                        let j3 = cluster.world_start_x + (cluster.world_distance_from_camera_start_x * i2 >> 8);
-                        let k4 = cluster.world_end_x + (cluster.world_distance_from_camera_end_x * i2 >> 8);
-                        let l5 = cluster.world_start_y + (cluster.world_distance_from_camera_start_y * i2 >> 8);
-                        let i7 = cluster.world_end_y + (cluster.world_distance_from_camera_end_y * i2 >> 8);
+                        let j3 = cluster.world_start_x
+                            + (cluster.world_distance_from_camera_start_x * i2 >> 8);
+                        let k4 = cluster.world_end_x
+                            + (cluster.world_distance_from_camera_end_x * i2 >> 8);
+                        let l5 = cluster.world_start_y
+                            + (cluster.world_distance_from_camera_start_y * i2 >> 8);
+                        let i7 = cluster.world_end_y
+                            + (cluster.world_distance_from_camera_end_y * i2 >> 8);
                         if x >= j3 && x <= k4 && y >= l5 && y <= i7 {
                             return true;
                         }
@@ -1128,21 +2188,29 @@ impl WorldController {
         for c in 0..cluster_count {
             let cluster = self.culling_clusters[plane][c];
             if cluster.search_mask == 1 {
-                let distance_from_camera_start_x = (cluster.tile_start_x - self.camera_position_tile_x) + 25;
+                let distance_from_camera_start_x =
+                    (cluster.tile_start_x - self.camera_position_tile_x) + 25;
                 if distance_from_camera_start_x < 0 || distance_from_camera_start_x > 50 {
                     continue;
                 }
-                let mut distance_from_camera_start_y = (cluster.tile_start_y - self.camera_position_tile_y) + 25;
+                let mut distance_from_camera_start_y =
+                    (cluster.tile_start_y - self.camera_position_tile_y) + 25;
                 if distance_from_camera_start_y < 0 {
                     distance_from_camera_start_y = 0;
                 }
-                let mut distance_from_camera_end_y = (cluster.tile_end_y - self.camera_position_tile_y) + 25;
+                let mut distance_from_camera_end_y =
+                    (cluster.tile_end_y - self.camera_position_tile_y) + 25;
                 if distance_from_camera_end_y > 50 {
                     distance_from_camera_end_y = 50;
                 }
                 let mut visible = false;
                 while distance_from_camera_start_y <= distance_from_camera_end_y {
-                    if self.tile_visible(self.tile_visibility_map_offset / 32, self.tile_visibility_map_offset % 32, distance_from_camera_start_x, distance_from_camera_start_y) {
+                    if self.tile_visible(
+                        self.tile_visibility_map_offset / 32,
+                        self.tile_visibility_map_offset % 32,
+                        distance_from_camera_start_x,
+                        distance_from_camera_start_y,
+                    ) {
                         visible = true;
                         break;
                     }
@@ -1151,7 +2219,8 @@ impl WorldController {
                 if !visible {
                     continue;
                 }
-                let mut real_distance_from_camera_start_x = self.camera_pos_x - cluster.world_start_x;
+                let mut real_distance_from_camera_start_x =
+                    self.camera_pos_x - cluster.world_start_x;
                 let mut cluster = cluster;
                 if real_distance_from_camera_start_x > 32 {
                     cluster.tile_distance_enum = 1;
@@ -1162,30 +2231,46 @@ impl WorldController {
                     cluster.tile_distance_enum = 2;
                     real_distance_from_camera_start_x = -real_distance_from_camera_start_x;
                 }
-                cluster.world_distance_from_camera_start_y = (cluster.world_start_y - self.camera_pos_y << 8) / real_distance_from_camera_start_x;
-                cluster.world_distance_from_camera_end_y = (cluster.world_end_y - self.camera_pos_y << 8) / real_distance_from_camera_start_x;
-                cluster.world_distance_from_camera_start_z = (cluster.world_end_z - self.camera_pos_z << 8) / real_distance_from_camera_start_x;
-                cluster.world_distance_from_camera_end_z = (cluster.world_start_z - self.camera_pos_z << 8) / real_distance_from_camera_start_x;
+                cluster.world_distance_from_camera_start_y =
+                    (cluster.world_start_y - self.camera_pos_y << 8)
+                        / real_distance_from_camera_start_x;
+                cluster.world_distance_from_camera_end_y =
+                    (cluster.world_end_y - self.camera_pos_y << 8)
+                        / real_distance_from_camera_start_x;
+                cluster.world_distance_from_camera_start_z =
+                    (cluster.world_end_z - self.camera_pos_z << 8)
+                        / real_distance_from_camera_start_x;
+                cluster.world_distance_from_camera_end_z =
+                    (cluster.world_start_z - self.camera_pos_z << 8)
+                        / real_distance_from_camera_start_x;
                 self.culling_clusters[plane][c] = cluster;
                 self.processed_culling_clusters.push(c);
                 continue;
             }
             if cluster.search_mask == 2 {
-                let distance_from_camera_start_y = (cluster.tile_start_y - self.camera_position_tile_y) + 25;
+                let distance_from_camera_start_y =
+                    (cluster.tile_start_y - self.camera_position_tile_y) + 25;
                 if distance_from_camera_start_y < 0 || distance_from_camera_start_y > 50 {
                     continue;
                 }
-                let mut distance_from_camera_start_x = (cluster.tile_start_x - self.camera_position_tile_x) + 25;
+                let mut distance_from_camera_start_x =
+                    (cluster.tile_start_x - self.camera_position_tile_x) + 25;
                 if distance_from_camera_start_x < 0 {
                     distance_from_camera_start_x = 0;
                 }
-                let mut distance_from_camera_end_x = (cluster.tile_end_x - self.camera_position_tile_x) + 25;
+                let mut distance_from_camera_end_x =
+                    (cluster.tile_end_x - self.camera_position_tile_x) + 25;
                 if distance_from_camera_end_x > 50 {
                     distance_from_camera_end_x = 50;
                 }
                 let mut visible = false;
                 while distance_from_camera_start_x <= distance_from_camera_end_x {
-                    if self.tile_visible(self.tile_visibility_map_offset / 32, self.tile_visibility_map_offset % 32, distance_from_camera_start_x, distance_from_camera_start_y) {
+                    if self.tile_visible(
+                        self.tile_visibility_map_offset / 32,
+                        self.tile_visibility_map_offset % 32,
+                        distance_from_camera_start_x,
+                        distance_from_camera_start_y,
+                    ) {
                         visible = true;
                         break;
                     }
@@ -1194,7 +2279,8 @@ impl WorldController {
                 if !visible {
                     continue;
                 }
-                let mut real_distance_from_camera_start_y = self.camera_pos_y - cluster.world_start_y;
+                let mut real_distance_from_camera_start_y =
+                    self.camera_pos_y - cluster.world_start_y;
                 let mut cluster = cluster;
                 if real_distance_from_camera_start_y > 32 {
                     cluster.tile_distance_enum = 3;
@@ -1205,36 +2291,54 @@ impl WorldController {
                     cluster.tile_distance_enum = 4;
                     real_distance_from_camera_start_y = -real_distance_from_camera_start_y;
                 }
-                cluster.world_distance_from_camera_start_x = (cluster.world_start_x - self.camera_pos_x << 8) / real_distance_from_camera_start_y;
-                cluster.world_distance_from_camera_end_x = (cluster.world_end_x - self.camera_pos_x << 8) / real_distance_from_camera_start_y;
-                cluster.world_distance_from_camera_start_z = (cluster.world_end_z - self.camera_pos_z << 8) / real_distance_from_camera_start_y;
-                cluster.world_distance_from_camera_end_z = (cluster.world_start_z - self.camera_pos_z << 8) / real_distance_from_camera_start_y;
+                cluster.world_distance_from_camera_start_x =
+                    (cluster.world_start_x - self.camera_pos_x << 8)
+                        / real_distance_from_camera_start_y;
+                cluster.world_distance_from_camera_end_x =
+                    (cluster.world_end_x - self.camera_pos_x << 8)
+                        / real_distance_from_camera_start_y;
+                cluster.world_distance_from_camera_start_z =
+                    (cluster.world_end_z - self.camera_pos_z << 8)
+                        / real_distance_from_camera_start_y;
+                cluster.world_distance_from_camera_end_z =
+                    (cluster.world_start_z - self.camera_pos_z << 8)
+                        / real_distance_from_camera_start_y;
                 self.culling_clusters[plane][c] = cluster;
                 self.processed_culling_clusters.push(c);
             } else if cluster.search_mask == 4 {
                 let real_distance_from_camera_start_z = cluster.world_end_z - self.camera_pos_z;
                 if real_distance_from_camera_start_z > 128 {
-                    let mut distance_from_camera_start_y = (cluster.tile_start_y - self.camera_position_tile_y) + 25;
+                    let mut distance_from_camera_start_y =
+                        (cluster.tile_start_y - self.camera_position_tile_y) + 25;
                     if distance_from_camera_start_y < 0 {
                         distance_from_camera_start_y = 0;
                     }
-                    let mut distance_from_camera_end_y = (cluster.tile_end_y - self.camera_position_tile_y) + 25;
+                    let mut distance_from_camera_end_y =
+                        (cluster.tile_end_y - self.camera_position_tile_y) + 25;
                     if distance_from_camera_end_y > 50 {
                         distance_from_camera_end_y = 50;
                     }
                     if distance_from_camera_start_y <= distance_from_camera_end_y {
-                        let mut distance_from_camera_start_x = (cluster.tile_start_x - self.camera_position_tile_x) + 25;
+                        let mut distance_from_camera_start_x =
+                            (cluster.tile_start_x - self.camera_position_tile_x) + 25;
                         if distance_from_camera_start_x < 0 {
                             distance_from_camera_start_x = 0;
                         }
-                        let mut distance_from_camera_end_x = (cluster.tile_end_x - self.camera_position_tile_x) + 25;
+                        let mut distance_from_camera_end_x =
+                            (cluster.tile_end_x - self.camera_position_tile_x) + 25;
                         if distance_from_camera_end_x > 50 {
                             distance_from_camera_end_x = 50;
                         }
                         let mut visible = false;
-                        'label0: for x in distance_from_camera_start_x..=distance_from_camera_end_x {
+                        'label0: for x in distance_from_camera_start_x..=distance_from_camera_end_x
+                        {
                             for y in distance_from_camera_start_y..=distance_from_camera_end_y {
-                                if !self.tile_visible(self.tile_visibility_map_offset / 32, self.tile_visibility_map_offset % 32, x, y) {
+                                if !self.tile_visible(
+                                    self.tile_visibility_map_offset / 32,
+                                    self.tile_visibility_map_offset % 32,
+                                    x,
+                                    y,
+                                ) {
                                     continue;
                                 }
                                 visible = true;
@@ -1244,10 +2348,18 @@ impl WorldController {
                         if visible {
                             let mut cluster = cluster;
                             cluster.tile_distance_enum = 5;
-                            cluster.world_distance_from_camera_start_x = (cluster.world_start_x - self.camera_pos_x << 8) / real_distance_from_camera_start_z;
-                            cluster.world_distance_from_camera_end_x = (cluster.world_end_x - self.camera_pos_x << 8) / real_distance_from_camera_start_z;
-                            cluster.world_distance_from_camera_start_y = (cluster.world_start_y - self.camera_pos_y << 8) / real_distance_from_camera_start_z;
-                            cluster.world_distance_from_camera_end_y = (cluster.world_end_y - self.camera_pos_y << 8) / real_distance_from_camera_start_z;
+                            cluster.world_distance_from_camera_start_x =
+                                (cluster.world_start_x - self.camera_pos_x << 8)
+                                    / real_distance_from_camera_start_z;
+                            cluster.world_distance_from_camera_end_x =
+                                (cluster.world_end_x - self.camera_pos_x << 8)
+                                    / real_distance_from_camera_start_z;
+                            cluster.world_distance_from_camera_start_y =
+                                (cluster.world_start_y - self.camera_pos_y << 8)
+                                    / real_distance_from_camera_start_z;
+                            cluster.world_distance_from_camera_end_y =
+                                (cluster.world_end_y - self.camera_pos_y << 8)
+                                    / real_distance_from_camera_start_z;
                             self.culling_clusters[plane][c] = cluster;
                             self.processed_culling_clusters.push(c);
                         }
@@ -1280,10 +2392,14 @@ impl WorldController {
         let mut x_d = x_b;
         let mut y_d = y_a + 128;
         let mut y_c = y_d;
-        let mut z_a = vertex_heights[tile_z as usize][tile_x as usize][tile_y as usize] - self.camera_pos_z;
-        let mut z_b = vertex_heights[tile_z as usize][(tile_x + 1) as usize][tile_y as usize] - self.camera_pos_z;
-        let mut z_c = vertex_heights[tile_z as usize][(tile_x + 1) as usize][(tile_y + 1) as usize] - self.camera_pos_z;
-        let mut z_d = vertex_heights[tile_z as usize][tile_x as usize][(tile_y + 1) as usize] - self.camera_pos_z;
+        let mut z_a =
+            vertex_heights[tile_z as usize][tile_x as usize][tile_y as usize] - self.camera_pos_z;
+        let mut z_b = vertex_heights[tile_z as usize][(tile_x + 1) as usize][tile_y as usize]
+            - self.camera_pos_z;
+        let mut z_c = vertex_heights[tile_z as usize][(tile_x + 1) as usize][(tile_y + 1) as usize]
+            - self.camera_pos_z;
+        let mut z_d = vertex_heights[tile_z as usize][tile_x as usize][(tile_y + 1) as usize]
+            - self.camera_pos_z;
 
         let mut temp = (y_a * sin_x + x_a * cosine_x) >> 16;
         y_a = (y_a * cosine_x - x_a * sin_x) >> 16;
@@ -1333,25 +2449,96 @@ impl WorldController {
         rasterizer.alpha = 0;
 
         // Textured fill (drawTexturedTriangle) not ported yet - only gouraud draws.
-        if (screen_x_d - screen_x_c) * (screen_y_b - screen_y_c) - (screen_y_d - screen_y_c) * (screen_x_b - screen_x_c) > 0 {
-            rasterizer.restrict_edges = screen_x_d < 0 || screen_x_c < 0 || screen_x_b < 0 || screen_x_d > drawing_area.center_x || screen_x_c > drawing_area.center_x || screen_x_b > drawing_area.center_x;
+        if (screen_x_d - screen_x_c) * (screen_y_b - screen_y_c)
+            - (screen_y_d - screen_y_c) * (screen_x_b - screen_x_c)
+            > 0
+        {
+            rasterizer.restrict_edges = screen_x_d < 0
+                || screen_x_c < 0
+                || screen_x_b < 0
+                || screen_x_d > drawing_area.center_x
+                || screen_x_c > drawing_area.center_x
+                || screen_x_b > drawing_area.center_x;
+            if self.clicked
+                && self.is_mouse_within_triangle(
+                    self.click_x,
+                    self.click_y,
+                    screen_y_d,
+                    screen_y_c,
+                    screen_y_b,
+                    screen_x_d,
+                    screen_x_c,
+                    screen_x_b,
+                )
+            {
+                self.clicked_tile_x = tile_x;
+                self.clicked_tile_y = tile_y;
+            }
             if plain_tile.texture == -1 && plain_tile.colour_d != 0xbc614e {
-                rasterizer.draw_shaded_triangle(drawing_area, screen_y_d, screen_y_c, screen_y_b, screen_x_d, screen_x_c, screen_x_b, plain_tile.colour_d, plain_tile.colour_c, plain_tile.colour_b);
+                rasterizer.draw_shaded_triangle(
+                    drawing_area,
+                    screen_y_d,
+                    screen_y_c,
+                    screen_y_b,
+                    screen_x_d,
+                    screen_x_c,
+                    screen_x_b,
+                    plain_tile.colour_d,
+                    plain_tile.colour_c,
+                    plain_tile.colour_b,
+                );
             }
         }
-        if (screen_x_a - screen_x_b) * (screen_y_c - screen_y_b) - (screen_y_a - screen_y_b) * (screen_x_c - screen_x_b) > 0 {
-            rasterizer.restrict_edges = screen_x_a < 0 || screen_x_b < 0 || screen_x_c < 0 || screen_x_a > drawing_area.center_x || screen_x_b > drawing_area.center_x || screen_x_c > drawing_area.center_x;
+        if (screen_x_a - screen_x_b) * (screen_y_c - screen_y_b)
+            - (screen_y_a - screen_y_b) * (screen_x_c - screen_x_b)
+            > 0
+        {
+            rasterizer.restrict_edges = screen_x_a < 0
+                || screen_x_b < 0
+                || screen_x_c < 0
+                || screen_x_a > drawing_area.center_x
+                || screen_x_b > drawing_area.center_x
+                || screen_x_c > drawing_area.center_x;
+            if self.clicked
+                && self.is_mouse_within_triangle(
+                    self.click_x,
+                    self.click_y,
+                    screen_y_a,
+                    screen_y_b,
+                    screen_y_c,
+                    screen_x_a,
+                    screen_x_b,
+                    screen_x_c,
+                )
+            {
+                self.clicked_tile_x = tile_x;
+                self.clicked_tile_y = tile_y;
+            }
             if plain_tile.texture == -1 && plain_tile.colour_a != 0xbc614e {
-                rasterizer.draw_shaded_triangle(drawing_area, screen_y_a, screen_y_b, screen_y_c, screen_x_a, screen_x_b, screen_x_c, plain_tile.colour_a, plain_tile.colour_b, plain_tile.colour_c);
+                rasterizer.draw_shaded_triangle(
+                    drawing_area,
+                    screen_y_a,
+                    screen_y_b,
+                    screen_y_c,
+                    screen_x_a,
+                    screen_x_b,
+                    screen_x_c,
+                    plain_tile.colour_a,
+                    plain_tile.colour_b,
+                    plain_tile.colour_c,
+                );
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_shaped_tile(
         &mut self,
         rasterizer: &mut crate::rasterizer::Rasterizer,
         drawing_area: &mut crate::gfx::DrawingArea,
         shaped_tile: &ShapedTile,
+        tile_x: i32,
+        tile_y: i32,
         sine_x: i32,
         cosine_x: i32,
         sine_y: i32,
@@ -1389,11 +2576,38 @@ impl WorldController {
             let screen_y_a = screen_y[a];
             let screen_y_b = screen_y[b];
             let screen_y_c = screen_y[c];
-            if (screen_x_a - screen_x_b) * (screen_y_c - screen_y_b) - (screen_y_a - screen_y_b) * (screen_x_c - screen_x_b) > 0 {
-                rasterizer.restrict_edges = screen_x_a < 0 || screen_x_b < 0 || screen_x_c < 0 || screen_x_a > drawing_area.center_x || screen_x_b > drawing_area.center_x || screen_x_c > drawing_area.center_x;
+            if (screen_x_a - screen_x_b) * (screen_y_c - screen_y_b)
+                - (screen_y_a - screen_y_b) * (screen_x_c - screen_x_b)
+                > 0
+            {
+                rasterizer.restrict_edges = screen_x_a < 0
+                    || screen_x_b < 0
+                    || screen_x_c < 0
+                    || screen_x_a > drawing_area.center_x
+                    || screen_x_b > drawing_area.center_x
+                    || screen_x_c > drawing_area.center_x;
+                if self.clicked
+                    && self.is_mouse_within_triangle(
+                        self.click_x,
+                        self.click_y,
+                        screen_y_a,
+                        screen_y_b,
+                        screen_y_c,
+                        screen_x_a,
+                        screen_x_b,
+                        screen_x_c,
+                    )
+                {
+                    self.clicked_tile_x = tile_x;
+                    self.clicked_tile_y = tile_y;
+                }
                 // Textured overlay path not ported yet (see AGENTS.md/README.md) - only the
                 // gouraud (triangle_texture is None or -1) case draws.
-                let textured = shaped_tile.triangle_texture.as_ref().map(|t| t[triangle] != -1).unwrap_or(false);
+                let textured = shaped_tile
+                    .triangle_texture
+                    .as_ref()
+                    .map(|t| t[triangle] != -1)
+                    .unwrap_or(false);
                 if !textured && shaped_tile.triangle_hsl_a[triangle] != 0xbc614e {
                     rasterizer.draw_shaded_triangle(
                         drawing_area,
@@ -1436,7 +2650,15 @@ impl WorldController {
         overlay_minimap_colour: i32,
     ) {
         if clipping_path == 0 {
-            let tile = PlainTile::new(underlay_sw, underlay_se, underlay_nw, underlay_ne, underlay_minimap_colour, -1, false);
+            let tile = PlainTile::new(
+                underlay_sw,
+                underlay_se,
+                underlay_nw,
+                underlay_ne,
+                underlay_minimap_colour,
+                -1,
+                false,
+            );
             for z in (0..=plane).rev() {
                 self.ensure_tile(z, x, y);
             }
@@ -1446,7 +2668,15 @@ impl WorldController {
         }
         if clipping_path == 1 {
             let flat = height_sw == height_se && height_sw == height_ne && height_sw == height_nw;
-            let tile = PlainTile::new(overlay_sw, overlay_se, overlay_nw, overlay_ne, overlay_minimap_colour, texture_id, flat);
+            let tile = PlainTile::new(
+                overlay_sw,
+                overlay_se,
+                overlay_nw,
+                overlay_ne,
+                overlay_minimap_colour,
+                texture_id,
+                flat,
+            );
             for z in (0..=plane).rev() {
                 self.ensure_tile(z, x, y);
             }
@@ -1498,12 +2728,529 @@ impl WorldController {
         }
     }
 
-    // Port of shadeModels - unreachable until object placement exists (mergeNormals etc.).
-    pub fn shade_models(&mut self, _x: i32, _y: i32, _z: i32) {
-        for z in 0..self.map_size_z {
-            for x in 0..self.map_size_x {
-                for y in 0..self.map_size_y {
-                    let _ = self.tile_at(z, x, y);
+    // Port of WorldController.request2DTrace() - called once per real mouse click, arming the
+    // terrain-tile pick test (render_plain_tile/render_shaped_tile) for the very next render()
+    // call only; render() clears `clicked` again once that call finishes (or bails out early on
+    // the frame time budget), matching Java exactly.
+    pub fn request_2d_trace(&mut self, x: i32, y: i32) {
+        self.clicked = true;
+        self.click_x = x;
+        self.click_y = y;
+        self.clicked_tile_x = -1;
+        self.clicked_tile_y = -1;
+    }
+
+    // Port of Client.java setting `Model.cursorX`/`cursorY`/`aBoolean1684 = true` unconditionally
+    // right before every `worldController.render(...)` call - unlike request_2d_trace above, this
+    // isn't one-shot: it's the CURRENT mouse position, re-set every single frame so every object
+    // render_at_point draws gets mouse-pick-tested continuously (hover highlighting / right-click
+    // menu building), not just in response to an actual click. Call once per frame, before
+    // render().
+    pub fn update_cursor_position(&mut self, mouse_x: i32, mouse_y: i32) {
+        self.cursor_x = mouse_x - 4;
+        self.cursor_y = mouse_y - 4;
+    }
+
+    // Java's `aBoolean1684` is unconditionally true every frame (see update_cursor_position's own
+    // comment) - every render_at_point call in walk_tile passes this.
+    fn pick_request(&self) -> Option<PickRequest> {
+        Some(PickRequest {
+            cursor_x: self.cursor_x,
+            cursor_y: self.cursor_y,
+        })
+    }
+
+    // Collects one render_at_point call's result into pick_resource_ids (Java's
+    // `Model.resourceId[resourceCount++] = uid`, done by the caller there too).
+    fn collect_pick(&mut self, hit: Option<i32>) {
+        if let Some(uid) = hit {
+            self.pick_resource_ids.push(uid);
+        }
+    }
+
+    // Value-returning accessors for the mouse-tile-picking results populated during the last
+    // render() call - Client.java reads WorldController.clickedTileX/Y directly as fields, and
+    // Model.resourceId[0..resourceCount] the same way; not yet consumed by any caller in this
+    // port (no click-to-walk/menu-building system exists here yet), same "real but not yet wired"
+    // status the mechanism itself carried before this.
+    pub fn clicked_tile(&self) -> Option<(i32, i32)> {
+        (self.clicked_tile_x >= 0 && self.clicked_tile_y >= 0)
+            .then_some((self.clicked_tile_x, self.clicked_tile_y))
+    }
+
+    pub fn pick_resource_ids(&self) -> &[i32] {
+        &self.pick_resource_ids
+    }
+
+    // Port of WorldController.isMouseWithinTriangle() - a real barycentric-sign point-in-triangle
+    // test (unlike Model's own simplified `point_in_triangle`/method486), used for terrain tiles
+    // since their mesh is walked directly here rather than through Model::render_at_point.
+    #[allow(clippy::too_many_arguments)]
+    fn is_mouse_within_triangle(
+        &self,
+        mouse_x: i32,
+        mouse_y: i32,
+        point_a_y: i32,
+        point_b_y: i32,
+        point_c_y: i32,
+        point_a_x: i32,
+        point_b_x: i32,
+        point_c_x: i32,
+    ) -> bool {
+        if mouse_y < point_a_y && mouse_y < point_b_y && mouse_y < point_c_y {
+            return false;
+        }
+        if mouse_y > point_a_y && mouse_y > point_b_y && mouse_y > point_c_y {
+            return false;
+        }
+        if mouse_x < point_a_x && mouse_x < point_b_x && mouse_x < point_c_x {
+            return false;
+        }
+        if mouse_x > point_a_x && mouse_x > point_b_x && mouse_x > point_c_x {
+            return false;
+        }
+        let b1 = (mouse_y - point_a_y) * (point_b_x - point_a_x)
+            - (mouse_x - point_a_x) * (point_b_y - point_a_y);
+        let b2 = (mouse_y - point_c_y) * (point_a_x - point_c_x)
+            - (mouse_x - point_c_x) * (point_a_y - point_c_y);
+        let b3 = (mouse_y - point_b_y) * (point_c_x - point_b_x)
+            - (mouse_x - point_b_x) * (point_c_y - point_b_y);
+        b1 * b3 > 0 && b3 * b2 > 0
+    }
+
+    // Port of WorldController.mergeNormals()'s two callers - method306 blends a ground
+    // decoration's normals with its (up to 4) adjacent ground decorations; method307 blends a
+    // wall/entity's normals with neighboring walls/entities across the surrounding tile band.
+    // Both only ever run once, from shade_models below, so there's no per-frame cost to worry
+    // about despite the take-model-out-of-its-tile-slot-and-put-it-back dance each merge needs
+    // to get two independently mutable `&mut Model`s out of the same tile_array/Rc storage.
+    fn method306(&mut self, model: &mut Model, x: i32, y: i32, z: i32) {
+        if x < self.map_size_x {
+            self.merge_ground_decoration_neighbor(model, z, x + 1, y, 128, 0, 0);
+        }
+        if y < self.map_size_x {
+            self.merge_ground_decoration_neighbor(model, z, x, y + 1, 0, 0, 128);
+        }
+        if x < self.map_size_x && y < self.map_size_y {
+            self.merge_ground_decoration_neighbor(model, z, x + 1, y + 1, 128, 0, 128);
+        }
+        if x < self.map_size_x && y > 0 {
+            self.merge_ground_decoration_neighbor(model, z, x + 1, y - 1, 128, 0, -128);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn merge_ground_decoration_neighbor(
+        &mut self,
+        model: &mut Model,
+        z: i32,
+        x: i32,
+        y: i32,
+        pos_x: i32,
+        pos_y: i32,
+        pos_z: i32,
+    ) {
+        if x < 0 || x >= self.map_size_x || y < 0 || y >= self.map_size_y {
+            return;
+        }
+        let idx = self.idx(z, x, y);
+        let Some(Some(tile)) = self.tile_array.get(idx) else {
+            return;
+        };
+        let has_normals = tile
+            .ground_decoration
+            .as_ref()
+            .and_then(|gd| gd.renderable.as_ref())
+            .and_then(|r| r.as_static_model())
+            .map(|m| m.has_vertex_normals())
+            .unwrap_or(false);
+        if !has_normals {
+            return;
+        }
+        let mut renderable = self.tile_array[idx]
+            .as_mut()
+            .unwrap()
+            .ground_decoration
+            .as_mut()
+            .unwrap()
+            .renderable
+            .take()
+            .unwrap();
+        {
+            let second_model = renderable.as_static_model_mut().unwrap();
+            model.merge_normals(
+                second_model,
+                pos_x,
+                pos_y,
+                pos_z,
+                true,
+                &mut self.an_int_array_486,
+                &mut self.an_int_array_487,
+                &mut self.an_int_488,
+            );
+        }
+        self.tile_array[idx]
+            .as_mut()
+            .unwrap()
+            .ground_decoration
+            .as_mut()
+            .unwrap()
+            .renderable = Some(renderable);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn method307(
+        &mut self,
+        vertex_heights: &[Vec<Vec<i32>>],
+        z: i32,
+        j: i32,
+        k: i32,
+        x: i32,
+        y: i32,
+        model: &mut Model,
+    ) {
+        let mut flag = true;
+        let mut position_x = x;
+        let position2_x = x + j;
+        let position_y = y - 1;
+        let position2_y = y + k;
+        for zz in z..=z + 1 {
+            if zz == self.map_size_z {
+                continue;
+            }
+            for xx in position_x..=position2_x {
+                if xx < 0 || xx >= self.map_size_x {
+                    continue;
+                }
+                for yy in position_y..=position2_y {
+                    if yy < 0 || yy >= self.map_size_y {
+                        continue;
+                    }
+                    if !(!flag || xx >= position2_x || yy >= position2_y || (yy < y && xx != x)) {
+                        continue;
+                    }
+                    let idx = self.idx(zz, xx, yy);
+                    if self.tile_array[idx].is_none() {
+                        continue;
+                    }
+
+                    let i3 = (vertex_heights[zz as usize][xx as usize][yy as usize]
+                        + vertex_heights[zz as usize][(xx + 1) as usize][yy as usize]
+                        + vertex_heights[zz as usize][xx as usize][(yy + 1) as usize]
+                        + vertex_heights[zz as usize][(xx + 1) as usize][(yy + 1) as usize])
+                        / 4
+                        - (vertex_heights[z as usize][x as usize][y as usize]
+                            + vertex_heights[z as usize][(x + 1) as usize][y as usize]
+                            + vertex_heights[z as usize][x as usize][(y + 1) as usize]
+                            + vertex_heights[z as usize][(x + 1) as usize][(y + 1) as usize])
+                            / 4;
+                    let pos_x = (xx - x) * 128 + (1 - j) * 64;
+                    let pos_z = (yy - y) * 128 + (1 - k) * 64;
+
+                    let (has_primary, has_secondary) = {
+                        let tile = self.tile_array[idx].as_ref().unwrap();
+                        let p = tile
+                            .wall
+                            .as_ref()
+                            .and_then(|w| w.primary.as_ref())
+                            .and_then(|a| a.as_static_model())
+                            .map(|m| m.has_vertex_normals())
+                            .unwrap_or(false);
+                        let s = tile
+                            .wall
+                            .as_ref()
+                            .and_then(|w| w.secondary.as_ref())
+                            .and_then(|a| a.as_static_model())
+                            .map(|m| m.has_vertex_normals())
+                            .unwrap_or(false);
+                        (p, s)
+                    };
+                    if has_primary {
+                        let mut primary = self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .wall
+                            .as_mut()
+                            .unwrap()
+                            .primary
+                            .take()
+                            .unwrap();
+                        {
+                            let second_model = primary.as_static_model_mut().unwrap();
+                            model.merge_normals(
+                                second_model,
+                                pos_x,
+                                i3,
+                                pos_z,
+                                flag,
+                                &mut self.an_int_array_486,
+                                &mut self.an_int_array_487,
+                                &mut self.an_int_488,
+                            );
+                        }
+                        self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .wall
+                            .as_mut()
+                            .unwrap()
+                            .primary = Some(primary);
+                    }
+                    if has_secondary {
+                        let mut secondary = self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .wall
+                            .as_mut()
+                            .unwrap()
+                            .secondary
+                            .take()
+                            .unwrap();
+                        {
+                            let second_model = secondary.as_static_model_mut().unwrap();
+                            model.merge_normals(
+                                second_model,
+                                pos_x,
+                                i3,
+                                pos_z,
+                                flag,
+                                &mut self.an_int_array_486,
+                                &mut self.an_int_array_487,
+                                &mut self.an_int_488,
+                            );
+                        }
+                        self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .wall
+                            .as_mut()
+                            .unwrap()
+                            .secondary = Some(secondary);
+                    }
+
+                    let entity_count = self.tile_array[idx].as_ref().unwrap().entity_count;
+                    for e in 0..entity_count as usize {
+                        let entity_rc =
+                            self.tile_array[idx].as_ref().unwrap().interactive_objects[e].clone();
+                        let Some(entity_rc) = entity_rc else { continue };
+                        let has_normals = entity_rc
+                            .borrow()
+                            .renderable
+                            .as_ref()
+                            .and_then(|r| r.as_static_model())
+                            .map(|m| m.has_vertex_normals())
+                            .unwrap_or(false);
+                        if !has_normals {
+                            continue;
+                        }
+                        let (tile_left, tile_right, tile_top, tile_bottom) = {
+                            let b = entity_rc.borrow();
+                            (b.tile_left, b.tile_right, b.tile_top, b.tile_bottom)
+                        };
+                        let k3 = (tile_right - tile_left) + 1;
+                        let l3 = (tile_bottom - tile_top) + 1;
+                        let entity_pos_x = (tile_left - x) * 128 + (k3 - j) * 64;
+                        let entity_pos_z = (tile_top - y) * 128 + (l3 - k) * 64;
+                        let mut b = entity_rc.borrow_mut();
+                        let second_model = b
+                            .renderable
+                            .as_mut()
+                            .unwrap()
+                            .as_static_model_mut()
+                            .unwrap();
+                        model.merge_normals(
+                            second_model,
+                            entity_pos_x,
+                            i3,
+                            entity_pos_z,
+                            flag,
+                            &mut self.an_int_array_486,
+                            &mut self.an_int_array_487,
+                            &mut self.an_int_488,
+                        );
+                    }
+                }
+            }
+            position_x -= 1;
+            flag = false;
+        }
+    }
+
+    // Port of shadeModels - the one-time (post-region-load) pass that blends lighting normals
+    // between adjacent walls/entities/ground-decorations before resolving every delay_shading
+    // object's final per-triangle HSL from the (now neighbor-blended) vertex normals. Parameter
+    // order matches Java's own (y, x, z) - the real call site (region.rs) passes the light
+    // vector's x/y/z positionally the same way Java's does.
+    pub fn shade_models(&mut self, vertex_heights: &[Vec<Vec<i32>>], y: i32, x: i32, z: i32) {
+        let lightness = 64;
+        let magnitude_multiplier = 768;
+        let distance_from_origin = ((x * x + y * y + z * z) as f64).sqrt() as i32;
+        let magnitude = magnitude_multiplier * distance_from_origin >> 8;
+        for zz in 0..self.map_size_z {
+            for xx in 0..self.map_size_x {
+                for yy in 0..self.map_size_y {
+                    let idx = self.idx(zz, xx, yy);
+                    if self.tile_array[idx].is_none() {
+                        continue;
+                    }
+
+                    let has_primary = self.tile_array[idx]
+                        .as_ref()
+                        .unwrap()
+                        .wall
+                        .as_ref()
+                        .and_then(|w| w.primary.as_ref())
+                        .and_then(|a| a.as_static_model())
+                        .map(|m| m.has_vertex_normals())
+                        .unwrap_or(false);
+                    if has_primary {
+                        let mut primary = self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .wall
+                            .as_mut()
+                            .unwrap()
+                            .primary
+                            .take()
+                            .unwrap();
+                        {
+                            let primary_model = primary.as_static_model_mut().unwrap();
+                            self.method307(vertex_heights, zz, 1, 1, xx, yy, primary_model);
+                        }
+                        let has_secondary = self.tile_array[idx]
+                            .as_ref()
+                            .unwrap()
+                            .wall
+                            .as_ref()
+                            .and_then(|w| w.secondary.as_ref())
+                            .and_then(|a| a.as_static_model())
+                            .map(|m| m.has_vertex_normals())
+                            .unwrap_or(false);
+                        if has_secondary {
+                            let mut secondary = self.tile_array[idx]
+                                .as_mut()
+                                .unwrap()
+                                .wall
+                                .as_mut()
+                                .unwrap()
+                                .secondary
+                                .take()
+                                .unwrap();
+                            {
+                                let secondary_model = secondary.as_static_model_mut().unwrap();
+                                self.method307(vertex_heights, zz, 1, 1, xx, yy, secondary_model);
+                            }
+                            {
+                                let primary_model = primary.as_static_model_mut().unwrap();
+                                let secondary_model = secondary.as_static_model_mut().unwrap();
+                                primary_model.merge_normals(
+                                    secondary_model,
+                                    0,
+                                    0,
+                                    0,
+                                    false,
+                                    &mut self.an_int_array_486,
+                                    &mut self.an_int_array_487,
+                                    &mut self.an_int_488,
+                                );
+                            }
+                            secondary
+                                .as_static_model_mut()
+                                .unwrap()
+                                .handle_shading(lightness, magnitude, x, y, z);
+                            self.tile_array[idx]
+                                .as_mut()
+                                .unwrap()
+                                .wall
+                                .as_mut()
+                                .unwrap()
+                                .secondary = Some(secondary);
+                        }
+                        primary
+                            .as_static_model_mut()
+                            .unwrap()
+                            .handle_shading(lightness, magnitude, x, y, z);
+                        self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .wall
+                            .as_mut()
+                            .unwrap()
+                            .primary = Some(primary);
+                    }
+
+                    let entity_count = self.tile_array[idx].as_ref().unwrap().entity_count;
+                    for e in 0..entity_count as usize {
+                        let entity_rc =
+                            self.tile_array[idx].as_ref().unwrap().interactive_objects[e].clone();
+                        let Some(entity_rc) = entity_rc else { continue };
+                        let has_normals = entity_rc
+                            .borrow()
+                            .renderable
+                            .as_ref()
+                            .and_then(|r| r.as_static_model())
+                            .map(|m| m.has_vertex_normals())
+                            .unwrap_or(false);
+                        if !has_normals {
+                            continue;
+                        }
+                        let (tile_left, tile_right, tile_top, tile_bottom) = {
+                            let b = entity_rc.borrow();
+                            (b.tile_left, b.tile_right, b.tile_top, b.tile_bottom)
+                        };
+                        let entity_j = (tile_right - tile_left) + 1;
+                        let entity_k = (tile_bottom - tile_top) + 1;
+                        let mut b = entity_rc.borrow_mut();
+                        let entity_model = b
+                            .renderable
+                            .as_mut()
+                            .unwrap()
+                            .as_static_model_mut()
+                            .unwrap();
+                        self.method307(
+                            vertex_heights,
+                            zz,
+                            entity_j,
+                            entity_k,
+                            xx,
+                            yy,
+                            entity_model,
+                        );
+                        entity_model.handle_shading(lightness, magnitude, x, y, z);
+                    }
+
+                    let has_ground_decoration = self.tile_array[idx]
+                        .as_ref()
+                        .unwrap()
+                        .ground_decoration
+                        .as_ref()
+                        .and_then(|gd| gd.renderable.as_ref())
+                        .and_then(|r| r.as_static_model())
+                        .map(|m| m.has_vertex_normals())
+                        .unwrap_or(false);
+                    if has_ground_decoration {
+                        let mut renderable = self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .ground_decoration
+                            .as_mut()
+                            .unwrap()
+                            .renderable
+                            .take()
+                            .unwrap();
+                        {
+                            let ground_model = renderable.as_static_model_mut().unwrap();
+                            self.method306(ground_model, xx, yy, zz);
+                            ground_model.handle_shading(lightness, magnitude, x, y, z);
+                        }
+                        self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .ground_decoration
+                            .as_mut()
+                            .unwrap()
+                            .renderable = Some(renderable);
+                    }
                 }
             }
         }
@@ -1523,7 +3270,13 @@ impl WorldController {
         camera_pos_z: i32,
         plane: i32,
         curve_y: i32,
+        game_object_defs: &crate::definition::GameObjectDefinitionIndex,
+        animations: &[crate::definition::AnimationSequence],
+        current_tick: i32,
     ) {
+        // Matches Client.java zeroing `Model.resourceCount` right before calling render() - same
+        // net effect, cleared here instead since nothing else touches it between frames.
+        self.pick_resource_ids.clear();
         if camera_pos_x < 0 {
             camera_pos_x = 0;
         } else if camera_pos_x >= self.map_size_x * 128 {
@@ -1539,7 +3292,8 @@ impl WorldController {
         self.curve_cosine_y = cosine[curve_y as usize];
         self.curve_sine_x = sine[curve_x as usize];
         self.curve_cosine_x = cosine[curve_x as usize];
-        self.tile_visibility_map_offset = ((curve_y - 128) / 32) as usize * 32 + (curve_x / 64) as usize;
+        self.tile_visibility_map_offset =
+            ((curve_y - 128) / 32) as usize * 32 + (curve_x / 64) as usize;
         self.camera_pos_x = camera_pos_x;
         self.camera_pos_z = camera_pos_z;
         self.camera_pos_y = camera_pos_y;
@@ -1559,9 +3313,18 @@ impl WorldController {
                     let i = self.idx(z, x, y);
                     if self.tile_array[i].is_some() {
                         let logic_height = self.tile_array[i].as_ref().unwrap().logic_height;
-                        let visible_from_map =
-                            self.tile_visible(self.tile_visibility_map_offset / 32, self.tile_visibility_map_offset % 32, (x - self.camera_position_tile_x) + 25, (y - self.camera_position_tile_y) + 25);
-                        if logic_height > plane || (!visible_from_map && vertex_heights[z as usize][x as usize][y as usize] - camera_pos_z < 2000) {
+                        let visible_from_map = self.tile_visible(
+                            self.tile_visibility_map_offset / 32,
+                            self.tile_visibility_map_offset % 32,
+                            (x - self.camera_position_tile_x) + 25,
+                            (y - self.camera_position_tile_y) + 25,
+                        );
+                        if logic_height > plane
+                            || (!visible_from_map
+                                && vertex_heights[z as usize][x as usize][y as usize]
+                                    - camera_pos_z
+                                    < 2000)
+                        {
                             let tile = self.tile_array[i].as_mut().unwrap();
                             tile.draw = false;
                             tile.visible = false;
@@ -1589,22 +3352,91 @@ impl WorldController {
                             let y = self.camera_position_tile_y + offset_y;
                             let y2 = self.camera_position_tile_y - offset_y;
                             if x >= self.current_position_x {
-                                if y >= self.current_position_y && self.tile_at(z, x, y).as_ref().map(|t| t.draw).unwrap_or(false) {
-                                    self.walk_tile(rasterizer, drawing_area, vertex_heights, z, x, y, pass == 0);
+                                if y >= self.current_position_y
+                                    && self
+                                        .tile_at(z, x, y)
+                                        .as_ref()
+                                        .map(|t| t.draw)
+                                        .unwrap_or(false)
+                                {
+                                    self.walk_tile(
+                                        rasterizer,
+                                        drawing_area,
+                                        vertex_heights,
+                                        game_object_defs,
+                                        animations,
+                                        current_tick,
+                                        z,
+                                        x,
+                                        y,
+                                        pass == 0,
+                                    );
                                 }
-                                if y2 < self.map_bounds_y && self.tile_at(z, x, y2).as_ref().map(|t| t.draw).unwrap_or(false) {
-                                    self.walk_tile(rasterizer, drawing_area, vertex_heights, z, x, y2, pass == 0);
+                                if y2 < self.map_bounds_y
+                                    && self
+                                        .tile_at(z, x, y2)
+                                        .as_ref()
+                                        .map(|t| t.draw)
+                                        .unwrap_or(false)
+                                {
+                                    self.walk_tile(
+                                        rasterizer,
+                                        drawing_area,
+                                        vertex_heights,
+                                        game_object_defs,
+                                        animations,
+                                        current_tick,
+                                        z,
+                                        x,
+                                        y2,
+                                        pass == 0,
+                                    );
                                 }
                             }
                             if x2 < self.map_bounds_x {
-                                if y >= self.current_position_y && self.tile_at(z, x2, y).as_ref().map(|t| t.draw).unwrap_or(false) {
-                                    self.walk_tile(rasterizer, drawing_area, vertex_heights, z, x2, y, pass == 0);
+                                if y >= self.current_position_y
+                                    && self
+                                        .tile_at(z, x2, y)
+                                        .as_ref()
+                                        .map(|t| t.draw)
+                                        .unwrap_or(false)
+                                {
+                                    self.walk_tile(
+                                        rasterizer,
+                                        drawing_area,
+                                        vertex_heights,
+                                        game_object_defs,
+                                        animations,
+                                        current_tick,
+                                        z,
+                                        x2,
+                                        y,
+                                        pass == 0,
+                                    );
                                 }
-                                if y2 < self.map_bounds_y && self.tile_at(z, x2, y2).as_ref().map(|t| t.draw).unwrap_or(false) {
-                                    self.walk_tile(rasterizer, drawing_area, vertex_heights, z, x2, y2, pass == 0);
+                                if y2 < self.map_bounds_y
+                                    && self
+                                        .tile_at(z, x2, y2)
+                                        .as_ref()
+                                        .map(|t| t.draw)
+                                        .unwrap_or(false)
+                                {
+                                    self.walk_tile(
+                                        rasterizer,
+                                        drawing_area,
+                                        vertex_heights,
+                                        game_object_defs,
+                                        animations,
+                                        current_tick,
+                                        z,
+                                        x2,
+                                        y2,
+                                        pass == 0,
+                                    );
                                 }
                             }
                             if self.an_int_446 == 0 {
+                                self.clicked = false;
                                 return;
                             }
                         }
@@ -1612,16 +3444,45 @@ impl WorldController {
                 }
             }
         }
+        self.clicked = false;
     }
 
     // Port of the private renderTile(Tile, boolean) traversal.
     #[allow(clippy::too_many_arguments)]
-    fn walk_tile(&mut self, rasterizer: &mut crate::rasterizer::Rasterizer, drawing_area: &mut crate::gfx::DrawingArea, vertex_heights: &[Vec<Vec<i32>>], z: i32, x: i32, y: i32, mut flag: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn walk_tile(
+        &mut self,
+        rasterizer: &mut crate::rasterizer::Rasterizer,
+        drawing_area: &mut crate::gfx::DrawingArea,
+        vertex_heights: &[Vec<Vec<i32>>],
+        game_object_defs: &crate::definition::GameObjectDefinitionIndex,
+        animations: &[crate::definition::AnimationSequence],
+        current_tick: i32,
+        z: i32,
+        x: i32,
+        y: i32,
+        mut flag: bool,
+    ) {
+        // Computed once as a plain local (not via self.pick_request(), a &self method call that
+        // would conflict with the many self.tile_array borrows the renderable.render_at_point
+        // call sites below need) - PickRequest is Copy, so every one of those sites can just read
+        // this same value directly instead.
+        let pick = Some(PickRequest {
+            cursor_x: self.cursor_x,
+            cursor_y: self.cursor_y,
+        });
         self.tile_list.push_back((z, x, y));
         loop {
             let Some((gz, gx, gy)) = (loop {
-                let Some(coords) = self.tile_list.pop_front() else { return };
-                if self.tile_at(coords.0, coords.1, coords.2).as_ref().map(|t| t.visible).unwrap_or(false) {
+                let Some(coords) = self.tile_list.pop_front() else {
+                    return;
+                };
+                if self
+                    .tile_at(coords.0, coords.1, coords.2)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+                {
                     break Some(coords);
                 }
             }) else {
@@ -1636,10 +3497,20 @@ impl WorldController {
             if self.tile_at(gz, gx, gy).as_ref().unwrap().draw {
                 let mut skip = false;
                 if flag {
-                    if z > 0 && self.tile_at(z - 1, x, y).as_ref().map(|t| t.visible).unwrap_or(false) {
+                    if z > 0
+                        && self
+                            .tile_at(z - 1, x, y)
+                            .as_ref()
+                            .map(|t| t.visible)
+                            .unwrap_or(false)
+                    {
                         skip = true;
                     }
-                    let size_or = self.tile_at(gz, gx, gy).as_ref().unwrap().interactive_objects_size_or;
+                    let size_or = self
+                        .tile_at(gz, gx, gy)
+                        .as_ref()
+                        .unwrap()
+                        .interactive_objects_size_or;
                     if !skip && x <= self.camera_position_tile_x && x > self.current_position_x {
                         if let Some(t) = self.tile_at(z, x - 1, y).as_ref() {
                             if t.visible && (t.draw || (size_or & 1) == 0) {
@@ -1675,54 +3546,812 @@ impl WorldController {
                 if !skip {
                     self.tile_at_mut(gz, gx, gy).draw = false;
 
-                    if self.tile_at(gz, gx, gy).as_ref().unwrap().tile_below.is_some() {
-                        let below_plain = self.tile_at(gz, gx, gy).as_ref().unwrap().tile_below.as_ref().unwrap().plain_tile.clone();
-                        let below_shaped = self.tile_at(gz, gx, gy).as_ref().unwrap().tile_below.as_ref().unwrap().shaped_tile.clone();
+                    if self
+                        .tile_at(gz, gx, gy)
+                        .as_ref()
+                        .unwrap()
+                        .tile_below
+                        .is_some()
+                    {
+                        let below_plain = self
+                            .tile_at(gz, gx, gy)
+                            .as_ref()
+                            .unwrap()
+                            .tile_below
+                            .as_ref()
+                            .unwrap()
+                            .plain_tile
+                            .clone();
+                        let below_shaped = self
+                            .tile_at(gz, gx, gy)
+                            .as_ref()
+                            .unwrap()
+                            .tile_below
+                            .as_ref()
+                            .unwrap()
+                            .shaped_tile
+                            .clone();
                         if let Some(plain_tile) = &below_plain {
                             if !self.is_tile_occluded(vertex_heights, x, y, 0) {
-                                self.render_plain_tile(rasterizer, drawing_area, vertex_heights, plain_tile, x, y, 0, self.curve_sine_x, self.curve_cosine_x, self.curve_sine_y, self.curve_cosine_y);
+                                self.render_plain_tile(
+                                    rasterizer,
+                                    drawing_area,
+                                    vertex_heights,
+                                    plain_tile,
+                                    x,
+                                    y,
+                                    0,
+                                    self.curve_sine_x,
+                                    self.curve_cosine_x,
+                                    self.curve_sine_y,
+                                    self.curve_cosine_y,
+                                );
                             }
                         } else if let Some(shaped_tile) = &below_shaped {
                             if !self.is_tile_occluded(vertex_heights, x, y, 0) {
-                                self.render_shaped_tile(rasterizer, drawing_area, shaped_tile, self.curve_sine_x, self.curve_cosine_x, self.curve_sine_y, self.curve_cosine_y);
+                                self.render_shaped_tile(
+                                    rasterizer,
+                                    drawing_area,
+                                    shaped_tile,
+                                    x,
+                                    y,
+                                    self.curve_sine_x,
+                                    self.curve_cosine_x,
+                                    self.curve_sine_y,
+                                    self.curve_cosine_y,
+                                );
                             }
                         }
-                        // wall/entity renderAtPoint calls on tile_below omitted - always None.
+                        let idx = self.idx(gz, gx, gy);
+                        if let Some(wall) = self.tile_array[idx]
+                            .as_mut()
+                            .and_then(|t| t.tile_below.as_mut())
+                            .and_then(|b| b.wall.as_mut())
+                        {
+                            let (wx, wz, wy, uid) = (wall.x, wall.z, wall.y, wall.uid);
+                            if let Some(primary) = wall.primary.as_mut() {
+                                let hit = primary.render_at_point(
+                                    game_object_defs,
+                                    animations,
+                                    current_tick,
+                                    rasterizer,
+                                    drawing_area,
+                                    0,
+                                    self.curve_sine_y,
+                                    self.curve_cosine_y,
+                                    self.curve_sine_x,
+                                    self.curve_cosine_x,
+                                    wx - self.camera_pos_x,
+                                    wz - self.camera_pos_z,
+                                    wy - self.camera_pos_y,
+                                    uid,
+                                    pick,
+                                );
+                                self.collect_pick(hit);
+                            }
+                        }
+                        let below_entity_count = self.tile_array[idx]
+                            .as_ref()
+                            .and_then(|t| t.tile_below.as_ref())
+                            .map(|b| b.entity_count)
+                            .unwrap_or(0);
+                        for e in 0..below_entity_count as usize {
+                            let entity_rc = self.tile_array[idx]
+                                .as_ref()
+                                .and_then(|t| t.tile_below.as_ref())
+                                .and_then(|b| b.interactive_objects[e].clone());
+                            if let Some(entity_rc) = entity_rc {
+                                let mut entity = entity_rc.borrow_mut();
+                                let (rotation, wx, wz, wy, uid) = (
+                                    entity.rotation,
+                                    entity.world_x,
+                                    entity.world_z,
+                                    entity.world_y,
+                                    entity.uid,
+                                );
+                                if let Some(renderable) = entity.renderable.as_mut() {
+                                    let hit = renderable.render_at_point(
+                                        game_object_defs,
+                                        animations,
+                                        current_tick,
+                                        rasterizer,
+                                        drawing_area,
+                                        rotation,
+                                        self.curve_sine_y,
+                                        self.curve_cosine_y,
+                                        self.curve_sine_x,
+                                        self.curve_cosine_x,
+                                        wx - self.camera_pos_x,
+                                        wz - self.camera_pos_z,
+                                        wy - self.camera_pos_y,
+                                        uid,
+                                        pick,
+                                    );
+                                    self.collect_pick(hit);
+                                }
+                            }
+                        }
                     }
 
-                    let plain = self.tile_at(gz, gx, gy).as_ref().unwrap().plain_tile.clone();
-                    let shaped = self.tile_at(gz, gx, gy).as_ref().unwrap().shaped_tile.clone();
+                    let plain = self
+                        .tile_at(gz, gx, gy)
+                        .as_ref()
+                        .unwrap()
+                        .plain_tile
+                        .clone();
+                    let shaped = self
+                        .tile_at(gz, gx, gy)
+                        .as_ref()
+                        .unwrap()
+                        .shaped_tile
+                        .clone();
+                    let mut flag1 = false;
                     if let Some(plain_tile) = &plain {
                         if !self.is_tile_occluded(vertex_heights, x, y, l) {
-                            self.render_plain_tile(rasterizer, drawing_area, vertex_heights, plain_tile, x, y, l, self.curve_sine_x, self.curve_cosine_x, self.curve_sine_y, self.curve_cosine_y);
+                            flag1 = true;
+                            self.render_plain_tile(
+                                rasterizer,
+                                drawing_area,
+                                vertex_heights,
+                                plain_tile,
+                                x,
+                                y,
+                                l,
+                                self.curve_sine_x,
+                                self.curve_cosine_x,
+                                self.curve_sine_y,
+                                self.curve_cosine_y,
+                            );
                         }
                     } else if let Some(shaped_tile) = &shaped {
                         if !self.is_tile_occluded(vertex_heights, x, y, l) {
-                            self.render_shaped_tile(rasterizer, drawing_area, shaped_tile, self.curve_sine_x, self.curve_cosine_x, self.curve_sine_y, self.curve_cosine_y);
+                            flag1 = true;
+                            self.render_shaped_tile(
+                                rasterizer,
+                                drawing_area,
+                                shaped_tile,
+                                x,
+                                y,
+                                self.curve_sine_x,
+                                self.curve_cosine_x,
+                                self.curve_sine_y,
+                                self.curve_cosine_y,
+                            );
                         }
                     }
 
-                    // Wall/wallDecoration draw + wallCullDirection bookkeeping omitted - unreachable.
+                    let idx = self.idx(gz, gx, gy);
+                    let has_wall = self.tile_array[idx].as_ref().unwrap().wall.is_some();
+                    let has_wall_decoration = self.tile_array[idx]
+                        .as_ref()
+                        .unwrap()
+                        .wall_decoration
+                        .is_some();
+                    let mut j1 = 0i32;
+                    let mut j2 = 0i32;
+                    if has_wall || has_wall_decoration {
+                        if self.camera_position_tile_x == x {
+                            j1 += 1;
+                        } else if self.camera_position_tile_x < x {
+                            j1 += 2;
+                        }
+                        if self.camera_position_tile_y == y {
+                            j1 += 3;
+                        } else if self.camera_position_tile_y > y {
+                            j1 += 6;
+                        }
+                        j2 = AN_INT_ARRAY_478[j1 as usize];
+                        self.tile_array[idx].as_mut().unwrap().an_int_1328 =
+                            AN_INT_ARRAY_480[j1 as usize];
+                    }
+                    if has_wall {
+                        let (worientation, worientation2, wx, wz, wy, wuid) = {
+                            let wall = self.tile_array[idx]
+                                .as_ref()
+                                .unwrap()
+                                .wall
+                                .as_ref()
+                                .unwrap();
+                            (
+                                wall.orientation,
+                                wall.orientation2,
+                                wall.x,
+                                wall.z,
+                                wall.y,
+                                wall.uid,
+                            )
+                        };
+                        if worientation & AN_INT_ARRAY_479[j1 as usize] != 0 {
+                            let (wall_cull_direction, an_int_1326) = match worientation {
+                                16 => (3, AN_INT_ARRAY_481[j1 as usize]),
+                                32 => (6, AN_INT_ARRAY_482[j1 as usize]),
+                                64 => (12, AN_INT_ARRAY_483[j1 as usize]),
+                                _ => (9, AN_INT_ARRAY_484[j1 as usize]),
+                            };
+                            let tile = self.tile_array[idx].as_mut().unwrap();
+                            tile.wall_cull_direction = wall_cull_direction;
+                            tile.an_int_1326 = an_int_1326;
+                            tile.an_int_1327 = wall_cull_direction - an_int_1326;
+                        } else {
+                            self.tile_array[idx].as_mut().unwrap().wall_cull_direction = 0;
+                        }
 
-                    let size_or = self.tile_at(gz, gx, gy).as_ref().unwrap().interactive_objects_size_or;
+                        if worientation & j2 != 0
+                            && !self.is_wall_occluded(vertex_heights, x, y, l, worientation)
+                        {
+                            if let Some(primary) = self.tile_array[idx]
+                                .as_mut()
+                                .unwrap()
+                                .wall
+                                .as_mut()
+                                .unwrap()
+                                .primary
+                                .as_mut()
+                            {
+                                let hit = primary.render_at_point(
+                                    game_object_defs,
+                                    animations,
+                                    current_tick,
+                                    rasterizer,
+                                    drawing_area,
+                                    0,
+                                    self.curve_sine_y,
+                                    self.curve_cosine_y,
+                                    self.curve_sine_x,
+                                    self.curve_cosine_x,
+                                    wx - self.camera_pos_x,
+                                    wz - self.camera_pos_z,
+                                    wy - self.camera_pos_y,
+                                    wuid,
+                                    pick,
+                                );
+                                self.collect_pick(hit);
+                            }
+                        }
+                        if worientation2 & j2 != 0
+                            && !self.is_wall_occluded(vertex_heights, x, y, l, worientation2)
+                        {
+                            if let Some(secondary) = self.tile_array[idx]
+                                .as_mut()
+                                .unwrap()
+                                .wall
+                                .as_mut()
+                                .unwrap()
+                                .secondary
+                                .as_mut()
+                            {
+                                let hit = secondary.render_at_point(
+                                    game_object_defs,
+                                    animations,
+                                    current_tick,
+                                    rasterizer,
+                                    drawing_area,
+                                    0,
+                                    self.curve_sine_y,
+                                    self.curve_cosine_y,
+                                    self.curve_sine_x,
+                                    self.curve_cosine_x,
+                                    wx - self.camera_pos_x,
+                                    wz - self.camera_pos_z,
+                                    wy - self.camera_pos_y,
+                                    wuid,
+                                    pick,
+                                );
+                                self.collect_pick(hit);
+                            }
+                        }
+                    }
+                    if has_wall_decoration {
+                        let model_height = self.tile_array[idx]
+                            .as_ref()
+                            .unwrap()
+                            .wall_decoration
+                            .as_ref()
+                            .unwrap()
+                            .renderable
+                            .as_ref()
+                            .map(|r| r.model_height)
+                            .unwrap_or(1000);
+                        if !self.is_wall_decoration_occluded(vertex_heights, l, x, y, model_height)
+                        {
+                            let (face, config_bits, wx, wz, wy, wuid) = {
+                                let wd = self.tile_array[idx]
+                                    .as_ref()
+                                    .unwrap()
+                                    .wall_decoration
+                                    .as_ref()
+                                    .unwrap();
+                                (wd.face, wd.config_bits, wd.x, wd.z, wd.y, wd.uid)
+                            };
+                            if config_bits & j2 != 0 {
+                                if let Some(renderable) = self.tile_array[idx]
+                                    .as_mut()
+                                    .unwrap()
+                                    .wall_decoration
+                                    .as_mut()
+                                    .unwrap()
+                                    .renderable
+                                    .as_mut()
+                                {
+                                    let hit = renderable.render_at_point(
+                                        game_object_defs,
+                                        animations,
+                                        current_tick,
+                                        rasterizer,
+                                        drawing_area,
+                                        face,
+                                        self.curve_sine_y,
+                                        self.curve_cosine_y,
+                                        self.curve_sine_x,
+                                        self.curve_cosine_x,
+                                        wx - self.camera_pos_x,
+                                        wz - self.camera_pos_z,
+                                        wy - self.camera_pos_y,
+                                        wuid,
+                                        pick,
+                                    );
+                                    self.collect_pick(hit);
+                                }
+                            } else if config_bits & 0x300 != 0 {
+                                let j4 = wx - self.camera_pos_x;
+                                let l5 = wz - self.camera_pos_z;
+                                let k6 = wy - self.camera_pos_y;
+                                let i8 = face;
+                                let k9 = if i8 == 1 || i8 == 2 { -j4 } else { j4 };
+                                let k10 = if i8 == 2 || i8 == 3 { -k6 } else { k6 };
+                                if config_bits & 0x100 != 0 && k10 < k9 {
+                                    let i11 = j4 + FACE_OFFSET_X2[i8 as usize];
+                                    let k11 = k6 + FACE_OFFSET_Y2[i8 as usize];
+                                    if let Some(renderable) = self.tile_array[idx]
+                                        .as_mut()
+                                        .unwrap()
+                                        .wall_decoration
+                                        .as_mut()
+                                        .unwrap()
+                                        .renderable
+                                        .as_mut()
+                                    {
+                                        let hit = renderable.render_at_point(
+                                            game_object_defs,
+                                            animations,
+                                            current_tick,
+                                            rasterizer,
+                                            drawing_area,
+                                            i8 * 512 + 256,
+                                            self.curve_sine_y,
+                                            self.curve_cosine_y,
+                                            self.curve_sine_x,
+                                            self.curve_cosine_x,
+                                            i11,
+                                            l5,
+                                            k11,
+                                            wuid,
+                                            pick,
+                                        );
+                                        self.collect_pick(hit);
+                                    }
+                                }
+                                if config_bits & 0x200 != 0 && k10 > k9 {
+                                    let j11 = j4 + FACE_OFFSET_X3[i8 as usize];
+                                    let l11 = k6 + FACE_OFFSET_Y3[i8 as usize];
+                                    if let Some(renderable) = self.tile_array[idx]
+                                        .as_mut()
+                                        .unwrap()
+                                        .wall_decoration
+                                        .as_mut()
+                                        .unwrap()
+                                        .renderable
+                                        .as_mut()
+                                    {
+                                        let hit = renderable.render_at_point(
+                                            game_object_defs,
+                                            animations,
+                                            current_tick,
+                                            rasterizer,
+                                            drawing_area,
+                                            (i8 * 512 + 1280) & 0x7ff,
+                                            self.curve_sine_y,
+                                            self.curve_cosine_y,
+                                            self.curve_sine_x,
+                                            self.curve_cosine_x,
+                                            j11,
+                                            l5,
+                                            l11,
+                                            wuid,
+                                            pick,
+                                        );
+                                        self.collect_pick(hit);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if flag1 {
+                        if let Some(ground_decoration) = self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .ground_decoration
+                            .as_mut()
+                        {
+                            let (gx2, gz2, gy2, guid) = (
+                                ground_decoration.x,
+                                ground_decoration.z,
+                                ground_decoration.y,
+                                ground_decoration.uid,
+                            );
+                            if let Some(renderable) = ground_decoration.renderable.as_mut() {
+                                let hit = renderable.render_at_point(
+                                    game_object_defs,
+                                    animations,
+                                    current_tick,
+                                    rasterizer,
+                                    drawing_area,
+                                    0,
+                                    self.curve_sine_y,
+                                    self.curve_cosine_y,
+                                    self.curve_sine_x,
+                                    self.curve_cosine_x,
+                                    gx2 - self.camera_pos_x,
+                                    gz2 - self.camera_pos_z,
+                                    gy2 - self.camera_pos_y,
+                                    guid,
+                                    pick,
+                                );
+                                self.collect_pick(hit);
+                            }
+                        }
+                        if let Some(ground_item_tile) = self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .ground_item_tile
+                            .as_mut()
+                        {
+                            if ground_item_tile.an_int_52 == 0 {
+                                let (gx2, gz2, gy2, guid) = (
+                                    ground_item_tile.x,
+                                    ground_item_tile.z,
+                                    ground_item_tile.y,
+                                    ground_item_tile.uid,
+                                );
+                                // Collected into a local first, not pushed via self.collect_pick
+                                // directly inside the loop - ground_item_tile (borrowed from
+                                // self.tile_array) stays alive across the whole loop, which would
+                                // conflict with the &mut self that needs.
+                                let mut hits = Vec::new();
+                                for renderable in [
+                                    ground_item_tile.second_ground_item.as_mut(),
+                                    ground_item_tile.third_ground_item.as_mut(),
+                                    ground_item_tile.first_ground_item.as_mut(),
+                                ] {
+                                    if let Some(renderable) = renderable {
+                                        let hit = renderable.render_at_point(
+                                            game_object_defs,
+                                            animations,
+                                            current_tick,
+                                            rasterizer,
+                                            drawing_area,
+                                            0,
+                                            self.curve_sine_y,
+                                            self.curve_cosine_y,
+                                            self.curve_sine_x,
+                                            self.curve_cosine_x,
+                                            gx2 - self.camera_pos_x,
+                                            gz2 - self.camera_pos_z,
+                                            gy2 - self.camera_pos_y,
+                                            guid,
+                                            pick,
+                                        );
+                                        hits.push(hit);
+                                    }
+                                }
+                                for hit in hits {
+                                    self.collect_pick(hit);
+                                }
+                            }
+                        }
+                    }
+
+                    let size_or = self
+                        .tile_at(gz, gx, gy)
+                        .as_ref()
+                        .unwrap()
+                        .interactive_objects_size_or;
                     if size_or != 0 {
-                        if x < self.camera_position_tile_x && (size_or & 4) != 0 && self.tile_at(z, x + 1, y).as_ref().map(|t| t.visible).unwrap_or(false) {
+                        if x < self.camera_position_tile_x
+                            && (size_or & 4) != 0
+                            && self
+                                .tile_at(z, x + 1, y)
+                                .as_ref()
+                                .map(|t| t.visible)
+                                .unwrap_or(false)
+                        {
                             self.tile_list.push_back((z, x + 1, y));
                         }
-                        if y < self.camera_position_tile_y && (size_or & 2) != 0 && self.tile_at(z, x, y + 1).as_ref().map(|t| t.visible).unwrap_or(false) {
+                        if y < self.camera_position_tile_y
+                            && (size_or & 2) != 0
+                            && self
+                                .tile_at(z, x, y + 1)
+                                .as_ref()
+                                .map(|t| t.visible)
+                                .unwrap_or(false)
+                        {
                             self.tile_list.push_back((z, x, y + 1));
                         }
-                        if x > self.camera_position_tile_x && (size_or & 1) != 0 && self.tile_at(z, x - 1, y).as_ref().map(|t| t.visible).unwrap_or(false) {
+                        if x > self.camera_position_tile_x
+                            && (size_or & 1) != 0
+                            && self
+                                .tile_at(z, x - 1, y)
+                                .as_ref()
+                                .map(|t| t.visible)
+                                .unwrap_or(false)
+                        {
                             self.tile_list.push_back((z, x - 1, y));
                         }
-                        if y > self.camera_position_tile_y && (size_or & 8) != 0 && self.tile_at(z, x, y - 1).as_ref().map(|t| t.visible).unwrap_or(false) {
+                        if y > self.camera_position_tile_y
+                            && (size_or & 8) != 0
+                            && self
+                                .tile_at(z, x, y - 1)
+                                .as_ref()
+                                .map(|t| t.visible)
+                                .unwrap_or(false)
+                        {
                             self.tile_list.push_back((z, x, y - 1));
                         }
                     }
                 }
             }
 
-            // wallCullDirection re-draw + entity depth-sort omitted - unreachable.
+            let idx = self.idx(gz, gx, gy);
+            let (tile_wall_cull_direction, tile_an_int_1326) = {
+                let t = self.tile_array[idx].as_ref().unwrap();
+                (t.wall_cull_direction, t.an_int_1326)
+            };
+            if tile_wall_cull_direction != 0 {
+                let entity_count = self.tile_array[idx].as_ref().unwrap().entity_count;
+                let mut redraw = true;
+                for e in 0..entity_count as usize {
+                    let (an_528, size) = {
+                        let t = self.tile_array[idx].as_ref().unwrap();
+                        (
+                            t.interactive_objects[e]
+                                .as_ref()
+                                .unwrap()
+                                .borrow()
+                                .an_int_528,
+                            t.interactive_objects_size[e],
+                        )
+                    };
+                    if an_528 == self.an_int_448
+                        || (size & tile_wall_cull_direction) != tile_an_int_1326
+                    {
+                        continue;
+                    }
+                    redraw = false;
+                    break;
+                }
+                if redraw {
+                    let (worientation, wx, wz, wy, wuid) = {
+                        let wall = self.tile_array[idx]
+                            .as_ref()
+                            .unwrap()
+                            .wall
+                            .as_ref()
+                            .unwrap();
+                        (wall.orientation, wall.x, wall.z, wall.y, wall.uid)
+                    };
+                    if !self.is_wall_occluded(vertex_heights, x, y, l, worientation) {
+                        if let Some(primary) = self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .wall
+                            .as_mut()
+                            .unwrap()
+                            .primary
+                            .as_mut()
+                        {
+                            let hit = primary.render_at_point(
+                                game_object_defs,
+                                animations,
+                                current_tick,
+                                rasterizer,
+                                drawing_area,
+                                0,
+                                self.curve_sine_y,
+                                self.curve_cosine_y,
+                                self.curve_sine_x,
+                                self.curve_cosine_x,
+                                wx - self.camera_pos_x,
+                                wz - self.camera_pos_z,
+                                wy - self.camera_pos_y,
+                                wuid,
+                                pick,
+                            );
+                            self.collect_pick(hit);
+                        }
+                    }
+                    self.tile_array[idx].as_mut().unwrap().wall_cull_direction = 0;
+                }
+            }
+
+            if self.tile_array[idx].as_ref().unwrap().draw_entities {
+                let entity_count = self.tile_array[idx].as_ref().unwrap().entity_count;
+                self.tile_array[idx].as_mut().unwrap().draw_entities = false;
+                // Local Vec instead of Java's reused static `interactiveObjects` scratch array -
+                // a pure memory-reuse optimisation with no behavioural difference, matching
+                // RenderScratch's own equivalent simplification in model.rs.
+                let mut sort_list: Vec<SharedEntity> = Vec::new();
+                'skip_entity: for e in 0..entity_count as usize {
+                    let entity_rc = std::rc::Rc::clone(
+                        self.tile_array[idx].as_ref().unwrap().interactive_objects[e]
+                            .as_ref()
+                            .unwrap(),
+                    );
+                    let an_528 = entity_rc.borrow().an_int_528;
+                    if an_528 == self.an_int_448 {
+                        continue;
+                    }
+                    let (tile_left, tile_right, tile_top, tile_bottom) = {
+                        let e = entity_rc.borrow();
+                        (e.tile_left, e.tile_right, e.tile_top, e.tile_bottom)
+                    };
+                    for ex in tile_left..=tile_right {
+                        for ey in tile_top..=tile_bottom {
+                            let (t_draw, t_wall_cull_direction) = self
+                                .tile_at(z, ex, ey)
+                                .as_ref()
+                                .map(|t| (t.draw, t.wall_cull_direction))
+                                .unwrap_or((false, 0));
+                            if t_draw {
+                                self.tile_array[idx].as_mut().unwrap().draw_entities = true;
+                            } else {
+                                if t_wall_cull_direction == 0 {
+                                    continue;
+                                }
+                                let mut l6 = 0;
+                                if ex > tile_left {
+                                    l6 += 1;
+                                }
+                                if ex < tile_right {
+                                    l6 += 4;
+                                }
+                                if ey > tile_top {
+                                    l6 += 8;
+                                }
+                                if ey < tile_bottom {
+                                    l6 += 2;
+                                }
+                                let tile_an_int_1327 =
+                                    self.tile_array[idx].as_ref().unwrap().an_int_1327;
+                                if (l6 & t_wall_cull_direction) != tile_an_int_1327 {
+                                    continue;
+                                }
+                                self.tile_array[idx].as_mut().unwrap().draw_entities = true;
+                            }
+                            continue 'skip_entity;
+                        }
+                    }
+
+                    sort_list.push(std::rc::Rc::clone(&entity_rc));
+                    let mut i5 = self.camera_position_tile_x - tile_left;
+                    let i6 = tile_right - self.camera_position_tile_x;
+                    if i6 > i5 {
+                        i5 = i6;
+                    }
+                    let i7 = self.camera_position_tile_y - tile_top;
+                    let j8 = tile_bottom - self.camera_position_tile_y;
+                    let an_527 = if j8 > i7 { i5 + j8 } else { i5 + i7 };
+                    entity_rc.borrow_mut().an_int_527 = an_527;
+                }
+
+                while !sort_list.is_empty() {
+                    let mut best_value = -50;
+                    let mut best_index: Option<usize> = None;
+                    for (j5, entity) in sort_list.iter().enumerate() {
+                        let entity_ref = entity.borrow();
+                        if entity_ref.an_int_528 == self.an_int_448 {
+                            continue;
+                        }
+                        if entity_ref.an_int_527 > best_value {
+                            best_value = entity_ref.an_int_527;
+                            best_index = Some(j5);
+                        } else if entity_ref.an_int_527 == best_value {
+                            let j7 = entity_ref.world_x - self.camera_pos_x;
+                            let k8 = entity_ref.world_y - self.camera_pos_y;
+                            let best = sort_list[best_index.unwrap()].borrow();
+                            let l9 = best.world_x - self.camera_pos_x;
+                            let l10 = best.world_y - self.camera_pos_y;
+                            if j7 * j7 + k8 * k8 > l9 * l9 + l10 * l10 {
+                                best_index = Some(j5);
+                            }
+                        }
+                    }
+                    let Some(best_index) = best_index else { break };
+                    let entity_rc = std::rc::Rc::clone(&sort_list[best_index]);
+                    entity_rc.borrow_mut().an_int_528 = self.an_int_448;
+
+                    let (
+                        rotation,
+                        model_height,
+                        tile_left,
+                        tile_right,
+                        tile_top,
+                        tile_bottom,
+                        wx,
+                        wz,
+                        wy,
+                        uid,
+                    ) = {
+                        let e = entity_rc.borrow();
+                        let model_height = e
+                            .renderable
+                            .as_ref()
+                            .map(|r| r.model_height)
+                            .unwrap_or(1000);
+                        (
+                            e.rotation,
+                            model_height,
+                            e.tile_left,
+                            e.tile_right,
+                            e.tile_top,
+                            e.tile_bottom,
+                            e.world_x,
+                            e.world_z,
+                            e.world_y,
+                            e.uid,
+                        )
+                    };
+                    if !self.is_region_occluded(
+                        vertex_heights,
+                        tile_left,
+                        tile_right,
+                        tile_top,
+                        tile_bottom,
+                        l,
+                        model_height,
+                    ) {
+                        if let Some(renderable) = entity_rc.borrow_mut().renderable.as_mut() {
+                            let hit = renderable.render_at_point(
+                                game_object_defs,
+                                animations,
+                                current_tick,
+                                rasterizer,
+                                drawing_area,
+                                rotation,
+                                self.curve_sine_y,
+                                self.curve_cosine_y,
+                                self.curve_sine_x,
+                                self.curve_cosine_x,
+                                wx - self.camera_pos_x,
+                                wz - self.camera_pos_z,
+                                wy - self.camera_pos_y,
+                                uid,
+                                pick,
+                            );
+                            self.collect_pick(hit);
+                        }
+                    }
+
+                    for ex in tile_left..=tile_right {
+                        for ey in tile_top..=tile_bottom {
+                            let (t_wall_cull_direction, t_visible) = self
+                                .tile_at(z, ex, ey)
+                                .as_ref()
+                                .map(|t| (t.wall_cull_direction, t.visible))
+                                .unwrap_or((0, false));
+                            if t_wall_cull_direction != 0 {
+                                self.tile_list.push_back((z, ex, ey));
+                            } else if (ex != x || ey != y) && t_visible {
+                                self.tile_list.push_back((z, ex, ey));
+                            }
+                        }
+                    }
+                }
+                if self.tile_array[idx].as_ref().unwrap().draw_entities {
+                    continue;
+                }
+            }
+
             let (visible, wall_cull_direction) = {
                 let t = self.tile_at(gz, gx, gy).as_ref().unwrap();
                 (t.visible, t.wall_cull_direction)
@@ -1730,37 +4359,310 @@ impl WorldController {
             if !visible || wall_cull_direction != 0 {
                 continue;
             }
-            if x <= self.camera_position_tile_x && x > self.current_position_x && self.tile_at(z, x - 1, y).as_ref().map(|t| t.visible).unwrap_or(false) {
+            if x <= self.camera_position_tile_x
+                && x > self.current_position_x
+                && self
+                    .tile_at(z, x - 1, y)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+            {
                 continue;
             }
-            if x >= self.camera_position_tile_x && x < self.map_bounds_x - 1 && self.tile_at(z, x + 1, y).as_ref().map(|t| t.visible).unwrap_or(false) {
+            if x >= self.camera_position_tile_x
+                && x < self.map_bounds_x - 1
+                && self
+                    .tile_at(z, x + 1, y)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+            {
                 continue;
             }
-            if y <= self.camera_position_tile_y && y > self.current_position_y && self.tile_at(z, x, y - 1).as_ref().map(|t| t.visible).unwrap_or(false) {
+            if y <= self.camera_position_tile_y
+                && y > self.current_position_y
+                && self
+                    .tile_at(z, x, y - 1)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+            {
                 continue;
             }
-            if y >= self.camera_position_tile_y && y < self.map_bounds_y - 1 && self.tile_at(z, x, y + 1).as_ref().map(|t| t.visible).unwrap_or(false) {
+            if y >= self.camera_position_tile_y
+                && y < self.map_bounds_y - 1
+                && self
+                    .tile_at(z, x, y + 1)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+            {
                 continue;
             }
             self.tile_at_mut(gz, gx, gy).visible = false;
             self.an_int_446 -= 1;
 
-            // GroundItemTile/WallDecoration/Wall re-draw-on-hide (Java's anInt1328-gated block)
-            // omitted - always None/0 given this port's object-placement scope (see module doc).
+            // Java's GroundItemTile re-draw here is skipped - see this method's earlier
+            // GroundItemTile comment (nothing constructs one yet).
+            let idx = self.idx(gz, gx, gy);
+            let tile_an_int_1328 = self.tile_array[idx].as_ref().unwrap().an_int_1328;
+            if tile_an_int_1328 != 0 {
+                let has_wall_decoration = self.tile_array[idx]
+                    .as_ref()
+                    .unwrap()
+                    .wall_decoration
+                    .is_some();
+                if has_wall_decoration {
+                    let model_height = self.tile_array[idx]
+                        .as_ref()
+                        .unwrap()
+                        .wall_decoration
+                        .as_ref()
+                        .unwrap()
+                        .renderable
+                        .as_ref()
+                        .map(|r| r.model_height)
+                        .unwrap_or(1000);
+                    if !self.is_wall_decoration_occluded(vertex_heights, l, x, y, model_height) {
+                        let (face, config_bits, wx, wz, wy, wuid) = {
+                            let wd = self.tile_array[idx]
+                                .as_ref()
+                                .unwrap()
+                                .wall_decoration
+                                .as_ref()
+                                .unwrap();
+                            (wd.face, wd.config_bits, wd.x, wd.z, wd.y, wd.uid)
+                        };
+                        if config_bits & tile_an_int_1328 != 0 {
+                            if let Some(renderable) = self.tile_array[idx]
+                                .as_mut()
+                                .unwrap()
+                                .wall_decoration
+                                .as_mut()
+                                .unwrap()
+                                .renderable
+                                .as_mut()
+                            {
+                                let hit = renderable.render_at_point(
+                                    game_object_defs,
+                                    animations,
+                                    current_tick,
+                                    rasterizer,
+                                    drawing_area,
+                                    face,
+                                    self.curve_sine_y,
+                                    self.curve_cosine_y,
+                                    self.curve_sine_x,
+                                    self.curve_cosine_x,
+                                    wx - self.camera_pos_x,
+                                    wz - self.camera_pos_z,
+                                    wy - self.camera_pos_y,
+                                    wuid,
+                                    pick,
+                                );
+                                self.collect_pick(hit);
+                            }
+                        } else if config_bits & 0x300 != 0 {
+                            let l2 = wx - self.camera_pos_x;
+                            let j3 = wz - self.camera_pos_z;
+                            let i4 = wy - self.camera_pos_y;
+                            let j6 = if face == 1 || face == 2 { -l2 } else { l2 };
+                            let l7 = if face == 2 || face == 3 { -i4 } else { i4 };
+                            if config_bits & 0x100 != 0 && l7 >= j6 {
+                                let i9 = l2 + FACE_OFFSET_X2[face as usize];
+                                let i10 = i4 + FACE_OFFSET_Y2[face as usize];
+                                if let Some(renderable) = self.tile_array[idx]
+                                    .as_mut()
+                                    .unwrap()
+                                    .wall_decoration
+                                    .as_mut()
+                                    .unwrap()
+                                    .renderable
+                                    .as_mut()
+                                {
+                                    let hit = renderable.render_at_point(
+                                        game_object_defs,
+                                        animations,
+                                        current_tick,
+                                        rasterizer,
+                                        drawing_area,
+                                        face * 512 + 256,
+                                        self.curve_sine_y,
+                                        self.curve_cosine_y,
+                                        self.curve_sine_x,
+                                        self.curve_cosine_x,
+                                        i9,
+                                        j3,
+                                        i10,
+                                        wuid,
+                                        pick,
+                                    );
+                                    self.collect_pick(hit);
+                                }
+                            }
+                            if config_bits & 0x200 != 0 && l7 <= j6 {
+                                let j9 = l2 + FACE_OFFSET_X3[face as usize];
+                                let j10 = i4 + FACE_OFFSET_Y3[face as usize];
+                                if let Some(renderable) = self.tile_array[idx]
+                                    .as_mut()
+                                    .unwrap()
+                                    .wall_decoration
+                                    .as_mut()
+                                    .unwrap()
+                                    .renderable
+                                    .as_mut()
+                                {
+                                    let hit = renderable.render_at_point(
+                                        game_object_defs,
+                                        animations,
+                                        current_tick,
+                                        rasterizer,
+                                        drawing_area,
+                                        (face * 512 + 1280) & 0x7ff,
+                                        self.curve_sine_y,
+                                        self.curve_cosine_y,
+                                        self.curve_sine_x,
+                                        self.curve_cosine_x,
+                                        j9,
+                                        j3,
+                                        j10,
+                                        wuid,
+                                        pick,
+                                    );
+                                    self.collect_pick(hit);
+                                }
+                            }
+                        }
+                    }
+                }
+                let has_wall = self.tile_array[idx].as_ref().unwrap().wall.is_some();
+                if has_wall {
+                    let (worientation, worientation2, wx, wz, wy, wuid) = {
+                        let wall = self.tile_array[idx]
+                            .as_ref()
+                            .unwrap()
+                            .wall
+                            .as_ref()
+                            .unwrap();
+                        (
+                            wall.orientation,
+                            wall.orientation2,
+                            wall.x,
+                            wall.z,
+                            wall.y,
+                            wall.uid,
+                        )
+                    };
+                    if worientation2 & tile_an_int_1328 != 0
+                        && !self.is_wall_occluded(vertex_heights, x, y, l, worientation2)
+                    {
+                        if let Some(secondary) = self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .wall
+                            .as_mut()
+                            .unwrap()
+                            .secondary
+                            .as_mut()
+                        {
+                            let hit = secondary.render_at_point(
+                                game_object_defs,
+                                animations,
+                                current_tick,
+                                rasterizer,
+                                drawing_area,
+                                0,
+                                self.curve_sine_y,
+                                self.curve_cosine_y,
+                                self.curve_sine_x,
+                                self.curve_cosine_x,
+                                wx - self.camera_pos_x,
+                                wz - self.camera_pos_z,
+                                wy - self.camera_pos_y,
+                                wuid,
+                                pick,
+                            );
+                            self.collect_pick(hit);
+                        }
+                    }
+                    if worientation & tile_an_int_1328 != 0
+                        && !self.is_wall_occluded(vertex_heights, x, y, l, worientation)
+                    {
+                        if let Some(primary) = self.tile_array[idx]
+                            .as_mut()
+                            .unwrap()
+                            .wall
+                            .as_mut()
+                            .unwrap()
+                            .primary
+                            .as_mut()
+                        {
+                            let hit = primary.render_at_point(
+                                game_object_defs,
+                                animations,
+                                current_tick,
+                                rasterizer,
+                                drawing_area,
+                                0,
+                                self.curve_sine_y,
+                                self.curve_cosine_y,
+                                self.curve_sine_x,
+                                self.curve_cosine_x,
+                                wx - self.camera_pos_x,
+                                wz - self.camera_pos_z,
+                                wy - self.camera_pos_y,
+                                wuid,
+                                pick,
+                            );
+                            self.collect_pick(hit);
+                        }
+                    }
+                }
+            }
 
-            if z < self.map_size_z - 1 && self.tile_at(z + 1, x, y).as_ref().map(|t| t.visible).unwrap_or(false) {
+            if z < self.map_size_z - 1
+                && self
+                    .tile_at(z + 1, x, y)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+            {
                 self.tile_list.push_back((z + 1, x, y));
             }
-            if x < self.camera_position_tile_x && self.tile_at(z, x + 1, y).as_ref().map(|t| t.visible).unwrap_or(false) {
+            if x < self.camera_position_tile_x
+                && self
+                    .tile_at(z, x + 1, y)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+            {
                 self.tile_list.push_back((z, x + 1, y));
             }
-            if y < self.camera_position_tile_y && self.tile_at(z, x, y + 1).as_ref().map(|t| t.visible).unwrap_or(false) {
+            if y < self.camera_position_tile_y
+                && self
+                    .tile_at(z, x, y + 1)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+            {
                 self.tile_list.push_back((z, x, y + 1));
             }
-            if x > self.camera_position_tile_x && self.tile_at(z, x - 1, y).as_ref().map(|t| t.visible).unwrap_or(false) {
+            if x > self.camera_position_tile_x
+                && self
+                    .tile_at(z, x - 1, y)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+            {
                 self.tile_list.push_back((z, x - 1, y));
             }
-            if y > self.camera_position_tile_y && self.tile_at(z, x, y - 1).as_ref().map(|t| t.visible).unwrap_or(false) {
+            if y > self.camera_position_tile_y
+                && self
+                    .tile_at(z, x, y - 1)
+                    .as_ref()
+                    .map(|t| t.visible)
+                    .unwrap_or(false)
+            {
                 self.tile_list.push_back((z, x, y - 1));
             }
         }
@@ -1769,5 +4671,46 @@ impl WorldController {
     fn tile_at_mut(&mut self, z: i32, x: i32, y: i32) -> &mut Tile {
         let i = self.idx(z, x, y);
         self.tile_array[i].as_mut().unwrap()
+    }
+
+    // Rust-only test helper - counts placed objects that actually got a real Animable (not
+    // Region's own None-cases, e.g. a model-less animated id), to verify end-to-end that
+    // render_object/add_wall/add_entity_b etc are constructing real renderables against the
+    // live cache, independent of whether any of them land inside a given test camera's frustum.
+    #[cfg(test)]
+    pub fn count_placed_renderables(&self) -> usize {
+        let mut count = 0;
+        for tile in self.tile_array.iter().flatten() {
+            if tile
+                .wall
+                .as_ref()
+                .is_some_and(|w| w.primary.is_some() || w.secondary.is_some())
+            {
+                count += 1;
+            }
+            if tile
+                .wall_decoration
+                .as_ref()
+                .is_some_and(|w| w.renderable.is_some())
+            {
+                count += 1;
+            }
+            if tile
+                .ground_decoration
+                .as_ref()
+                .is_some_and(|g| g.renderable.is_some())
+            {
+                count += 1;
+            }
+            for e in 0..tile.entity_count as usize {
+                if tile.interactive_objects[e]
+                    .as_ref()
+                    .is_some_and(|e| e.borrow().renderable.is_some())
+                {
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 }

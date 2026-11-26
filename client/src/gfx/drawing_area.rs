@@ -29,6 +29,27 @@ impl DrawingArea {
         fb
     }
 
+    // Rust-only: wraps an already-allocated pixel buffer (e.g. a Sprite's own `pixels`) as a
+    // DrawingArea so IndexedImage::draw() etc. can target it, matching Java's
+    // Sprite.initDrawingArea() making the Sprite itself the active raster - without copying the
+    // buffer like `new()` would.
+    pub fn from_pixels(width: i32, height: i32, pixels: Vec<i32>) -> Self {
+        let mut fb = DrawingArea {
+            pixels,
+            width,
+            height,
+            top_y: 0,
+            bottom_y: 0,
+            top_x: 0,
+            bottom_x: 0,
+            center_x: 0,
+            viewport_centre_x: 0,
+            viewport_centre_y: 0,
+        };
+        fb.default_drawing_area_size();
+        fb
+    }
+
     pub fn clear(&mut self) {
         for p in self.pixels.iter_mut() {
             *p = 0;
@@ -58,7 +79,15 @@ impl DrawingArea {
         self.viewport_centre_y = self.bottom_y / 2;
     }
 
-    pub fn draw_filled_rectangle_alpha(&mut self, colour: i32, mut y: i32, mut width: i32, mut height: i32, alpha: i32, mut x: i32) {
+    pub fn draw_filled_rectangle_alpha(
+        &mut self,
+        colour: i32,
+        mut y: i32,
+        mut width: i32,
+        mut height: i32,
+        alpha: i32,
+        mut x: i32,
+    ) {
         if x < self.top_x {
             width -= self.top_x - x;
             x = self.top_x;
@@ -84,7 +113,9 @@ impl DrawingArea {
                 let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
                 let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
                 let existing_b = (existing & 0xff) * inverse_alpha;
-                let packed = (((r + existing_r) >> 8) << 16) + (((g + existing_g) >> 8) << 8) + ((b + existing_b) >> 8);
+                let packed = (((r + existing_r) >> 8) << 16)
+                    + (((g + existing_g) >> 8) << 8)
+                    + ((b + existing_b) >> 8);
                 self.pixels[pointer as usize] = packed;
                 pointer += 1;
             }
@@ -92,7 +123,14 @@ impl DrawingArea {
         }
     }
 
-    pub fn draw_filled_rectangle(&mut self, mut x: i32, mut y: i32, mut width: i32, mut height: i32, colour: i32) {
+    pub fn draw_filled_rectangle(
+        &mut self,
+        mut x: i32,
+        mut y: i32,
+        mut width: i32,
+        mut height: i32,
+        colour: i32,
+    ) {
         if x < self.top_x {
             width -= self.top_x - x;
             x = self.top_x;
@@ -128,7 +166,14 @@ impl DrawingArea {
         }
     }
 
-    pub fn draw_filled_circle_alpha(&mut self, x: i32, y: i32, radius: i32, colour: i32, alpha: i32) {
+    pub fn draw_filled_circle_alpha(
+        &mut self,
+        x: i32,
+        y: i32,
+        radius: i32,
+        colour: i32,
+        alpha: i32,
+    ) {
         for dy in -radius..=radius {
             for dx in -radius..=radius {
                 if dx * dx + dy * dy <= radius * radius {
@@ -138,7 +183,14 @@ impl DrawingArea {
         }
     }
 
-    fn draw_horizontal_line_alpha(&mut self, x: i32, mut y: i32, mut width: i32, colour: i32, alpha: i32) {
+    fn draw_horizontal_line_alpha(
+        &mut self,
+        x: i32,
+        mut y: i32,
+        mut width: i32,
+        colour: i32,
+        alpha: i32,
+    ) {
         if x < self.top_y || x >= self.bottom_y {
             return;
         }
@@ -159,7 +211,9 @@ impl DrawingArea {
             let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
             let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
             let existing_b = (existing & 0xff) * inverse_alpha;
-            let packed = (((r + existing_r) >> 8) << 16) + (((g + existing_g) >> 8) << 8) + ((b + existing_b) >> 8);
+            let packed = (((r + existing_r) >> 8) << 16)
+                + (((g + existing_g) >> 8) << 8)
+                + ((b + existing_b) >> 8);
             self.pixels[(pointer + column) as usize] = packed;
         }
     }
@@ -212,7 +266,8 @@ impl DrawingArea {
             if dest_x < 0 || copy_width == 0 {
                 continue;
             }
-            target.pixels[dst_start..dst_start + copy_width].copy_from_slice(&self.pixels[src_start..src_start + copy_width]);
+            target.pixels[dst_start..dst_start + copy_width]
+                .copy_from_slice(&self.pixels[src_start..src_start + copy_width]);
         }
     }
 
@@ -223,7 +278,15 @@ impl DrawingArea {
         self.draw_vertical_line(i + j - 1, i1, k, l);
     }
 
-    pub fn draw_unfilled_rectangle_alpha(&mut self, i: i32, j: i32, k: i32, l: i32, i1: i32, j1: i32) {
+    pub fn draw_unfilled_rectangle_alpha(
+        &mut self,
+        i: i32,
+        j: i32,
+        k: i32,
+        l: i32,
+        i1: i32,
+        j1: i32,
+    ) {
         self.draw_horizontal_border_segment_alpha(l, i1, i, k, j1);
         self.draw_horizontal_border_segment_alpha(l, i1, i + j - 1, k, j1);
         if j >= 3 {
@@ -237,7 +300,14 @@ impl DrawingArea {
     // y-bounds check against top_y/bottom_y instead of top_x/bottom_x on the row argument -
     // ported as its own method rather than unified, matching the two genuinely-separate methods
     // Java has here.
-    fn draw_horizontal_border_segment_alpha(&mut self, colour: i32, mut width: i32, y: i32, alpha: i32, mut x: i32) {
+    fn draw_horizontal_border_segment_alpha(
+        &mut self,
+        colour: i32,
+        mut width: i32,
+        y: i32,
+        alpha: i32,
+        mut x: i32,
+    ) {
         if y < self.top_y || y >= self.bottom_y {
             return;
         }
@@ -258,13 +328,22 @@ impl DrawingArea {
             let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
             let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
             let existing_b = (existing & 0xff) * inverse_alpha;
-            self.pixels[pointer as usize] = (((r + existing_r) >> 8) << 16) + (((g + existing_g) >> 8) << 8) + ((b + existing_b) >> 8);
+            self.pixels[pointer as usize] = (((r + existing_r) >> 8) << 16)
+                + (((g + existing_g) >> 8) << 8)
+                + ((b + existing_b) >> 8);
             pointer += 1;
         }
     }
 
     // Java's method342 - the vertical counterpart to draw_horizontal_border_segment_alpha above.
-    fn draw_vertical_border_segment_alpha(&mut self, colour: i32, x: i32, alpha: i32, mut y: i32, mut height: i32) {
+    fn draw_vertical_border_segment_alpha(
+        &mut self,
+        colour: i32,
+        x: i32,
+        alpha: i32,
+        mut y: i32,
+        mut height: i32,
+    ) {
         if x < self.top_x || x >= self.bottom_x {
             return;
         }
@@ -285,7 +364,9 @@ impl DrawingArea {
             let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
             let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
             let existing_b = (existing & 0xff) * inverse_alpha;
-            self.pixels[pointer as usize] = (((r + existing_r) >> 8) << 16) + (((g + existing_g) >> 8) << 8) + ((b + existing_b) >> 8);
+            self.pixels[pointer as usize] = (((r + existing_r) >> 8) << 16)
+                + (((g + existing_g) >> 8) << 8)
+                + ((b + existing_b) >> 8);
             pointer += self.width;
         }
     }

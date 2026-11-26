@@ -1,6 +1,6 @@
-use crate::cache::buffer::Buffer;
-use crate::cache::Archive;
 use super::drawing_area::DrawingArea;
+use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 
 pub struct Sprite {
     pub pixels: Vec<i32>,
@@ -14,7 +14,9 @@ pub struct Sprite {
 
 impl Sprite {
     pub fn from_archive(stream_loader: &Archive, target: &str, archive_id: i32) -> Self {
-        let data = stream_loader.decompress_file(&format!("{target}.dat")).unwrap();
+        let data = stream_loader
+            .decompress_file(&format!("{target}.dat"))
+            .unwrap();
         let index_data = stream_loader.decompress_file("index.dat").unwrap();
         let mut data_stream = Buffer::new(&data);
         let mut index_stream = Buffer::new(&index_data);
@@ -52,12 +54,21 @@ impl Sprite {
         } else if img_type == 1 {
             for x in 0..width {
                 for y in 0..height {
-                    pixels[(x + y * width) as usize] = palette[data_stream.get_unsigned_byte() as usize];
+                    pixels[(x + y * width) as usize] =
+                        palette[data_stream.get_unsigned_byte() as usize];
                 }
             }
         }
 
-        Sprite { pixels, width, height, offset_x, offset_y, max_width, max_height }
+        Sprite {
+            pixels,
+            width,
+            height,
+            offset_x,
+            offset_y,
+            max_width,
+            max_height,
+        }
     }
 
     pub fn from_jpeg(bytes: &[u8]) -> Self {
@@ -159,15 +170,16 @@ impl Sprite {
                 source_pointer += 1;
                 if source_value != 0 {
                     let destination_value = destination[destination_pointer as usize];
-                    destination[destination_pointer as usize] = ((source_value & 0xff00ff)
-                        .wrapping_mul(alpha)
-                        .wrapping_add((destination_value & 0xff00ff).wrapping_mul(destination_alpha))
-                        & 0xff00ff00u32 as i32)
-                        .wrapping_add(
-                            (source_value & 0xff00).wrapping_mul(alpha).wrapping_add((destination_value & 0xff00).wrapping_mul(destination_alpha))
-                                & 0xff0000,
-                        )
-                        >> 8;
+                    destination[destination_pointer as usize] =
+                        ((source_value & 0xff00ff).wrapping_mul(alpha).wrapping_add(
+                            (destination_value & 0xff00ff).wrapping_mul(destination_alpha),
+                        ) & 0xff00ff00u32 as i32)
+                            .wrapping_add(
+                                (source_value & 0xff00).wrapping_mul(alpha).wrapping_add(
+                                    (destination_value & 0xff00).wrapping_mul(destination_alpha),
+                                ) & 0xff0000,
+                            )
+                            >> 8;
                     destination_pointer += 1;
                 } else {
                     destination_pointer += 1;
@@ -298,7 +310,17 @@ impl Sprite {
             i2 += i3;
         }
         if !(l1 <= 0 || k1 <= 0) {
-            Self::block_copy_alpha(&mut drawing_area.pixels, &self.pixels, j1, l1, j2, k1, i2, alpha, i1);
+            Self::block_copy_alpha(
+                &mut drawing_area.pixels,
+                &self.pixels,
+                j1,
+                l1,
+                j2,
+                k1,
+                i2,
+                alpha,
+                i1,
+            );
         }
     }
 
@@ -337,7 +359,16 @@ impl Sprite {
             l1 += l2;
         }
         if !(k1 <= 0 || j1 <= 0) {
-            Self::block_copy(&mut drawing_area.pixels, &self.pixels, l, i1, k1, j1, i2, l1);
+            Self::block_copy(
+                &mut drawing_area.pixels,
+                &self.pixels,
+                l,
+                i1,
+                k1,
+                j1,
+                i2,
+                l1,
+            );
         }
     }
 
@@ -347,7 +378,13 @@ impl Sprite {
     // doesn't draw over whatever foreground the background image already has there. Used by
     // Minimap's drawSprite() to lay blip icons over the minimap backdrop without overwriting its
     // border/frame pixels.
-    pub fn draw_masked(&self, background: &super::indexed_image::IndexedImage, drawing_area: &mut DrawingArea, x: i32, y: i32) {
+    pub fn draw_masked(
+        &self,
+        background: &super::indexed_image::IndexedImage,
+        drawing_area: &mut DrawingArea,
+        x: i32,
+        y: i32,
+    ) {
         let mut y = y + self.offset_x;
         let mut x = x + self.offset_y;
         let mut k = y + x * drawing_area.width;
@@ -382,7 +419,17 @@ impl Sprite {
             k1 += k2;
         }
         if j1 > 0 && i1 > 0 {
-            Self::draw_masked_inner(&self.pixels, j1, &background.pixels, i1, &mut drawing_area.pixels, k, k1, l, l1);
+            Self::draw_masked_inner(
+                &self.pixels,
+                j1,
+                &background.pixels,
+                i1,
+                &mut drawing_area.pixels,
+                k,
+                k1,
+                l,
+                l1,
+            );
         }
     }
 
@@ -390,7 +437,17 @@ impl Sprite {
     // pixels - is screen-aligned with the destination DrawingArea, so a single advancing pointer
     // checks the mask and writes the destination at the same position).
     #[allow(clippy::too_many_arguments)]
-    fn draw_masked_inner(source: &[i32], width: i32, mask: &[i8], row_count: i32, destination: &mut [i32], mut dest_pointer: i32, dest_row_skip: i32, mut source_pointer: i32, source_row_skip: i32) {
+    fn draw_masked_inner(
+        source: &[i32],
+        width: i32,
+        mask: &[i8],
+        row_count: i32,
+        destination: &mut [i32],
+        mut dest_pointer: i32,
+        dest_row_skip: i32,
+        mut source_pointer: i32,
+        source_row_skip: i32,
+    ) {
         let block_count = -(width >> 2);
         let remainder = -(width & 3);
         for _row in -row_count..0 {
@@ -488,8 +545,16 @@ impl Sprite {
         let mut offset_x = ((rotation as f64 / 326.11).cos() * 65536.0) as i32;
         offset_y = (offset_y.wrapping_mul(hinge_size)) >> 8;
         offset_x = (offset_x.wrapping_mul(hinge_size)) >> 8;
-        let mut j3 = (centre_x << 16).wrapping_add(negative_centre_y.wrapping_mul(offset_y).wrapping_add(negative_centre_x.wrapping_mul(offset_x)));
-        let mut k3 = (centre_y << 16).wrapping_add(negative_centre_y.wrapping_mul(offset_x).wrapping_sub(negative_centre_x.wrapping_mul(offset_y)));
+        let mut j3 = (centre_x << 16).wrapping_add(
+            negative_centre_y
+                .wrapping_mul(offset_y)
+                .wrapping_add(negative_centre_x.wrapping_mul(offset_x)),
+        );
+        let mut k3 = (centre_y << 16).wrapping_add(
+            negative_centre_y
+                .wrapping_mul(offset_x)
+                .wrapping_sub(negative_centre_x.wrapping_mul(offset_y)),
+        );
         let mut l3 = x.wrapping_add(y.wrapping_mul(drawing_area.width));
         y = 0;
         while y < height {
@@ -500,7 +565,10 @@ impl Sprite {
             let mut dx = -width_map[y as usize];
             while dx < 0 {
                 let src_index = (k4 >> 16).wrapping_add((l4 >> 16).wrapping_mul(self.width));
-                if let (Some(dst), Some(&src)) = (drawing_area.pixels.get_mut(j4 as usize), self.pixels.get(src_index as usize)) {
+                if let (Some(dst), Some(&src)) = (
+                    drawing_area.pixels.get_mut(j4 as usize),
+                    self.pixels.get(src_index as usize),
+                ) {
                     *dst = src;
                 }
                 j4 = j4.wrapping_add(1);

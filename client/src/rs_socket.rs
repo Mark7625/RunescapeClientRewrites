@@ -29,7 +29,16 @@ impl RSSocket {
         Ok(RSSocket {
             stream,
             closed: false,
-            state: Arc::new((Mutex::new(WriterState { buffer: Vec::new(), write_index: 0, buff_index: 0, is_writer: false, has_io_error: false }), Condvar::new())),
+            state: Arc::new((
+                Mutex::new(WriterState {
+                    buffer: Vec::new(),
+                    write_index: 0,
+                    buff_index: 0,
+                    is_writer: false,
+                    has_io_error: false,
+                }),
+                Condvar::new(),
+            )),
         })
     }
 
@@ -87,7 +96,10 @@ impl RSSocket {
         while read < length {
             let k = self.stream.read(&mut dest[read..length])?;
             if k == 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOF"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "EOF",
+                ));
             }
             read += k;
         }
@@ -138,7 +150,11 @@ fn run_writer(mut stream: TcpStream, state_arc: Arc<(Mutex<WriterState>, Condvar
                 return;
             }
             let j = state.write_index;
-            let i = if state.buff_index >= state.write_index { state.buff_index - state.write_index } else { BUFFER_SIZE - state.write_index };
+            let i = if state.buff_index >= state.write_index {
+                state.buff_index - state.write_index
+            } else {
+                BUFFER_SIZE - state.write_index
+            };
             (i, j)
         };
         if i > 0 {

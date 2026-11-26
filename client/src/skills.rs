@@ -29,6 +29,6 @@ pub const SKILL_NAMES: [&str; 25] = [
 ];
 
 pub const SKILL_ENABLED: [bool; 25] = [
-    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, true, false, false, false,
-    false,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, false, true, false, false, false, false,
 ];

@@ -55,9 +55,11 @@ impl Envelope {
             if self.phase_id >= self.phase_count {
                 self.phase_id = self.phase_count - 1;
             }
-            self.critical = ((self.phase_duration[self.phase_id as usize] as f64 / 65536.0) * period as f64) as i32;
+            self.critical = ((self.phase_duration[self.phase_id as usize] as f64 / 65536.0)
+                * period as f64) as i32;
             if self.critical > self.ticks {
-                self.step = ((self.phase_peak[self.phase_id as usize] << 15) - self.amplitude) / (self.critical - self.ticks);
+                self.step = ((self.phase_peak[self.phase_id as usize] << 15) - self.amplitude)
+                    / (self.critical - self.ticks);
             }
         }
         self.amplitude += self.step;

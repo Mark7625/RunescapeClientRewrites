@@ -1,5 +1,6 @@
 // Port of Client.java's real in-game camera: setCameraPosition/setStandardCameraPosition.
-// Not ported: idle-wobble randomisation, CS2 camera shake/cutscenes, scroll/zoom (none exist).
+// Not ported: idle-wobble randomisation, CS2 camera shake/cutscenes. Scroll-wheel zoom (`zoom`
+// below) doesn't exist in the original either - it's a Rust-only QoL addition, see `zoom`'s doc.
 pub struct Camera {
     pub camera_position_x: i32,
     // Despite the names, cameraPositionY holds map-plane position and cameraPositionZ holds
@@ -16,6 +17,11 @@ pub struct Camera {
     current_camera_position_h: i32,
     current_camera_position_v: i32,
     secondary_camera_vertical: i32,
+
+    // Rust-only QoL addition (see GameScreen::handle_mouse_wheel and client/config.txt's
+    // world_scroll_zoom) - added straight onto the pitch-based camera distance set_camera_position
+    // already computes, since this client has no separate zoom input of its own.
+    pub zoom: i32,
 }
 
 impl Default for Camera {
@@ -33,6 +39,7 @@ impl Default for Camera {
             current_camera_position_h: 0,
             current_camera_position_v: 0,
             secondary_camera_vertical: 0,
+            zoom: 0,
         }
     }
 }
@@ -44,14 +51,24 @@ impl Camera {
 
     // Port of Client.setCameraPosition(x,y,z,horizontal,vertical) - orbits the eye around pivot
     // (x,y,z) at yaw `horizontal`/pitch `vertical`; distance from the pivot grows linearly with
-    // pitch (600 + vertical*3) since this client has no separate zoom input.
+    // pitch (600 + vertical*3), plus `zoom` (see its doc comment - not part of the original
+    // formula).
     #[allow(clippy::too_many_arguments)]
-    pub fn set_camera_position(&mut self, sine: &[i32], cosine: &[i32], x: i32, y: i32, z: i32, horizontal: i32, vertical: i32) {
+    pub fn set_camera_position(
+        &mut self,
+        sine: &[i32],
+        cosine: &[i32],
+        x: i32,
+        y: i32,
+        z: i32,
+        horizontal: i32,
+        vertical: i32,
+    ) {
         let vertical_difference = (2048 - vertical) & 0x7ff;
         let horizontal_difference = (2048 - horizontal) & 0x7ff;
         let mut offset_x = 0;
         let mut offset_z = 0;
-        let mut offset_y = 600 + vertical * 3;
+        let mut offset_y = 600 + vertical * 3 + self.zoom;
         if vertical_difference != 0 {
             let s = sine[vertical_difference as usize];
             let c = cosine[vertical_difference as usize];
@@ -133,7 +150,13 @@ impl Camera {
 
         let maximum_x = self.current_camera_position_h >> 7;
         let maximum_y = self.current_camera_position_v >> 7;
-        let draw_height = get_floor_draw_height(plane, self.current_camera_position_v, self.current_camera_position_h, render_rule_flags, vertex_heights);
+        let draw_height = get_floor_draw_height(
+            plane,
+            self.current_camera_position_v,
+            self.current_camera_position_h,
+            render_rule_flags,
+            vertex_heights,
+        );
         let mut maximum_draw_height = 0;
         if maximum_x > 3 && maximum_y > 3 && maximum_x < 100 && maximum_y < 100 {
             for _x in maximum_x - 4..=maximum_x + 4 {
@@ -167,20 +190,47 @@ impl Camera {
     // Port of the camera-eye-position recompute inside Client.renderGameView() (the
     // setCameraPosition call site), minus the scripted per-channel jitter (customCameraActive) -
     // out of scope, no CS2 camera scripting exists in this port.
-    pub fn update_eye_position(&mut self, sine: &[i32], cosine: &[i32], plane: i32, render_rule_flags: &[Vec<Vec<i32>>], vertex_heights: &[Vec<Vec<i32>>]) {
+    pub fn update_eye_position(
+        &mut self,
+        sine: &[i32],
+        cosine: &[i32],
+        plane: i32,
+        render_rule_flags: &[Vec<Vec<i32>>],
+        vertex_heights: &[Vec<Vec<i32>>],
+    ) {
         let mut vertical = self.camera_vertical;
         if self.secondary_camera_vertical / 256 > vertical {
             vertical = self.secondary_camera_vertical / 256;
         }
         let horizontal = self.camera_horizontal;
-        let pivot_z = get_floor_draw_height(plane, self.current_camera_position_v, self.current_camera_position_h, render_rule_flags, vertex_heights) - 50;
-        self.set_camera_position(sine, cosine, self.current_camera_position_h, self.current_camera_position_v, pivot_z, horizontal, vertical);
+        let pivot_z = get_floor_draw_height(
+            plane,
+            self.current_camera_position_v,
+            self.current_camera_position_h,
+            render_rule_flags,
+            vertex_heights,
+        ) - 50;
+        self.set_camera_position(
+            sine,
+            cosine,
+            self.current_camera_position_h,
+            self.current_camera_position_v,
+            pivot_z,
+            horizontal,
+            vertical,
+        );
     }
 }
 
 // Port of Client.getFloorDrawHeight(z,y,x) - bilinear interpolation of the 4 surrounding
 // vertex heights at a sub-tile-precision world point.
-fn get_floor_draw_height(z: i32, y: i32, x: i32, render_rule_flags: &[Vec<Vec<i32>>], vertex_heights: &[Vec<Vec<i32>>]) -> i32 {
+pub(crate) fn get_floor_draw_height(
+    z: i32,
+    y: i32,
+    x: i32,
+    render_rule_flags: &[Vec<Vec<i32>>],
+    vertex_heights: &[Vec<Vec<i32>>],
+) -> i32 {
     let ground_x = x >> 7;
     let ground_y = y >> 7;
     if ground_x < 0 || ground_y < 0 || ground_x > 103 || ground_y > 103 {
@@ -195,7 +245,8 @@ fn get_floor_draw_height(z: i32, y: i32, x: i32, render_rule_flags: &[Vec<Vec<i3
     let i2 = (vertex_heights[ground_z as usize][ground_x as usize][ground_y as usize] * (128 - _x)
         + vertex_heights[ground_z as usize][(ground_x + 1) as usize][ground_y as usize] * _x)
         >> 7;
-    let j2 = (vertex_heights[ground_z as usize][ground_x as usize][(ground_y + 1) as usize] * (128 - _x)
+    let j2 = (vertex_heights[ground_z as usize][ground_x as usize][(ground_y + 1) as usize]
+        * (128 - _x)
         + vertex_heights[ground_z as usize][(ground_x + 1) as usize][(ground_y + 1) as usize] * _x)
         >> 7;
     (i2 * (128 - _y) + j2 * _y) >> 7

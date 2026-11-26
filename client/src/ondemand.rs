@@ -57,7 +57,12 @@ impl OnDemandFetcher {
     // (`this.clientInstance = client1; this.running = true; this.clientInstance.startRunnable(this, 2);`)
     // - see spawn() for the thread-start equivalent, left for a caller to invoke explicitly.
     pub fn start(archive: &Archive) -> Self {
-        let version_names = ["model_version", "anim_version", "midi_version", "map_version"];
+        let version_names = [
+            "model_version",
+            "anim_version",
+            "midi_version",
+            "map_version",
+        ];
         let mut versions = Vec::with_capacity(4);
         let mut file_priorities_vec = Vec::with_capacity(4);
         for name in version_names {
@@ -90,7 +95,11 @@ impl OnDemandFetcher {
         let model_count = versions[0].len();
         let mut model_indices = vec![0u8; model_count];
         for (i, slot) in model_indices.iter_mut().enumerate() {
-            *slot = if i < model_index.len() { model_index[i] } else { 0 };
+            *slot = if i < model_index.len() {
+                model_index[i]
+            } else {
+                0
+            };
         }
 
         let map_index = archive.decompress_file("map_index").unwrap();
@@ -214,7 +223,11 @@ impl OnDemandFetcher {
         let coordinates = (map_x << 8) + map_y;
         for i in 0..self.map_square_ids.len() {
             if self.map_square_ids[i] == coordinates {
-                return if map_type == 0 { self.terrain_map_indices[i] } else { self.object_map_indices[i] };
+                return if map_type == 0 {
+                    self.terrain_map_indices[i]
+                } else {
+                    self.object_map_indices[i]
+                };
             }
         }
         -1
@@ -256,7 +269,9 @@ impl OnDemandFetcher {
             self.waiting = true;
             let mut data: Option<Vec<u8>> = None;
             if self.caches[0].is_some() {
-                data = self.caches[request.data_type as usize + 1].as_mut().and_then(|c| c.decompress(request.id));
+                data = self.caches[request.data_type as usize + 1]
+                    .as_mut()
+                    .and_then(|c| c.decompress(request.id));
             }
             let version = self.versions[request.data_type as usize][request.id as usize];
             let checksum = self.crcs[request.data_type as usize][request.id as usize];
@@ -284,7 +299,9 @@ impl OnDemandFetcher {
         }
 
         while self.uncompleted_count < 10 {
-            let Some(item) = self.unrequested.pop_front() else { break };
+            let Some(item) = self.unrequested.pop_front() else {
+                break;
+            };
             if self.file_priorities[item.data_type as usize][item.id as usize] != 0 {
                 self.files_loaded += 1;
             }
@@ -304,7 +321,12 @@ impl OnDemandFetcher {
         }
     }
 
-    fn try_close_request(&mut self, data_type: i32, id: i32, incomplete: bool) -> std::io::Result<()> {
+    fn try_close_request(
+        &mut self,
+        data_type: i32,
+        id: i32,
+        incomplete: bool,
+    ) -> std::io::Result<()> {
         if self.socket.is_none() {
             let now = now_millis();
             if now - self.last_request_time < 4000 {
@@ -356,7 +378,10 @@ impl OnDemandFetcher {
                     if self.files_loaded < self.total_files {
                         self.files_loaded += 1;
                     }
-                    self.status_string = format!("Loading extra files - {}%", (self.files_loaded * 100) / self.total_files);
+                    self.status_string = format!(
+                        "Loading extra files - {}%",
+                        (self.files_loaded * 100) / self.total_files
+                    );
                     self.requested.push(item);
                     self.completed_count += 1;
                     if self.completed_count == 10 {
@@ -369,13 +394,21 @@ impl OnDemandFetcher {
                 for l in 0..len {
                     if self.file_priorities[j][l] == self.highest_priority as u8 {
                         self.file_priorities[j][l] = 0;
-                        let item = OnDemandData { data_type: j as i32, id: l as i32, incomplete: false, ..Default::default() };
+                        let item = OnDemandData {
+                            data_type: j as i32,
+                            id: l as i32,
+                            incomplete: false,
+                            ..Default::default()
+                        };
                         self.close_request(item.data_type, item.id, item.incomplete);
                         self.waiting = true;
                         if self.files_loaded < self.total_files {
                             self.files_loaded += 1;
                         }
-                        self.status_string = format!("Loading extra files - {}%", (self.files_loaded * 100) / self.total_files);
+                        self.status_string = format!(
+                            "Loading extra files - {}%",
+                            (self.files_loaded * 100) / self.total_files
+                        );
                         self.requested.push(item);
                         self.completed_count += 1;
                         if self.completed_count == 10 {
@@ -401,7 +434,12 @@ impl OnDemandFetcher {
         if self.highest_priority == 0 {
             return;
         }
-        self.passive_requests.push_back(OnDemandData { data_type, id, incomplete: false, ..Default::default() });
+        self.passive_requests.push_back(OnDemandData {
+            data_type,
+            id,
+            incomplete: false,
+            ..Default::default()
+        });
     }
 
     pub fn preload_map_squares(&mut self, flag: bool) {
@@ -416,7 +454,9 @@ impl OnDemandFetcher {
     // `available()` - see module doc for why this is `TcpStream::peek` rather than a literal
     // `InputStream.available()` port.
     fn available(&mut self) -> usize {
-        let Some(stream) = self.socket.as_mut() else { return 0 };
+        let Some(stream) = self.socket.as_mut() else {
+            return 0;
+        };
         let mut probe = [0u8; 4096];
         stream.peek(&mut probe).unwrap_or(0)
     }
@@ -486,7 +526,10 @@ impl OnDemandFetcher {
                     {
                         let stream = self.socket.as_mut().unwrap();
                         let buf = self.requested[idx].buffer.as_mut().unwrap();
-                        read_exact_nonblocking(stream, &mut buf[completed_size..completed_size + expected])?;
+                        read_exact_nonblocking(
+                            stream,
+                            &mut buf[completed_size..completed_size + expected],
+                        )?;
                     }
                     let total_len = self.requested[idx].buffer.as_ref().unwrap().len();
                     if (self.expected_size + self.completed_size) as usize >= total_len {
@@ -539,10 +582,19 @@ impl OnDemandFetcher {
         if self.versions[data_type as usize][id as usize] == 0 {
             return;
         }
-        if self.node_sub_list.iter().any(|&(t, i)| t == data_type && i == id) {
+        if self
+            .node_sub_list
+            .iter()
+            .any(|&(t, i)| t == data_type && i == id)
+        {
             return;
         }
-        self.mandatory_requests.push_back(OnDemandData { data_type, id, incomplete: true, ..Default::default() });
+        self.mandatory_requests.push_back(OnDemandData {
+            data_type,
+            id,
+            incomplete: true,
+            ..Default::default()
+        });
         self.node_sub_list.push((data_type, id));
     }
 
@@ -553,8 +605,14 @@ impl OnDemandFetcher {
         if self.versions[data_type as usize][index as usize] == 0 {
             return;
         }
-        let data = self.caches[data_type as usize + 1].as_mut().and_then(|c| c.decompress(index));
-        if crc_matches(self.versions[data_type as usize][index as usize], self.crcs[data_type as usize][index as usize], data.as_deref()) {
+        let data = self.caches[data_type as usize + 1]
+            .as_mut()
+            .and_then(|c| c.decompress(index));
+        if crc_matches(
+            self.versions[data_type as usize][index as usize],
+            self.crcs[data_type as usize][index as usize],
+            data.as_deref(),
+        ) {
             return;
         }
         self.file_priorities[data_type as usize][index as usize] = priority;
@@ -566,8 +624,11 @@ impl OnDemandFetcher {
 
     pub fn get_next_node(&mut self) -> Option<OnDemandData> {
         let mut on_demand_data = self.complete.pop_front()?;
-        self.node_sub_list.retain(|&(t, i)| !(t == on_demand_data.data_type && i == on_demand_data.id));
-        let Some(buffer) = on_demand_data.buffer.take() else { return Some(on_demand_data) };
+        self.node_sub_list
+            .retain(|&(t, i)| !(t == on_demand_data.data_type && i == on_demand_data.id));
+        let Some(buffer) = on_demand_data.buffer.take() else {
+            return Some(on_demand_data);
+        };
         let mut decoder = GzDecoder::new(&buffer[..]);
         let mut output = Vec::new();
         decoder.read_to_end(&mut output).expect("error unzipping");
@@ -578,7 +639,11 @@ impl OnDemandFetcher {
     pub fn run(&mut self) {
         while self.running {
             self.on_demand_cycle += 1;
-            let sleep_ms = if self.highest_priority == 0 && self.caches[0].is_some() { 50 } else { 20 };
+            let sleep_ms = if self.highest_priority == 0 && self.caches[0].is_some() {
+                50
+            } else {
+                20
+            };
             std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
             self.waiting = true;
             for j in 0..100 {
@@ -604,7 +669,11 @@ impl OnDemandFetcher {
                     self.requested[i].loop_cycle += 1;
                     if self.requested[i].loop_cycle > 50 {
                         self.requested[i].loop_cycle = 0;
-                        let (dt, id, inc) = (self.requested[i].data_type, self.requested[i].id, self.requested[i].incomplete);
+                        let (dt, id, inc) = (
+                            self.requested[i].data_type,
+                            self.requested[i].id,
+                            self.requested[i].incomplete,
+                        );
                         self.close_request(dt, id, inc);
                     }
                 }
@@ -616,7 +685,11 @@ impl OnDemandFetcher {
                     self.requested[i].loop_cycle += 1;
                     if self.requested[i].loop_cycle > 50 {
                         self.requested[i].loop_cycle = 0;
-                        let (dt, id, inc) = (self.requested[i].data_type, self.requested[i].id, self.requested[i].incomplete);
+                        let (dt, id, inc) = (
+                            self.requested[i].data_type,
+                            self.requested[i].id,
+                            self.requested[i].incomplete,
+                        );
                         self.close_request(dt, id, inc);
                     }
                 }
@@ -633,7 +706,10 @@ impl OnDemandFetcher {
                 self.status_string.clear();
             }
 
-            if self.logged_in && self.socket.is_some() && (self.highest_priority > 0 || self.caches[0].is_none()) {
+            if self.logged_in
+                && self.socket.is_some()
+                && (self.highest_priority > 0 || self.caches[0].is_none())
+            {
                 self.write_loop_cycle += 1;
                 if self.write_loop_cycle > 500 {
                     self.write_loop_cycle = 0;
@@ -654,14 +730,22 @@ impl OnDemandFetcher {
 }
 
 fn now_millis() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
 }
 
 fn read_exact_nonblocking(stream: &mut TcpStream, buf: &mut [u8]) -> std::io::Result<()> {
     let mut filled = 0;
     while filled < buf.len() {
         match stream.read(&mut buf[filled..]) {
-            Ok(0) => return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOF")),
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "EOF",
+                ));
+            }
             Ok(n) => filled += n,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
             Err(e) => return Err(e),
@@ -687,7 +771,11 @@ fn crc32(data: &[u8]) -> u32 {
     for &byte in data {
         crc ^= byte as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB88320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB88320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -700,7 +788,10 @@ mod tests {
     #[test]
     fn crc32_matches_known_vectors() {
         assert_eq!(crc32(b""), 0);
-        assert_eq!(crc32(b"The quick brown fox jumps over the lazy dog"), 0x414FA339);
+        assert_eq!(
+            crc32(b"The quick brown fox jumps over the lazy dog"),
+            0x414FA339
+        );
     }
 
     #[test]

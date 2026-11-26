@@ -1,6 +1,6 @@
 const VALID_CHARACTERS: [char; 37] = [
-    '_', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
-    'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+    '_', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r',
+    's', 't', 'u', 'v', 'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
 ];
 
 pub fn name_to_long(name: &str) -> i64 {
@@ -41,7 +41,13 @@ pub fn asterisks_for_string(string: &str) -> String {
 }
 
 pub fn decode_dns(address: i32) -> String {
-    format!("{}.{}.{}.{}", (address >> 24) & 0xff, (address >> 16) & 0xff, (address >> 8) & 0xff, address & 0xff)
+    format!(
+        "{}.{}.{}.{}",
+        (address >> 24) & 0xff,
+        (address >> 16) & 0xff,
+        (address >> 8) & 0xff,
+        address & 0xff
+    )
 }
 
 pub fn sprite_name_to_hash(sprite_name: &str) -> i64 {

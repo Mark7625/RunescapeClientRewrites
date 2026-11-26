@@ -140,7 +140,13 @@ fn make_maps(block: &mut BZip2DecompressionState) {
     }
 }
 
-pub fn decompress(output: &mut [u8], ret_val: i32, bz_stream: &[u8], max_len: i32, min_len: i32) -> i32 {
+pub fn decompress(
+    output: &mut [u8],
+    ret_val: i32,
+    bz_stream: &[u8],
+    max_len: i32,
+    min_len: i32,
+) -> i32 {
     let mut state = BZip2DecompressionState::new();
     decompress_with_state(&mut state, output, ret_val, bz_stream, max_len, min_len)
 }
@@ -176,7 +182,8 @@ fn decompress_block(block: &mut BZip2DecompressionState, stream: &[u8], out_buf:
             let num_bits = $n;
             loop {
                 if block.bs_live >= num_bits {
-                    let v = (block.bs_buff >> (block.bs_live - num_bits)) & ((1i32 << num_bits) - 1);
+                    let v =
+                        (block.bs_buff >> (block.bs_live - num_bits)) & ((1i32 << num_bits) - 1);
                     block.bs_live -= num_bits;
                     break v;
                 }
@@ -458,7 +465,8 @@ fn decompress_block(block: &mut BZip2DecompressionState, stream: &[u8], out_buf:
                         let mut kk_: i32 = 4095;
                         for ii in (0..16).rev() {
                             for jj in (0..16).rev() {
-                                block.mtfa[kk_ as usize] = block.mtfa[(block.mtfbase[ii as usize] + jj) as usize];
+                                block.mtfa[kk_ as usize] =
+                                    block.mtfa[(block.mtfbase[ii as usize] + jj) as usize];
                                 kk_ -= 1;
                             }
                             block.mtfbase[ii as usize] = kk_ + 1;

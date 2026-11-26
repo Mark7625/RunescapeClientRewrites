@@ -1,7 +1,7 @@
-use crate::cache::buffer::Buffer;
-use crate::rand_util::rand_f64;
 use super::envelope::Envelope;
 use super::sound_filter::SoundFilter;
+use crate::cache::buffer::Buffer;
+use crate::rand_util::rand_f64;
 
 // Envelope/SoundFilter fields are boxed because Java's Instrument holds object references to
 // these, not inline objects - boxing keeps Instrument (and in turn Effect, which holds 10 of
@@ -80,18 +80,32 @@ impl Instrument {
         let mut pitch_modulation_phase = 0i32;
         if let Some(pitch_modulation_envelope) = &mut self.pitch_modulation_envelope {
             pitch_modulation_envelope.reset_values();
-            self.pitch_modulation_amplitude_envelope.as_mut().unwrap().reset_values();
-            pitch_modulation_step = (((pitch_modulation_envelope.end - pitch_modulation_envelope.start) as f64 * 32.768) / d) as i32;
-            pitch_modulation_base_step = ((pitch_modulation_envelope.start as f64 * 32.768) / d) as i32;
+            self.pitch_modulation_amplitude_envelope
+                .as_mut()
+                .unwrap()
+                .reset_values();
+            pitch_modulation_step = (((pitch_modulation_envelope.end
+                - pitch_modulation_envelope.start) as f64
+                * 32.768)
+                / d) as i32;
+            pitch_modulation_base_step =
+                ((pitch_modulation_envelope.start as f64 * 32.768) / d) as i32;
         }
         let mut volume_modulation_step = 0i32;
         let mut volume_modulation_base_step = 0i32;
         let mut volume_modulation_phase = 0i32;
         if let Some(volume_modulation_envelope) = &mut self.volume_modulation_envelope {
             volume_modulation_envelope.reset_values();
-            self.volume_modulation_amplitude.as_mut().unwrap().reset_values();
-            volume_modulation_step = (((volume_modulation_envelope.end - volume_modulation_envelope.start) as f64 * 32.768) / d) as i32;
-            volume_modulation_base_step = ((volume_modulation_envelope.start as f64 * 32.768) / d) as i32;
+            self.volume_modulation_amplitude
+                .as_mut()
+                .unwrap()
+                .reset_values();
+            volume_modulation_step = (((volume_modulation_envelope.end
+                - volume_modulation_envelope.start) as f64
+                * 32.768)
+                / d) as i32;
+            volume_modulation_base_step =
+                ((volume_modulation_envelope.start as f64 * 32.768) / d) as i32;
         }
 
         let mut phases = [0i32; 5];
@@ -105,7 +119,10 @@ impl Instrument {
                 phases[id] = 0;
                 delays[id] = (self.oscillation_delay[id] as f64 * d) as i32;
                 volume_step[id] = (self.oscillation_volume[id] << 14) / 100;
-                pitch_step[id] = (((pitch_envelope.end - pitch_envelope.start) as f64 * 32.768 * 1.0057929410678534_f64.powi(self.oscillation_pitch[id])) / d) as i32;
+                pitch_step[id] = (((pitch_envelope.end - pitch_envelope.start) as f64
+                    * 32.768
+                    * 1.0057929410678534_f64.powi(self.oscillation_pitch[id]))
+                    / d) as i32;
                 pitch_base_step[id] = ((pitch_envelope.start as f64 * 32.768) / d) as i32;
             }
         }
@@ -123,21 +140,56 @@ impl Instrument {
             let mut volume_change = self.volume_envelope.as_mut().unwrap().step(steps);
             if let Some(form) = pitch_modulation_form {
                 let modulation = self.pitch_modulation_envelope.as_mut().unwrap().step(steps);
-                let modulation_amplitude = self.pitch_modulation_amplitude_envelope.as_mut().unwrap().step(steps);
-                pitch_change += Self::evaluate_wave(modulation_amplitude, pitch_modulation_phase, form, noise, sine) >> 1;
-                pitch_modulation_phase += ((modulation * pitch_modulation_step) >> 16) + pitch_modulation_base_step;
+                let modulation_amplitude = self
+                    .pitch_modulation_amplitude_envelope
+                    .as_mut()
+                    .unwrap()
+                    .step(steps);
+                pitch_change += Self::evaluate_wave(
+                    modulation_amplitude,
+                    pitch_modulation_phase,
+                    form,
+                    noise,
+                    sine,
+                ) >> 1;
+                pitch_modulation_phase +=
+                    ((modulation * pitch_modulation_step) >> 16) + pitch_modulation_base_step;
             }
             if let Some(form) = volume_modulation_form {
-                let modulation = self.volume_modulation_envelope.as_mut().unwrap().step(steps);
-                let modulation_amplitude = self.volume_modulation_amplitude.as_mut().unwrap().step(steps);
-                volume_change = (volume_change * ((Self::evaluate_wave(modulation_amplitude, volume_modulation_phase, form, noise, sine) >> 1) + 32768)) >> 15;
-                volume_modulation_phase += ((modulation * volume_modulation_step) >> 16) + volume_modulation_base_step;
+                let modulation = self
+                    .volume_modulation_envelope
+                    .as_mut()
+                    .unwrap()
+                    .step(steps);
+                let modulation_amplitude = self
+                    .volume_modulation_amplitude
+                    .as_mut()
+                    .unwrap()
+                    .step(steps);
+                volume_change = (volume_change
+                    * ((Self::evaluate_wave(
+                        modulation_amplitude,
+                        volume_modulation_phase,
+                        form,
+                        noise,
+                        sine,
+                    ) >> 1)
+                        + 32768))
+                    >> 15;
+                volume_modulation_phase +=
+                    ((modulation * volume_modulation_step) >> 16) + volume_modulation_base_step;
             }
             for id in 0..5usize {
                 if self.oscillation_volume[id] != 0 {
                     let position = offset + delays[id];
                     if position < steps {
-                        output[position as usize] += Self::evaluate_wave((volume_change * volume_step[id]) >> 15, phases[id], pitch_envelope_form, noise, sine);
+                        output[position as usize] += Self::evaluate_wave(
+                            (volume_change * volume_step[id]) >> 15,
+                            phases[id],
+                            pitch_envelope_form,
+                            noise,
+                            sine,
+                        );
                         phases[id] += ((pitch_change * pitch_step[id]) >> 16) + pitch_base_step[id];
                     }
                 }
@@ -145,7 +197,10 @@ impl Instrument {
         }
 
         if self.gating_release_envelope.is_some() {
-            self.gating_release_envelope.as_mut().unwrap().reset_values();
+            self.gating_release_envelope
+                .as_mut()
+                .unwrap()
+                .reset_values();
             self.gating_attack_envelope.as_mut().unwrap().reset_values();
             let mut counter = 0i32;
             let mut muted = true;
@@ -172,7 +227,8 @@ impl Instrument {
         if self.delay_time > 0 && self.delay_feedback > 0 {
             let delay = (self.delay_time as f64 * d) as i32;
             for position in delay..steps {
-                output[position as usize] += (output[(position - delay) as usize] * self.delay_feedback) / 100;
+                output[position as usize] +=
+                    (output[(position - delay) as usize] * self.delay_feedback) / 100;
             }
         }
 
@@ -190,12 +246,17 @@ impl Instrument {
                     delay = steps - big_m;
                 }
                 while n < delay {
-                    let mut y = (output[(n + big_m) as usize] as i64 * filter.inv_unity as i64 >> 16) as i32;
+                    let mut y = (output[(n + big_m) as usize] as i64 * filter.inv_unity as i64
+                        >> 16) as i32;
                     for k8 in 0..big_m {
-                        y += (output[(n + big_m - 1 - k8) as usize] as i64 * filter.coefficient[0][k8 as usize] as i64 >> 16) as i32;
+                        y += (output[(n + big_m - 1 - k8) as usize] as i64
+                            * filter.coefficient[0][k8 as usize] as i64
+                            >> 16) as i32;
                     }
                     for j9 in 0..n {
-                        y -= (output[(n - 1 - j9) as usize] as i64 * filter.coefficient[1][j9 as usize] as i64 >> 16) as i32;
+                        y -= (output[(n - 1 - j9) as usize] as i64
+                            * filter.coefficient[1][j9 as usize] as i64
+                            >> 16) as i32;
                     }
                     output[n as usize] = y;
                     t = filter_envelope.step(steps + 1);
@@ -209,12 +270,17 @@ impl Instrument {
                         delay = steps - big_m;
                     }
                     while n < delay {
-                        let mut y = (output[(n + big_m) as usize] as i64 * filter.inv_unity as i64 >> 16) as i32;
+                        let mut y = (output[(n + big_m) as usize] as i64 * filter.inv_unity as i64
+                            >> 16) as i32;
                         for position in 0..big_m {
-                            y += (output[(n + big_m - 1 - position) as usize] as i64 * filter.coefficient[0][position as usize] as i64 >> 16) as i32;
+                            y += (output[(n + big_m - 1 - position) as usize] as i64
+                                * filter.coefficient[0][position as usize] as i64
+                                >> 16) as i32;
                         }
                         for position in 0..big_n {
-                            y -= (output[(n - 1 - position) as usize] as i64 * filter.coefficient[1][position as usize] as i64 >> 16) as i32;
+                            y -= (output[(n - 1 - position) as usize] as i64
+                                * filter.coefficient[1][position as usize] as i64
+                                >> 16) as i32;
                         }
                         output[n as usize] = y;
                         t = filter_envelope.step(steps + 1);
@@ -230,10 +296,14 @@ impl Instrument {
                 while n < steps {
                     let mut y = 0i32;
                     for position in (n + big_m - steps)..big_m {
-                        y += (output[(n + big_m - 1 - position) as usize] as i64 * filter.coefficient[0][position as usize] as i64 >> 16) as i32;
+                        y += (output[(n + big_m - 1 - position) as usize] as i64
+                            * filter.coefficient[0][position as usize] as i64
+                            >> 16) as i32;
                     }
                     for position in 0..big_n {
-                        y -= (output[(n - 1 - position) as usize] as i64 * filter.coefficient[1][position as usize] as i64 >> 16) as i32;
+                        y -= (output[(n - 1 - position) as usize] as i64
+                            * filter.coefficient[1][position as usize] as i64
+                            >> 16) as i32;
                     }
                     output[n as usize] = y;
                     n += 1;
@@ -270,7 +340,8 @@ impl Instrument {
             self.pitch_modulation_envelope = Some(Box::new(pitch_modulation_envelope));
             let mut pitch_modulation_amplitude_envelope = Envelope::default();
             pitch_modulation_amplitude_envelope.decode(stream);
-            self.pitch_modulation_amplitude_envelope = Some(Box::new(pitch_modulation_amplitude_envelope));
+            self.pitch_modulation_amplitude_envelope =
+                Some(Box::new(pitch_modulation_amplitude_envelope));
         }
 
         option = stream.get_unsigned_byte();

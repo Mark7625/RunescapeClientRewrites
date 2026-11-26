@@ -1,4 +1,4 @@
-use crate::definition::{item_definition, ItemDefinitionIndex};
+use crate::definition::{ItemDefinitionIndex, item_definition};
 use crate::model::Model;
 
 // Port of Item.java - a ground item instance (position + stack size), as opposed to

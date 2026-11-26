@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 use crate::client_constants::bitfield_max_value;
 use crate::collection::Cache;
 use crate::definition::VarBit;
@@ -49,13 +49,22 @@ impl GameObjectDefinitionIndex {
     // round-robin ring as a tiny cache - skipped since it's a pure allocation optimization with
     // no behavioral effect (every call here just reparses the record fresh).
     pub fn get_definition(&self, id: i32) -> GameObjectDefinition {
-        let Some(&offset) = (id >= 0).then(|| id as usize).and_then(|i| self.stream_offsets.get(i)) else {
-            return GameObjectDefinition { id, ..Default::default() };
+        let Some(&offset) = (id >= 0)
+            .then(|| id as usize)
+            .and_then(|i| self.stream_offsets.get(i))
+        else {
+            return GameObjectDefinition {
+                id,
+                ..Default::default()
+            };
         };
 
         let mut buffer = Buffer::new(&self.stream);
         buffer.position = offset as usize;
-        let mut definition = GameObjectDefinition { id, ..Default::default() };
+        let mut definition = GameObjectDefinition {
+            id,
+            ..Default::default()
+        };
         definition.load_definition(&mut buffer, self.low_memory);
         definition
     }
@@ -217,7 +226,11 @@ impl GameObjectDefinition {
                 30..=38 => {
                     let actions = self.actions.get_or_insert_with(Default::default);
                     let text = stream.get_string();
-                    actions[(opcode - 30) as usize] = if text.eq_ignore_ascii_case("hidden") { None } else { Some(text) };
+                    actions[(opcode - 30) as usize] = if text.eq_ignore_ascii_case("hidden") {
+                        None
+                    } else {
+                        Some(text)
+                    };
                 }
                 40 => {
                     let colour_count = stream.get_unsigned_byte();
@@ -267,7 +280,8 @@ impl GameObjectDefinition {
             }
         }
         if explicit_actions == -1 {
-            self.has_actions = self.model_ids.is_some() && self.model_types.as_ref().is_none_or(|types| types[0] == 10);
+            self.has_actions = self.model_ids.is_some()
+                && self.model_types.as_ref().is_none_or(|types| types[0] == 10);
             if self.actions.is_some() {
                 self.has_actions = true;
             }
@@ -292,7 +306,9 @@ impl GameObjectDefinition {
         match &self.model_types {
             None => match &self.model_ids {
                 None => true,
-                Some(ids) => model_type != 10 || ids.iter().all(|&id| Model::is_cached(id & 0xffff)),
+                Some(ids) => {
+                    model_type != 10 || ids.iter().all(|&id| Model::is_cached(id & 0xffff))
+                }
             },
             Some(types) => {
                 let model_ids = self.model_ids.as_ref();
@@ -306,17 +322,24 @@ impl GameObjectDefinition {
         }
     }
 
-    // Port of GameObjectDefinition.getAnimatedModel(). Behaviorally this always bottoms out at
-    // None in practice (Model::get_model() never succeeds - see model.rs), but every step up to
-    // that leaf call - the mirror-hash cache keying, the model-type resolution, the recolour/
-    // scale/translate/lighting chain - is the real logic, faithfully ported.
-    pub fn get_animated_model(&self, index: &GameObjectDefinitionIndex, model_type: i32, animation_id: i32, face: i32) -> Option<Model> {
+    // Port of GameObjectDefinition.getAnimatedModel() - the mirror-hash cache keying, the
+    // model-type resolution, the recolour/scale/translate/lighting chain, all real.
+    pub fn get_animated_model(
+        &self,
+        index: &GameObjectDefinitionIndex,
+        model_type: i32,
+        animation_id: i32,
+        face: i32,
+    ) -> Option<Model> {
         let hash: i64;
         let mut sub_model: Option<Model>;
 
         if let Some(model_types) = &self.model_types {
             let model_type_index = model_types.iter().position(|&t| t == model_type)?;
-            hash = ((self.id as i64) << 6) + ((model_type_index as i64) << 3) + face as i64 + (((animation_id + 1) as i64) << 32);
+            hash = ((self.id as i64) << 6)
+                + ((model_type_index as i64) << 3)
+                + face as i64
+                + (((animation_id + 1) as i64) << 32);
             if let Some(cached) = index.animated_model_cache.borrow_mut().get(hash) {
                 return Some(cached.clone());
             }
@@ -333,7 +356,10 @@ impl GameObjectDefinition {
                     if mirror {
                         m.mirror();
                     }
-                    index.model_cache.borrow_mut().put(model_id as i64, m.clone());
+                    index
+                        .model_cache
+                        .borrow_mut()
+                        .put(model_id as i64, m.clone());
                     Some(m)
                 }
             };
@@ -355,7 +381,11 @@ impl GameObjectDefinition {
                 if mirror {
                     sub_model_id += 0x10000;
                 }
-                let cached_sub = index.model_cache.borrow_mut().get(sub_model_id as i64).cloned();
+                let cached_sub = index
+                    .model_cache
+                    .borrow_mut()
+                    .get(sub_model_id as i64)
+                    .cloned();
                 let resolved = match cached_sub {
                     Some(m) => m,
                     None => {
@@ -363,7 +393,10 @@ impl GameObjectDefinition {
                         if mirror {
                             m.mirror();
                         }
-                        index.model_cache.borrow_mut().put(sub_model_id as i64, m.clone());
+                        index
+                            .model_cache
+                            .borrow_mut()
+                            .put(sub_model_id as i64, m.clone());
                         m
                     }
                 };
@@ -380,7 +413,12 @@ impl GameObjectDefinition {
         let scale = self.scale_x != 128 || self.scale_y != 128 || self.scale_z != 128;
         let translate = self.translate_x != 0 || self.translate_y != 0 || self.translate_z != 0;
         let sub_model = sub_model?;
-        let mut animated_model = Model::new_transformed(self.modified_model_colours.is_none(), animation_id == -1, face == 0 && animation_id == -1 && !scale && !translate, &sub_model);
+        let mut animated_model = Model::new_transformed(
+            self.modified_model_colours.is_none(),
+            animation_id == -1,
+            face == 0 && animation_id == -1 && !scale && !translate,
+            &sub_model,
+        );
         if animation_id != -1 {
             animated_model.create_bones();
             animated_model.apply_transformation(animation_id);
@@ -392,7 +430,9 @@ impl GameObjectDefinition {
             animated_model.rotate_90_degrees();
             remaining_face -= 1;
         }
-        if let (Some(modified), Some(original)) = (&self.modified_model_colours, &self.original_model_colours) {
+        if let (Some(modified), Some(original)) =
+            (&self.modified_model_colours, &self.original_model_colours)
+        {
             for (&m, &o) in modified.iter().zip(original.iter()) {
                 animated_model.recolour(m, o);
             }
@@ -403,18 +443,27 @@ impl GameObjectDefinition {
         if translate {
             animated_model.translate(self.translate_x, self.translate_y, self.translate_z);
         }
-        animated_model.apply_lighting(64 + self.ambient, 768 + self.diffuse * 5, -50, -10, -50, !self.delay_shading);
+        animated_model.apply_lighting(
+            64 + self.ambient,
+            768 + self.diffuse * 5,
+            -50,
+            -10,
+            -50,
+            !self.delay_shading,
+        );
         if self.solid_raw == 1 {
             animated_model.an_int_1654 = animated_model.model_height;
         }
-        index.animated_model_cache.borrow_mut().put(hash, animated_model.clone());
+        index
+            .animated_model_cache
+            .borrow_mut()
+            .put(hash, animated_model.clone());
         Some(animated_model)
     }
 
     // Port of GameObjectDefinition.getModelAt(). Parameter order matches Java's
     // getModelAt(type, face, heightBottomLeft, heightBottomRight, heightTopRight, heightTopLeft,
-    // animationId) exactly. The adjustToTerrain vertex-height blending loop is real; it just
-    // never runs while get_animated_model() above always resolves to None.
+    // animationId) exactly.
     #[allow(clippy::too_many_arguments)]
     pub fn get_model_at(
         &self,
@@ -432,13 +481,20 @@ impl GameObjectDefinition {
             model = Model::new_adjusted(self.adjust_to_terrain, self.delay_shading, &model);
         }
         if self.adjust_to_terrain {
-            let average_height = (height_bottom_left + height_bottom_right + height_top_right + height_top_left) / 4;
+            let average_height =
+                (height_bottom_left + height_bottom_right + height_top_right + height_top_left) / 4;
             let vertex_count = model.vertex_count as usize;
-            for v in 0..vertex_count.min(model.vertices_x.len()).min(model.vertices_z.len()).min(model.vertices_y.len()) {
+            for v in 0..vertex_count
+                .min(model.vertices_x.len())
+                .min(model.vertices_z.len())
+                .min(model.vertices_y.len())
+            {
                 let x = model.vertices_x[v];
                 let z = model.vertices_z[v];
-                let south_height = height_bottom_left + ((height_bottom_right - height_bottom_left) * (x + 64)) / 128;
-                let north_height = height_top_left + ((height_top_right - height_top_left) * (x + 64)) / 128;
+                let south_height = height_bottom_left
+                    + ((height_bottom_right - height_bottom_left) * (x + 64)) / 128;
+                let north_height =
+                    height_top_left + ((height_top_right - height_top_left) * (x + 64)) / 128;
                 let height = south_height + ((north_height - south_height) * (z + 64)) / 128;
                 model.vertices_y[v] += height - average_height;
             }
@@ -451,13 +507,27 @@ impl GameObjectDefinition {
     // the caller currently has no live interface-settings array to pass in (no varp tracking is
     // wired up yet - see AGENTS.md), so every real caller today would pass an empty slice and
     // get None back, same observable result as the old stub.
-    pub fn get_child_definition(&self, index: &GameObjectDefinitionIndex, var_bits: &[VarBit], interface_settings: &[i32]) -> Option<GameObjectDefinition> {
+    pub fn get_child_definition(
+        &self,
+        index: &GameObjectDefinitionIndex,
+        var_bits: &[VarBit],
+        interface_settings: &[i32],
+    ) -> Option<GameObjectDefinition> {
         let child = if self.var_bit_id != -1 {
             let var_bit = var_bits.get(self.var_bit_id as usize)?;
-            let bit = bitfield_max_value(var_bit.most_significant_bit - var_bit.least_significant_bit);
-            (interface_settings.get(var_bit.config_id as usize).copied().unwrap_or(0) >> var_bit.least_significant_bit) & bit
+            let bit =
+                bitfield_max_value(var_bit.most_significant_bit - var_bit.least_significant_bit);
+            (interface_settings
+                .get(var_bit.config_id as usize)
+                .copied()
+                .unwrap_or(0)
+                >> var_bit.least_significant_bit)
+                & bit
         } else if self.config_ids != -1 {
-            interface_settings.get(self.config_ids as usize).copied().unwrap_or(0)
+            interface_settings
+                .get(self.config_ids as usize)
+                .copied()
+                .unwrap_or(0)
         } else {
             -1
         };

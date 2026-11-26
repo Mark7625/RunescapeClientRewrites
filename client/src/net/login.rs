@@ -13,7 +13,10 @@ pub enum LoginOutcome {
 }
 
 fn failed(message1: &str, message2: &str) -> LoginOutcome {
-    LoginOutcome::Failed { message1: message1.to_string(), message2: message2.to_string() }
+    LoginOutcome::Failed {
+        message1: message1.to_string(),
+        message2: message2.to_string(),
+    }
 }
 
 // Matches Client.login()'s response-code switch. Codes not ending in a retry (1, -1, 21) just
@@ -21,20 +24,53 @@ fn failed(message1: &str, message2: &str) -> LoginOutcome {
 fn response_message(code: i32) -> Option<LoginOutcome> {
     match code {
         3 => Some(failed("", "Invalid username or password.")),
-        4 => Some(failed("Your account has been disabled.", "Please check your message-center for details.")),
-        5 => Some(failed("Your account is already logged in.", "Try again in 60 secs...")),
-        6 => Some(failed("RuneScape has been updated!", "Please reload this page.")),
-        7 => Some(failed("This world is full.", "Please use a different world.")),
+        4 => Some(failed(
+            "Your account has been disabled.",
+            "Please check your message-center for details.",
+        )),
+        5 => Some(failed(
+            "Your account is already logged in.",
+            "Try again in 60 secs...",
+        )),
+        6 => Some(failed(
+            "RuneScape has been updated!",
+            "Please reload this page.",
+        )),
+        7 => Some(failed(
+            "This world is full.",
+            "Please use a different world.",
+        )),
         8 => Some(failed("Unable to connect.", "Login server offline.")),
-        9 => Some(failed("Login limit exceeded.", "Too many connections from your address.")),
+        9 => Some(failed(
+            "Login limit exceeded.",
+            "Too many connections from your address.",
+        )),
         10 => Some(failed("Unable to connect.", "Bad session id.")),
         11 => Some(failed("", "Login server rejected session.")),
-        12 => Some(failed("You need a members account to login to this world.", "Please subscribe, or use a different world.")),
-        13 => Some(failed("Could not complete login.", "Please try using a different world.")),
-        14 => Some(failed("The server is being updated.", "Please wait 1 minute and try again.")),
-        16 => Some(failed("Login attempts exceeded.", "Please wait 1 minute and try again.")),
-        17 => Some(failed("You are standing in a members-only area.", "To play on this world move to a free area first")),
-        20 => Some(failed("Invalid loginserver requested", "Please try using a different world.")),
+        12 => Some(failed(
+            "You need a members account to login to this world.",
+            "Please subscribe, or use a different world.",
+        )),
+        13 => Some(failed(
+            "Could not complete login.",
+            "Please try using a different world.",
+        )),
+        14 => Some(failed(
+            "The server is being updated.",
+            "Please wait 1 minute and try again.",
+        )),
+        16 => Some(failed(
+            "Login attempts exceeded.",
+            "Please wait 1 minute and try again.",
+        )),
+        17 => Some(failed(
+            "You are standing in a members-only area.",
+            "To play on this world move to a free area first",
+        )),
+        20 => Some(failed(
+            "Invalid loginserver requested",
+            "Please try using a different world.",
+        )),
         _ => None,
     }
 }
@@ -46,7 +82,12 @@ pub fn login(host: &str, port: u16, username: &str, password: &str) -> LoginOutc
     }
 }
 
-fn login_inner(host: &str, port: u16, username: &str, password: &str) -> std::io::Result<LoginOutcome> {
+fn login_inner(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+) -> std::io::Result<LoginOutcome> {
     let mut initial_response_failures = 0;
 
     loop {
@@ -67,7 +108,12 @@ fn login_inner(host: &str, port: u16, username: &str, password: &str) -> std::io
             stream.read_exact(&mut session_key_bytes)?;
             let server_session_key = i64::from_be_bytes(session_key_bytes);
 
-            let seed = [rand_i32(), rand_i32(), (server_session_key >> 32) as i32, server_session_key as i32];
+            let seed = [
+                rand_i32(),
+                rand_i32(),
+                (server_session_key >> 32) as i32,
+                server_session_key as i32,
+            ];
 
             let mut inner = OutBuffer::new();
             inner.put(10);
@@ -112,7 +158,9 @@ fn login_inner(host: &str, port: u16, username: &str, password: &str) -> std::io
                 stream.read_exact(&mut rest)?;
                 let rights = rest[0] as i32;
                 let flagged = rest[1] == 1;
-                return Ok(LoginOutcome::Success(Session::new(stream, encryptor, decryptor, rights, flagged)));
+                return Ok(LoginOutcome::Success(Session::new(
+                    stream, encryptor, decryptor, rights, flagged,
+                )));
             }
             if response_code == 21 {
                 let mut count_byte = [0u8; 1];
@@ -129,9 +177,15 @@ fn login_inner(host: &str, port: u16, username: &str, password: &str) -> std::io
                 continue;
             }
             return Ok(if initial_response_code == 0 {
-                failed("No response from loginserver", "Please wait 1 minute and try again.")
+                failed(
+                    "No response from loginserver",
+                    "Please wait 1 minute and try again.",
+                )
             } else {
-                failed("No response from server", "Please try using a different world.")
+                failed(
+                    "No response from server",
+                    "Please try using a different world.",
+                )
             });
         }
 
@@ -139,7 +193,10 @@ fn login_inner(host: &str, port: u16, username: &str, password: &str) -> std::io
             return Ok(outcome);
         }
 
-        return Ok(failed("Unexpected server response", "Please try using a different world."));
+        return Ok(failed(
+            "Unexpected server response",
+            "Please try using a different world.",
+        ));
     }
 }
 
@@ -158,7 +215,10 @@ mod login_integration_test {
     fn connect_to_local_test_server() {
         match login("127.0.0.1", 43594, "rusttestuser", "rusttestpass") {
             LoginOutcome::Success(session) => {
-                println!("login ok: rights={} flagged={}", session.rights, session.flagged);
+                println!(
+                    "login ok: rights={} flagged={}",
+                    session.rights, session.flagged
+                );
                 // The server disconnects after 5 real seconds of receiving nothing at all -
                 // stay connected well past that with only tick_keepalive() driving traffic (no
                 // real gameplay packets) to prove the keepalive filler alone is enough.
@@ -182,7 +242,7 @@ mod login_integration_test {
         use crate::screen::GameScreen;
         use std::path::Path;
 
-        let mut boot = BootSequence::new(Path::new("cache"));
+        let mut boot = BootSequence::new(Path::new("cache"), false);
         loop {
             if let crate::boot::StepOutcome::Done = boot.step() {
                 break;
@@ -193,13 +253,23 @@ mod login_integration_test {
         match login("127.0.0.1", 43594, "rsscrntest", "rsscrntest") {
             LoginOutcome::Success(session) => {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                let mut game_screen = GameScreen::new(Path::new("cache"), assets, "rsscrntest".to_string());
+                let mut game_screen =
+                    GameScreen::new(Path::new("cache"), assets, "rsscrntest".to_string());
                 let mut screen = DrawingArea::new(765, 503);
                 for _ in 0..30 {
                     let mut world = session.world.lock().unwrap();
                     game_screen.tick(&mut world);
-                    game_screen.draw(&mut screen, &mut world, false, false, false, false);
+                    game_screen.draw(&mut screen, &mut world, false, false, false, false, 0, 0);
                 }
+                let placed = game_screen
+                    .assets
+                    .world_controller
+                    .count_placed_renderables();
+                assert!(
+                    placed > 0,
+                    "expected at least one placed Wall/WallDecoration/GroundDecoration/InteractiveObject to have a real Animable after a real region load"
+                );
+                println!("{placed} placed renderables after a real region load");
                 let mut rgba = vec![0u8; (765 * 503 * 4) as usize];
                 for (i, &px) in screen.pixels.iter().enumerate() {
                     rgba[i * 4] = (px >> 16) as u8;
@@ -207,7 +277,14 @@ mod login_integration_test {
                     rgba[i * 4 + 2] = px as u8;
                     rgba[i * 4 + 3] = 255;
                 }
-                image::save_buffer("game_screen_test.png", &rgba, 765, 503, image::ColorType::Rgba8).unwrap();
+                image::save_buffer(
+                    "game_screen_test.png",
+                    &rgba,
+                    765,
+                    503,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
                 println!("wrote game_screen_test.png");
             }
             LoginOutcome::Failed { message1, message2 } => {

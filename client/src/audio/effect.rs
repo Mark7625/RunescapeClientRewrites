@@ -1,5 +1,5 @@
-use crate::cache::buffer::Buffer;
 use super::instrument::{self, Instrument};
+use crate::cache::buffer::Buffer;
 
 pub struct Effect {
     // Boxed for the same reason as Instrument's envelope fields - Java's Effect holds Instrument
@@ -11,7 +11,11 @@ pub struct Effect {
 
 impl Default for Effect {
     fn default() -> Self {
-        Effect { instruments: Default::default(), loop_start: 0, loop_end: 0 }
+        Effect {
+            instruments: Default::default(),
+            loop_start: 0,
+            loop_end: 0,
+        }
     }
 }
 
@@ -50,7 +54,13 @@ impl EffectTable {
             effects[effect_id as usize] = Some(effect);
         }
 
-        EffectTable { effects, effect_delays, output, noise, sine }
+        EffectTable {
+            effects,
+            effect_delays,
+            output,
+            noise,
+            sine,
+        }
     }
 
     // Port of Effect.data(int, int) - encodes effect `id` as a playable WAV, looped `loops`
@@ -142,7 +152,12 @@ impl Effect {
         let step_count = (22050 * duration) / 1000;
         let mut loop_start = (22050 * self.loop_start) / 1000;
         let mut loop_end = (22050 * self.loop_end) / 1000;
-        if loop_start < 0 || loop_start > step_count || loop_end < 0 || loop_end > step_count || loop_start >= loop_end {
+        if loop_start < 0
+            || loop_start > step_count
+            || loop_end < 0
+            || loop_end > step_count
+            || loop_start >= loop_end
+        {
             loop_count = 0;
         }
         let mut length = step_count + (loop_end - loop_start) * (loop_count - 1);
@@ -153,8 +168,13 @@ impl Effect {
         for instrument in self.instruments.iter_mut().flatten() {
             let instrument_duration = (instrument.duration * 22050) / 1000;
             let offset = (instrument.begin * 22050) / 1000;
-            let samples = instrument.synthesise(instrument_duration, instrument.duration, noise, sine);
-            for (sample, &value) in samples.iter().enumerate().take(instrument_duration as usize) {
+            let samples =
+                instrument.synthesise(instrument_duration, instrument.duration, noise, sine);
+            for (sample, &value) in samples
+                .iter()
+                .enumerate()
+                .take(instrument_duration as usize)
+            {
                 let index = (sample as i32 + offset + 44) as usize;
                 output[index] = output[index].wrapping_add((value >> 8) as u8);
             }
@@ -167,11 +187,17 @@ impl Effect {
             length += 44;
             let offset = length - step_count;
             if step_count - loop_end >= 0 {
-                output.copy_within(loop_end as usize..step_count as usize, (loop_end + offset) as usize);
+                output.copy_within(
+                    loop_end as usize..step_count as usize,
+                    (loop_end + offset) as usize,
+                );
             }
             for loop_index in 1..loop_count {
                 let shift = (loop_end - loop_start) * loop_index;
-                output.copy_within(loop_start as usize..loop_end as usize, (loop_start + shift) as usize);
+                output.copy_within(
+                    loop_start as usize..loop_end as usize,
+                    (loop_start + shift) as usize,
+                );
             }
             length -= 44;
         }

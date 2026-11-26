@@ -1,20 +1,25 @@
 use std::fs::File;
 use std::fs::OpenOptions;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use flate2::read::GzDecoder;
+
+use crate::animation::AnimationTable;
 use crate::audio::EffectTable;
 use crate::bench::BootTimer;
 use crate::cache::{Archive, FileCache};
 use crate::censor::CensorData;
 use crate::definition::{
-    AnimationSequence, EntityDefinitionIndex, FloorDefinition, GameObjectDefinitionIndex, IdentityKit, ItemDefinitionIndex, SpotAnimation, VarBit, Varp,
+    AnimationSequence, EntityDefinitionIndex, FloorDefinition, GameObjectDefinitionIndex,
+    IdentityKit, ItemDefinitionIndex, SpotAnimation, VarBit, Varp,
 };
 use crate::gfx::{DrawingArea, GameFont, IndexedImage, Minimap, Sprite};
 use crate::ondemand::OnDemandFetcher;
 use crate::rasterizer::Rasterizer;
 use crate::rs_interface::{self, RSInterface};
 use crate::scene::{CollisionMap, WorldController};
-use crate::screen::{loading_screen, TitleScreen};
+use crate::screen::{TitleScreen, loading_screen};
 
 pub struct GameAssets {
     pub world_controller: WorldController,
@@ -70,8 +75,11 @@ pub struct GameAssets {
     pub back_vmid_ip3: DrawingArea,
     pub back_vmid_ip2_2: DrawingArea,
 
-    // On-demand models/animations/maps/music fetched below are only counted, not kept, since
-    // nothing uses them yet (no model/animation/map renderer ported). "Fetched" means
+    // On-demand animations/maps/music fetched below are only counted, not kept, since nothing
+    // uses them yet (no animation-deformation/map/midi renderer ported). Models are the
+    // exception - crate::model::init() (called alongside this counting loop) gives every
+    // Model::get_model()/is_cached() call its own real, independent path to the local cache
+    // (see model.rs), so model data itself no longer depends on this count. "Fetched" means
     // successfully decompressed from the local per-type cache; our local cache always wins
     // here since we don't implement the on-demand network protocol or its CRC-mismatch gate.
     pub models_fetched: i32,
@@ -100,8 +108,19 @@ fn open_cache(cache_dir: &Path, idx_name: &str, store_id: i32) -> FileCache {
 }
 
 fn load_archive(cache: &mut FileCache, index: i32, name: &str) -> Archive {
-    let data = cache.decompress(index).unwrap_or_else(|| panic!("failed to decompress archive {index} ({name})"));
+    let data = cache
+        .decompress(index)
+        .unwrap_or_else(|| panic!("failed to decompress archive {index} ({name})"));
     Archive::new(data)
+}
+
+// On-demand file types (animations included, same as models and maps - see model.rs/
+// game_screen.rs's own copies of this) are stored gzip-compressed on top of FileCache's own
+// sector-chain layer, matching OnDemandFetcher::get_next_node's gunzip step.
+fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
+    let mut output = Vec::new();
+    GzDecoder::new(data).read_to_end(&mut output).ok()?;
+    Some(output)
 }
 
 fn rsimage_producer(sprite: &Sprite) -> DrawingArea {
@@ -169,8 +188,8 @@ pub enum StepOutcome {
 }
 
 impl BootSequence {
-    pub fn new(cache_dir: &Path) -> Self {
-        let mut timer = BootTimer::new();
+    pub fn new(cache_dir: &Path, bench_enabled: bool) -> Self {
+        let mut timer = BootTimer::new(bench_enabled);
         timer.record(0, "Loading...");
 
         let mut cache = open_cache(cache_dir, "main_file_cache.idx0", 1);
@@ -237,33 +256,86 @@ impl BootSequence {
                 // so decompress them all at once on separate threads - each with its own
                 // FileCache/file handles - instead of one after another stage by stage.
                 let cache_dir = &self.cache_dir;
-                let (archive_config, archive_interface, archive_media, archive_textures, archive_wordenc, archive_sounds, archive_versions) =
-                    std::thread::scope(|scope| {
-                        let h_config = scope.spawn(|| load_archive(&mut open_cache(cache_dir, "main_file_cache.idx0", 1), 2, "config"));
-                        let h_interface = scope.spawn(|| load_archive(&mut open_cache(cache_dir, "main_file_cache.idx0", 1), 3, "interface"));
-                        let h_media = scope.spawn(|| load_archive(&mut open_cache(cache_dir, "main_file_cache.idx0", 1), 4, "media"));
-                        let h_versions = scope.spawn(|| load_archive(&mut open_cache(cache_dir, "main_file_cache.idx0", 1), 5, "versionlist"));
-                        let h_textures = scope.spawn(|| load_archive(&mut open_cache(cache_dir, "main_file_cache.idx0", 1), 6, "textures"));
-                        let h_wordenc = scope.spawn(|| load_archive(&mut open_cache(cache_dir, "main_file_cache.idx0", 1), 7, "wordenc"));
-                        let h_sounds = scope.spawn(|| load_archive(&mut open_cache(cache_dir, "main_file_cache.idx0", 1), 8, "sounds"));
-                        (
-                            h_config.join().unwrap(),
-                            h_interface.join().unwrap(),
-                            h_media.join().unwrap(),
-                            h_textures.join().unwrap(),
-                            h_wordenc.join().unwrap(),
-                            h_sounds.join().unwrap(),
-                            h_versions.join().unwrap(),
+                let (
+                    archive_config,
+                    archive_interface,
+                    archive_media,
+                    archive_textures,
+                    archive_wordenc,
+                    archive_sounds,
+                    archive_versions,
+                ) = std::thread::scope(|scope| {
+                    let h_config = scope.spawn(|| {
+                        load_archive(
+                            &mut open_cache(cache_dir, "main_file_cache.idx0", 1),
+                            2,
+                            "config",
                         )
                     });
+                    let h_interface = scope.spawn(|| {
+                        load_archive(
+                            &mut open_cache(cache_dir, "main_file_cache.idx0", 1),
+                            3,
+                            "interface",
+                        )
+                    });
+                    let h_media = scope.spawn(|| {
+                        load_archive(
+                            &mut open_cache(cache_dir, "main_file_cache.idx0", 1),
+                            4,
+                            "media",
+                        )
+                    });
+                    let h_versions = scope.spawn(|| {
+                        load_archive(
+                            &mut open_cache(cache_dir, "main_file_cache.idx0", 1),
+                            5,
+                            "versionlist",
+                        )
+                    });
+                    let h_textures = scope.spawn(|| {
+                        load_archive(
+                            &mut open_cache(cache_dir, "main_file_cache.idx0", 1),
+                            6,
+                            "textures",
+                        )
+                    });
+                    let h_wordenc = scope.spawn(|| {
+                        load_archive(
+                            &mut open_cache(cache_dir, "main_file_cache.idx0", 1),
+                            7,
+                            "wordenc",
+                        )
+                    });
+                    let h_sounds = scope.spawn(|| {
+                        load_archive(
+                            &mut open_cache(cache_dir, "main_file_cache.idx0", 1),
+                            8,
+                            "sounds",
+                        )
+                    });
+                    (
+                        h_config.join().unwrap(),
+                        h_interface.join().unwrap(),
+                        h_media.join().unwrap(),
+                        h_textures.join().unwrap(),
+                        h_wordenc.join().unwrap(),
+                        h_sounds.join().unwrap(),
+                        h_versions.join().unwrap(),
+                    )
+                });
                 self.timer.record(15, "Config archive loaded");
 
                 // All 9 of these just read independent entries out of the same (read-only)
                 // config archive, so load them on separate threads instead of one after another.
                 let archive_config_ref = &archive_config;
                 std::thread::scope(|scope| {
-                    let h_anim = scope.spawn(|| AnimationSequence::unpack_config(archive_config_ref));
-                    let h_object = scope.spawn(|| GameObjectDefinitionIndex::load(archive_config_ref, true));
+                    let h_anim =
+                        scope.spawn(|| AnimationSequence::unpack_config(archive_config_ref));
+                    // false (high memory) matches Java's real default - see Rasterizer::new's
+                    // call below and Region::new's own doc comment for why.
+                    let h_object =
+                        scope.spawn(|| GameObjectDefinitionIndex::load(archive_config_ref, false));
                     let h_floor = scope.spawn(|| FloorDefinition::load(archive_config_ref));
                     let h_item = scope.spawn(|| ItemDefinitionIndex::load(archive_config_ref));
                     let h_entity = scope.spawn(|| EntityDefinitionIndex::load(archive_config_ref));
@@ -292,23 +364,40 @@ impl BootSequence {
                 self.archive_versions = Some(archive_versions);
 
                 self.stage = Stage::LoadConfig;
-                StepOutcome::InProgress { percent: 20, label: "Unpacking config".into() }
+                StepOutcome::InProgress {
+                    percent: 20,
+                    label: "Unpacking config".into(),
+                }
             }
             Stage::LoadConfig => {
                 self.timer.record(25, "Interface archive loaded");
                 self.stage = Stage::LoadInterface;
-                StepOutcome::InProgress { percent: 25, label: "Unpacking interfaces".into() }
+                StepOutcome::InProgress {
+                    percent: 25,
+                    label: "Unpacking interfaces".into(),
+                }
             }
             Stage::LoadInterface => {
                 self.timer.record(30, "Media archive loaded");
                 self.stage = Stage::LoadMedia;
-                StepOutcome::InProgress { percent: 30, label: "Requesting 2d graphics".into() }
+                StepOutcome::InProgress {
+                    percent: 30,
+                    label: "Requesting 2d graphics".into(),
+                }
             }
             Stage::LoadMedia => {
-                let archive_textures = self.archive_textures.take().expect("textures archive missing");
+                let archive_textures = self
+                    .archive_textures
+                    .take()
+                    .expect("textures archive missing");
                 self.timer.record(35, "Textures archive loaded");
 
-                let mut rasterizer = Rasterizer::new(true);
+                // Port of Client.setHighMem()/setLowMemory() - Java only goes into low-memory
+                // mode when launched with the "lowmem"="1" parameter; a normal launch defaults to
+                // high memory (full-resolution textures with real per-pixel lighting, instead of
+                // low memory's 4 pre-baked brightness steps - see unpack_textures/
+                // ensure_texture_loaded's own low_memory branches).
+                let mut rasterizer = Rasterizer::new(false);
                 rasterizer.unpack_textures(&archive_textures);
                 rasterizer.calculate_palette(0.8);
                 rasterizer.reset_textures();
@@ -316,15 +405,24 @@ impl BootSequence {
                 self.timer.record(40, "Textures unpacked");
 
                 self.stage = Stage::LoadTextures;
-                StepOutcome::InProgress { percent: 40, label: "Unpacking textures".into() }
+                StepOutcome::InProgress {
+                    percent: 40,
+                    label: "Unpacking textures".into(),
+                }
             }
             Stage::LoadTextures => {
-                let archive_wordenc = self.archive_wordenc.take().expect("wordenc archive missing");
+                let archive_wordenc = self
+                    .archive_wordenc
+                    .take()
+                    .expect("wordenc archive missing");
                 self.timer.record(45, "Wordenc archive loaded");
                 self.censor_data = Some(CensorData::load(&archive_wordenc));
                 self.timer.record(47, "Word filter unpacked");
                 self.stage = Stage::LoadWordenc;
-                StepOutcome::InProgress { percent: 47, label: "Requesting chat system".into() }
+                StepOutcome::InProgress {
+                    percent: 47,
+                    label: "Requesting chat system".into(),
+                }
             }
             Stage::LoadWordenc => {
                 let archive_sounds = self.archive_sounds.take().expect("sounds archive missing");
@@ -333,121 +431,226 @@ impl BootSequence {
                 self.effect_table = Some(EffectTable::load(&sounds_data));
                 self.timer.record(53, "Sound effects unpacked");
                 self.stage = Stage::LoadSounds;
-                StepOutcome::InProgress { percent: 53, label: "Unpacking sounds".into() }
+                StepOutcome::InProgress {
+                    percent: 53,
+                    label: "Unpacking sounds".into(),
+                }
             }
             Stage::LoadSounds => {
                 self.world_controller = Some(WorldController::new());
                 self.collision_maps = (0..4).map(|_| CollisionMap::new()).collect();
                 self.timer.record(56, "Scene arrays allocated");
                 self.stage = Stage::AllocateSceneArrays;
-                StepOutcome::InProgress { percent: 56, label: "Preparing game engine".into() }
+                StepOutcome::InProgress {
+                    percent: 56,
+                    label: "Preparing game engine".into(),
+                }
             }
             Stage::AllocateSceneArrays => {
                 let archive_media = self.archive_media.as_ref().expect("media archive missing");
-                let archive_interface = self.archive_interface.as_ref().expect("interface archive missing");
+                let archive_interface = self
+                    .archive_interface
+                    .as_ref()
+                    .expect("interface archive missing");
 
                 // These groups touch disjoint parts of the (read-only) media archive, and the
                 // interface unpack is independent of all of them, so run everything on separate
                 // threads instead of one after another - matches AGENTS.md's "use multiple CPU
                 // cores" loading guidance.
                 #[allow(clippy::type_complexity)]
-                let (group_a, group_b, group_c, group_d, group_e, group_f, rs_interfaces) = crate::util::with_silent_panics(|| {
-                    std::thread::scope(|scope| {
-                        let h_a = scope.spawn(|| {
-                            let inventory_background_image = IndexedImage::new(archive_media, "invback", 0);
-                            let chat_background_image = IndexedImage::new(archive_media, "chatback", 0);
-                            let minimap = Minimap::load(archive_media);
-                            (inventory_background_image, chat_background_image, minimap)
-                        });
-                        let h_b = scope.spawn(|| {
-                            let back_base_1_image = IndexedImage::new(archive_media, "backbase1", 0);
-                            let back_base_2_image = IndexedImage::new(archive_media, "backbase2", 0);
-                            let back_hmid_1_image = IndexedImage::new(archive_media, "backhmid1", 0);
-                            let side_icon_image = (0..13).map(|i| IndexedImage::new(archive_media, "sideicons", i)).collect();
-                            (back_base_1_image, back_base_2_image, back_hmid_1_image, side_icon_image)
-                        });
-                        let h_c = scope.spawn(|| {
-                            let hit_mark_image = crate::util::parallel_load_until_failure(20, |i| Sprite::from_archive(archive_media, "hitmarks", i));
-                            let head_icons = crate::util::parallel_load_until_failure(20, |i| Sprite::from_archive(archive_media, "headicons", i));
-                            (hit_mark_image, head_icons)
-                        });
-                        let h_d = scope.spawn(|| {
-                            let crosses = (0..8).map(|i| Sprite::from_archive(archive_media, "cross", i)).collect();
-                            let scroll_bar_up = IndexedImage::new(archive_media, "scrollbar", 0);
-                            let scroll_bar_down = IndexedImage::new(archive_media, "scrollbar", 1);
-                            (crosses, scroll_bar_up, scroll_bar_down)
-                        });
-                        let h_e = scope.spawn(|| {
-                            // redstone1/2/3 are each only decompressed once here and cloned for
-                            // the flipped variants below, instead of re-decompressing the same
-                            // sprite from the archive 3-4 times over.
-                            let red_stone_1 = IndexedImage::new(archive_media, "redstone1", 0);
-                            let red_stone_2 = IndexedImage::new(archive_media, "redstone2", 0);
-                            let red_stone_3 = IndexedImage::new(archive_media, "redstone3", 0);
-                            let mut red_stone_1_2 = red_stone_1.clone();
-                            red_stone_1_2.flip_horizontally();
-                            let mut red_stone_2_2 = red_stone_2.clone();
-                            red_stone_2_2.flip_horizontally();
-                            let mut red_stone_1_3 = red_stone_1.clone();
-                            red_stone_1_3.flip_vertically();
-                            let mut red_stone_2_3 = red_stone_2.clone();
-                            red_stone_2_3.flip_vertically();
-                            let mut red_stone_3_2 = red_stone_3.clone();
-                            red_stone_3_2.flip_vertically();
-                            let mut red_stone_1_4 = red_stone_1_2.clone();
-                            red_stone_1_4.flip_vertically();
-                            let mut red_stone_2_4 = red_stone_2_2.clone();
-                            red_stone_2_4.flip_vertically();
-                            let mod_icons = (0..2).map(|i| IndexedImage::new(archive_media, "mod_icons", i)).collect();
-                            (
-                                red_stone_1,
-                                red_stone_2,
-                                red_stone_3,
-                                red_stone_1_2,
-                                red_stone_2_2,
-                                red_stone_1_3,
-                                red_stone_2_3,
-                                red_stone_3_2,
-                                red_stone_1_4,
-                                red_stone_2_4,
-                                mod_icons,
-                            )
-                        });
-                        let h_f = scope.spawn(|| {
-                            let back_left_ip1 = rsimage_producer(&Sprite::from_archive(archive_media, "backleft1", 0));
-                            let back_left_ip2 = rsimage_producer(&Sprite::from_archive(archive_media, "backleft2", 0));
-                            let back_right_ip1 = rsimage_producer(&Sprite::from_archive(archive_media, "backright1", 0));
-                            let back_right_ip2 = rsimage_producer(&Sprite::from_archive(archive_media, "backright2", 0));
-                            let back_top_ip1 = rsimage_producer(&Sprite::from_archive(archive_media, "backtop1", 0));
-                            let back_vmid_ip1 = rsimage_producer(&Sprite::from_archive(archive_media, "backvmid1", 0));
-                            let back_vmid_ip2 = rsimage_producer(&Sprite::from_archive(archive_media, "backvmid2", 0));
-                            let back_vmid_ip3 = rsimage_producer(&Sprite::from_archive(archive_media, "backvmid3", 0));
-                            let back_vmid_ip2_2 = rsimage_producer(&Sprite::from_archive(archive_media, "backhmid2", 0));
-                            (back_left_ip1, back_left_ip2, back_right_ip1, back_right_ip2, back_top_ip1, back_vmid_ip1, back_vmid_ip2, back_vmid_ip3, back_vmid_ip2_2)
-                        });
-                        let h_interfaces = scope.spawn(|| rs_interface::unpack(archive_interface, Some(archive_media)));
+                let (group_a, group_b, group_c, group_d, group_e, group_f, rs_interfaces) =
+                    crate::util::with_silent_panics(|| {
+                        std::thread::scope(|scope| {
+                            let h_a = scope.spawn(|| {
+                                let inventory_background_image =
+                                    IndexedImage::new(archive_media, "invback", 0);
+                                let chat_background_image =
+                                    IndexedImage::new(archive_media, "chatback", 0);
+                                let minimap = Minimap::load(archive_media);
+                                (inventory_background_image, chat_background_image, minimap)
+                            });
+                            let h_b = scope.spawn(|| {
+                                let back_base_1_image =
+                                    IndexedImage::new(archive_media, "backbase1", 0);
+                                let back_base_2_image =
+                                    IndexedImage::new(archive_media, "backbase2", 0);
+                                let back_hmid_1_image =
+                                    IndexedImage::new(archive_media, "backhmid1", 0);
+                                let side_icon_image = (0..13)
+                                    .map(|i| IndexedImage::new(archive_media, "sideicons", i))
+                                    .collect();
+                                (
+                                    back_base_1_image,
+                                    back_base_2_image,
+                                    back_hmid_1_image,
+                                    side_icon_image,
+                                )
+                            });
+                            let h_c = scope.spawn(|| {
+                                let hit_mark_image =
+                                    crate::util::parallel_load_until_failure(20, |i| {
+                                        Sprite::from_archive(archive_media, "hitmarks", i)
+                                    });
+                                let head_icons =
+                                    crate::util::parallel_load_until_failure(20, |i| {
+                                        Sprite::from_archive(archive_media, "headicons", i)
+                                    });
+                                (hit_mark_image, head_icons)
+                            });
+                            let h_d = scope.spawn(|| {
+                                let crosses = (0..8)
+                                    .map(|i| Sprite::from_archive(archive_media, "cross", i))
+                                    .collect();
+                                let scroll_bar_up =
+                                    IndexedImage::new(archive_media, "scrollbar", 0);
+                                let scroll_bar_down =
+                                    IndexedImage::new(archive_media, "scrollbar", 1);
+                                (crosses, scroll_bar_up, scroll_bar_down)
+                            });
+                            let h_e = scope.spawn(|| {
+                                // redstone1/2/3 are each only decompressed once here and cloned for
+                                // the flipped variants below, instead of re-decompressing the same
+                                // sprite from the archive 3-4 times over.
+                                let red_stone_1 = IndexedImage::new(archive_media, "redstone1", 0);
+                                let red_stone_2 = IndexedImage::new(archive_media, "redstone2", 0);
+                                let red_stone_3 = IndexedImage::new(archive_media, "redstone3", 0);
+                                let mut red_stone_1_2 = red_stone_1.clone();
+                                red_stone_1_2.flip_horizontally();
+                                let mut red_stone_2_2 = red_stone_2.clone();
+                                red_stone_2_2.flip_horizontally();
+                                let mut red_stone_1_3 = red_stone_1.clone();
+                                red_stone_1_3.flip_vertically();
+                                let mut red_stone_2_3 = red_stone_2.clone();
+                                red_stone_2_3.flip_vertically();
+                                let mut red_stone_3_2 = red_stone_3.clone();
+                                red_stone_3_2.flip_vertically();
+                                let mut red_stone_1_4 = red_stone_1_2.clone();
+                                red_stone_1_4.flip_vertically();
+                                let mut red_stone_2_4 = red_stone_2_2.clone();
+                                red_stone_2_4.flip_vertically();
+                                let mod_icons = (0..2)
+                                    .map(|i| IndexedImage::new(archive_media, "mod_icons", i))
+                                    .collect();
+                                (
+                                    red_stone_1,
+                                    red_stone_2,
+                                    red_stone_3,
+                                    red_stone_1_2,
+                                    red_stone_2_2,
+                                    red_stone_1_3,
+                                    red_stone_2_3,
+                                    red_stone_3_2,
+                                    red_stone_1_4,
+                                    red_stone_2_4,
+                                    mod_icons,
+                                )
+                            });
+                            let h_f = scope.spawn(|| {
+                                let back_left_ip1 = rsimage_producer(&Sprite::from_archive(
+                                    archive_media,
+                                    "backleft1",
+                                    0,
+                                ));
+                                let back_left_ip2 = rsimage_producer(&Sprite::from_archive(
+                                    archive_media,
+                                    "backleft2",
+                                    0,
+                                ));
+                                let back_right_ip1 = rsimage_producer(&Sprite::from_archive(
+                                    archive_media,
+                                    "backright1",
+                                    0,
+                                ));
+                                let back_right_ip2 = rsimage_producer(&Sprite::from_archive(
+                                    archive_media,
+                                    "backright2",
+                                    0,
+                                ));
+                                let back_top_ip1 = rsimage_producer(&Sprite::from_archive(
+                                    archive_media,
+                                    "backtop1",
+                                    0,
+                                ));
+                                let back_vmid_ip1 = rsimage_producer(&Sprite::from_archive(
+                                    archive_media,
+                                    "backvmid1",
+                                    0,
+                                ));
+                                let back_vmid_ip2 = rsimage_producer(&Sprite::from_archive(
+                                    archive_media,
+                                    "backvmid2",
+                                    0,
+                                ));
+                                let back_vmid_ip3 = rsimage_producer(&Sprite::from_archive(
+                                    archive_media,
+                                    "backvmid3",
+                                    0,
+                                ));
+                                let back_vmid_ip2_2 = rsimage_producer(&Sprite::from_archive(
+                                    archive_media,
+                                    "backhmid2",
+                                    0,
+                                ));
+                                (
+                                    back_left_ip1,
+                                    back_left_ip2,
+                                    back_right_ip1,
+                                    back_right_ip2,
+                                    back_top_ip1,
+                                    back_vmid_ip1,
+                                    back_vmid_ip2,
+                                    back_vmid_ip3,
+                                    back_vmid_ip2_2,
+                                )
+                            });
+                            let h_interfaces = scope.spawn(|| {
+                                rs_interface::unpack(archive_interface, Some(archive_media))
+                            });
 
-                        (
-                            h_a.join().unwrap(),
-                            h_b.join().unwrap(),
-                            h_c.join().unwrap(),
-                            h_d.join().unwrap(),
-                            h_e.join().unwrap(),
-                            h_f.join().unwrap(),
-                            h_interfaces.join().unwrap(),
-                        )
-                    })
-                });
+                            (
+                                h_a.join().unwrap(),
+                                h_b.join().unwrap(),
+                                h_c.join().unwrap(),
+                                h_d.join().unwrap(),
+                                h_e.join().unwrap(),
+                                h_f.join().unwrap(),
+                                h_interfaces.join().unwrap(),
+                            )
+                        })
+                    });
 
                 let (inventory_background_image, chat_background_image, minimap) = group_a;
-                let (back_base_1_image, back_base_2_image, back_hmid_1_image, side_icon_image) = group_b;
+                let (back_base_1_image, back_base_2_image, back_hmid_1_image, side_icon_image) =
+                    group_b;
                 let (hit_mark_image, head_icons) = group_c;
                 let (crosses, scroll_bar_up, scroll_bar_down) = group_d;
-                let (red_stone_1, red_stone_2, red_stone_3, red_stone_1_2, red_stone_2_2, red_stone_1_3, red_stone_2_3, red_stone_3_2, red_stone_1_4, red_stone_2_4, mod_icons) =
-                    group_e;
-                let (back_left_ip1, back_left_ip2, back_right_ip1, back_right_ip2, back_top_ip1, back_vmid_ip1, back_vmid_ip2, back_vmid_ip3, back_vmid_ip2_2) = group_f;
+                let (
+                    red_stone_1,
+                    red_stone_2,
+                    red_stone_3,
+                    red_stone_1_2,
+                    red_stone_2_2,
+                    red_stone_1_3,
+                    red_stone_2_3,
+                    red_stone_3_2,
+                    red_stone_1_4,
+                    red_stone_2_4,
+                    mod_icons,
+                ) = group_e;
+                let (
+                    back_left_ip1,
+                    back_left_ip2,
+                    back_right_ip1,
+                    back_right_ip2,
+                    back_top_ip1,
+                    back_vmid_ip1,
+                    back_vmid_ip2,
+                    back_vmid_ip3,
+                    back_vmid_ip2_2,
+                ) = group_f;
 
-                self.timer.record(80, "Media and interfaces unpacked (parallel)");
+                self.timer
+                    .record(80, "Media and interfaces unpacked (parallel)");
 
                 self.archive_media = None;
                 self.archive_interface = None;
@@ -513,15 +716,24 @@ impl BootSequence {
                 });
 
                 self.stage = Stage::UnpackMedia;
-                StepOutcome::InProgress { percent: 80, label: "Connecting to update server".into() }
+                StepOutcome::InProgress {
+                    percent: 80,
+                    label: "Connecting to update server".into(),
+                }
             }
             Stage::UnpackMedia => {
-                let archive_versions = self.archive_versions.take().expect("versionlist archive missing");
+                let archive_versions = self
+                    .archive_versions
+                    .take()
+                    .expect("versionlist archive missing");
                 let on_demand = OnDemandFetcher::start(&archive_versions);
                 self.timer.record(83, "Versionlist parsed");
                 self.on_demand = Some(on_demand);
                 self.stage = Stage::LoadVersionList;
-                StepOutcome::InProgress { percent: 83, label: "Requesting animations".into() }
+                StepOutcome::InProgress {
+                    percent: 83,
+                    label: "Requesting animations".into(),
+                }
             }
             Stage::LoadVersionList => {
                 // Only models flagged by the client as needed at startup (bit 0 set) are
@@ -530,7 +742,16 @@ impl BootSequence {
                 let model_count = on_demand.model_count();
                 let cache_dir = &self.cache_dir;
 
-                let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(1).min(model_count.max(1));
+                // Port of Model.init() - every later Model::get_model()/is_cached() call (from
+                // anywhere in the client) resolves against this table, not just the ones fetched
+                // below (see model.rs's module doc for the counting loop below vs. this).
+                crate::model::init(cache_dir, model_count);
+
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .max(1)
+                    .min(model_count.max(1));
                 let chunk_size = model_count.div_ceil(workers.max(1)).max(1);
                 let (requested, fetched): (i32, i32) = std::thread::scope(|scope| {
                     (0..model_count)
@@ -538,7 +759,8 @@ impl BootSequence {
                         .map(|start| {
                             let end = (start + chunk_size).min(model_count);
                             scope.spawn(move || {
-                                let mut model_cache = open_cache(cache_dir, "main_file_cache.idx1", 2);
+                                let mut model_cache =
+                                    open_cache(cache_dir, "main_file_cache.idx1", 2);
                                 let mut requested = 0;
                                 let mut fetched = 0;
                                 for i in start..end {
@@ -563,7 +785,10 @@ impl BootSequence {
                     assets.models_fetched = fetched;
                 }
                 self.stage = Stage::FetchModels;
-                StepOutcome::InProgress { percent: 88, label: "Requesting models".into() }
+                StepOutcome::InProgress {
+                    percent: 88,
+                    label: "Requesting models".into(),
+                }
             }
             Stage::FetchModels => {
                 let on_demand = self.on_demand.as_ref().unwrap();
@@ -572,30 +797,54 @@ impl BootSequence {
 
                 // Each local-cache lookup only reads, so split the index range across threads,
                 // each with its own FileCache (own file handles / seek position) over its slice.
-                let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(1).min(anim_count.max(1));
+                // Decoding (AnimationTable::decode) happens after rejoining, sequentially - an
+                // animation archive entry's ids aren't confined to the fetching worker's own
+                // index range, so decoding in parallel would race on AnimationTable's shared
+                // tables.
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .max(1)
+                    .min(anim_count.max(1));
                 let chunk_size = anim_count.div_ceil(workers.max(1)).max(1);
-                let fetched: i32 = std::thread::scope(|scope| {
+                let fetched_data: Vec<(usize, Vec<u8>)> = std::thread::scope(|scope| {
                     (0..anim_count)
                         .step_by(chunk_size)
                         .map(|start| {
                             let end = (start + chunk_size).min(anim_count);
                             scope.spawn(move || {
-                                let mut anim_cache = open_cache(cache_dir, "main_file_cache.idx2", 3);
-                                (start..end).filter(|&i| anim_cache.decompress(i as i32).is_some()).count() as i32
+                                let mut anim_cache =
+                                    open_cache(cache_dir, "main_file_cache.idx2", 3);
+                                (start..end)
+                                    .filter_map(|i| {
+                                        Some((i, gunzip(&anim_cache.decompress(i as i32)?)?))
+                                    })
+                                    .collect::<Vec<_>>()
                             })
                         })
                         .collect::<Vec<_>>()
                         .into_iter()
-                        .map(|handle| handle.join().unwrap())
-                        .sum()
+                        .flat_map(|handle| handle.join().unwrap())
+                        .collect()
                 });
+
+                let mut animation_table = AnimationTable::init(anim_count);
+                for (_, data) in &fetched_data {
+                    animation_table.decode(data);
+                }
+                let fetched = fetched_data.len() as i32;
+                crate::model::init_animations(animation_table);
+
                 self.timer.record(92, "Animations fetched");
                 if let Some(assets) = &mut self.assets {
                     assets.animations_requested = anim_count as i32;
                     assets.animations_fetched = fetched;
                 }
                 self.stage = Stage::FetchAnimations;
-                StepOutcome::InProgress { percent: 92, label: "Requesting maps".into() }
+                StepOutcome::InProgress {
+                    percent: 92,
+                    label: "Requesting maps".into(),
+                }
             }
             Stage::FetchAnimations => {
                 let on_demand = self.on_demand.as_ref().unwrap();
@@ -620,7 +869,10 @@ impl BootSequence {
                     assets.maps_fetched = fetched;
                 }
                 self.stage = Stage::FetchMaps;
-                StepOutcome::InProgress { percent: 96, label: "Starting game".into() }
+                StepOutcome::InProgress {
+                    percent: 96,
+                    label: "Starting game".into(),
+                }
             }
             Stage::FetchMaps => {
                 let mut midi_cache = open_cache(&self.cache_dir, "main_file_cache.idx3", 4);
@@ -631,7 +883,10 @@ impl BootSequence {
                     assets.on_demand = self.on_demand.take().unwrap();
                 }
                 self.stage = Stage::FetchMidi;
-                StepOutcome::InProgress { percent: 100, label: "Starting game".into() }
+                StepOutcome::InProgress {
+                    percent: 100,
+                    label: "Starting game".into(),
+                }
             }
             Stage::FetchMidi => {
                 self.stage = Stage::Done;
@@ -644,7 +899,10 @@ impl BootSequence {
     pub fn finish(mut self) -> (TitleScreen, GameAssets) {
         self.timer.record(100, "Login screen shown");
         self.timer.write_csv();
-        (self.title_screen.take().unwrap(), self.assets.take().unwrap())
+        (
+            self.title_screen.take().unwrap(),
+            self.assets.take().unwrap(),
+        )
     }
 }
 
@@ -659,7 +917,7 @@ mod effect_synthesis_test {
     #[test]
     #[ignore]
     fn every_effect_encodes_without_panicking() {
-        let mut boot = BootSequence::new(std::path::Path::new("cache"));
+        let mut boot = BootSequence::new(std::path::Path::new("cache"), false);
         loop {
             if let StepOutcome::Done = boot.step() {
                 break;
@@ -676,6 +934,9 @@ mod effect_synthesis_test {
             }
         }
         println!("encoded {encoded_count} effects without panicking");
-        assert!(encoded_count > 0, "expected at least one real sound effect in the local cache");
+        assert!(
+            encoded_count > 0,
+            "expected at least one real sound effect in the local cache"
+        );
     }
 }

@@ -1,7 +1,7 @@
-use crate::cache::buffer::Buffer;
-use crate::cache::Archive;
-use crate::rand_util::JavaRandom;
 use super::drawing_area::DrawingArea;
+use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
+use crate::rand_util::JavaRandom;
 
 pub struct GameFont {
     glyph_pixels: Vec<Vec<i8>>,
@@ -143,7 +143,16 @@ impl GameFont {
         }
     }
 
-    fn draw_glyph(&self, drawing_area: &mut DrawingArea, glyph_pixels: &[i8], mut x: i32, mut y: i32, mut width: i32, mut height: i32, colour: i32) {
+    fn draw_glyph(
+        &self,
+        drawing_area: &mut DrawingArea,
+        glyph_pixels: &[i8],
+        mut x: i32,
+        mut y: i32,
+        mut width: i32,
+        mut height: i32,
+        colour: i32,
+    ) {
         let mut output_position = x + y * drawing_area.width;
         let mut output_width = drawing_area.width - width;
         let mut input_width = 0;
@@ -192,17 +201,33 @@ impl GameFont {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_alpha(input: &[i8], mut input_position: i32, input_width: i32, output: &mut [i32], mut output_position: i32, output_width: i32, width: i32, height: i32, colour: i32, alpha: i32) {
-        let colour = (((colour & 0xff00ff).wrapping_mul(alpha) & 0xff00ff00u32 as i32).wrapping_add((colour & 0xff00).wrapping_mul(alpha) & 0xff0000)) >> 8;
+    fn render_alpha(
+        input: &[i8],
+        mut input_position: i32,
+        input_width: i32,
+        output: &mut [i32],
+        mut output_position: i32,
+        output_width: i32,
+        width: i32,
+        height: i32,
+        colour: i32,
+        alpha: i32,
+    ) {
+        let colour = (((colour & 0xff00ff).wrapping_mul(alpha) & 0xff00ff00u32 as i32)
+            .wrapping_add((colour & 0xff00).wrapping_mul(alpha) & 0xff0000))
+            >> 8;
         let alpha = 256 - alpha;
 
         for _row in -height..0 {
             for _col in -width..0 {
                 if input[input_position as usize] != 0 {
                     let output_colour = output[output_position as usize];
-                    output[output_position as usize] =
-                        ((((output_colour & 0xff00ff).wrapping_mul(alpha) & 0xff00ff00u32 as i32).wrapping_add((output_colour & 0xff00).wrapping_mul(alpha) & 0xff0000)) >> 8)
-                            .wrapping_add(colour);
+                    output[output_position as usize] = ((((output_colour & 0xff00ff)
+                        .wrapping_mul(alpha)
+                        & 0xff00ff00u32 as i32)
+                        .wrapping_add((output_colour & 0xff00).wrapping_mul(alpha) & 0xff0000))
+                        >> 8)
+                        .wrapping_add(colour);
                 }
                 input_position += 1;
                 output_position += 1;
@@ -213,7 +238,17 @@ impl GameFont {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_glyph_alpha(&self, drawing_area: &mut DrawingArea, glyph_pixels: &[i8], mut x: i32, mut y: i32, mut width: i32, mut height: i32, colour: i32, alpha: i32) {
+    fn draw_glyph_alpha(
+        &self,
+        drawing_area: &mut DrawingArea,
+        glyph_pixels: &[i8],
+        mut x: i32,
+        mut y: i32,
+        mut width: i32,
+        mut height: i32,
+        colour: i32,
+        alpha: i32,
+    ) {
         let mut output_position = x + y * drawing_area.width;
         let mut output_width = drawing_area.width - width;
         let mut input_width = 0;
@@ -247,7 +282,18 @@ impl GameFont {
         }
 
         if width > 0 && height > 0 {
-            Self::render_alpha(glyph_pixels, input_position, input_width, &mut drawing_area.pixels, output_position, output_width, width, height, colour, alpha);
+            Self::render_alpha(
+                glyph_pixels,
+                input_position,
+                input_width,
+                &mut drawing_area.pixels,
+                output_position,
+                output_width,
+                width,
+                height,
+                colour,
+                alpha,
+            );
         }
     }
 
@@ -306,7 +352,12 @@ impl GameFont {
         }
 
         if self.strikethrough {
-            drawing_area.draw_horizontal_line(y + (self.font_height as f64 * 0.7) as i32, original_x, x - original_x, 0x800000);
+            drawing_area.draw_horizontal_line(
+                y + (self.font_height as f64 * 0.7) as i32,
+                original_x,
+                x - original_x,
+                0x800000,
+            );
         }
     }
 
@@ -323,7 +374,14 @@ impl GameFont {
         self.draw_text_with_potential_shadow(drawing_area, text, x - width / 2, y, colour, shadow);
     }
 
-    pub fn draw_text(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, mut y: i32, colour: i32) {
+    pub fn draw_text(
+        &mut self,
+        drawing_area: &mut DrawingArea,
+        text: &str,
+        x: i32,
+        mut y: i32,
+        colour: i32,
+    ) {
         y -= self.font_height;
         let mut x = x;
         for &byte in text.as_bytes() {
@@ -343,19 +401,41 @@ impl GameFont {
         }
     }
 
-    pub fn draw_centred_text(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, y: i32, colour: i32) {
+    pub fn draw_centred_text(
+        &mut self,
+        drawing_area: &mut DrawingArea,
+        text: &str,
+        x: i32,
+        y: i32,
+        colour: i32,
+    ) {
         let width = self.get_text_width(text);
         self.draw_text(drawing_area, text, x - width / 2, y, colour);
     }
 
-    pub fn draw_text_left(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, y: i32, colour: i32) {
+    pub fn draw_text_left(
+        &mut self,
+        drawing_area: &mut DrawingArea,
+        text: &str,
+        x: i32,
+        y: i32,
+        colour: i32,
+    ) {
         let width = self.get_text_width(text);
         self.draw_text(drawing_area, text, x - width, y, colour);
     }
 
     // Draws text with a random (per-seed) opacity over a solid shadow - used for the "flicker"
     // chat effect.
-    pub fn draw_alpha_text_with_shadow(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, mut y: i32, mut current_colour: i32, seed: i32) {
+    pub fn draw_alpha_text_with_shadow(
+        &mut self,
+        drawing_area: &mut DrawingArea,
+        text: &str,
+        x: i32,
+        mut y: i32,
+        mut current_colour: i32,
+        seed: i32,
+    ) {
         self.random.set_seed(seed as i64);
         let alpha = 192 + (self.random.next_int() & 0x1f);
         y -= self.font_height;
@@ -405,7 +485,15 @@ impl GameFont {
     }
 
     // Text that waves vertically along a sine wave as `tick` advances - the "wave" chat effect.
-    pub fn draw_vertical_sine_wave_text(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, mut y: i32, colour: i32, tick: i32) {
+    pub fn draw_vertical_sine_wave_text(
+        &mut self,
+        drawing_area: &mut DrawingArea,
+        text: &str,
+        x: i32,
+        mut y: i32,
+        colour: i32,
+        tick: i32,
+    ) {
         let width = self.get_text_width(text);
         let mut x = x - width / 2;
         y -= self.font_height;
@@ -429,7 +517,16 @@ impl GameFont {
 
     // Text that shakes with decaying amplitude the longer it's been displayed - the "shake"
     // chat effect.
-    pub fn draw_shaking_text(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, mut y: i32, colour: i32, elapsed: i32, tick: i32) {
+    pub fn draw_shaking_text(
+        &mut self,
+        drawing_area: &mut DrawingArea,
+        text: &str,
+        x: i32,
+        mut y: i32,
+        colour: i32,
+        elapsed: i32,
+        tick: i32,
+    ) {
         let amplitude = (7.0 - elapsed as f64 / 8.0).max(0.0);
         let width = self.get_text_width(text);
         let mut x = x - width / 2;
@@ -454,7 +551,15 @@ impl GameFont {
 
     // Text that waves both vertically and horizontally along sine waves - the "wave2" chat
     // effect.
-    pub fn draw_vertical_horizontal_sine_wave_text(&mut self, drawing_area: &mut DrawingArea, text: &str, x: i32, mut y: i32, colour: i32, tick: i32) {
+    pub fn draw_vertical_horizontal_sine_wave_text(
+        &mut self,
+        drawing_area: &mut DrawingArea,
+        text: &str,
+        x: i32,
+        mut y: i32,
+        colour: i32,
+        tick: i32,
+    ) {
         let width = self.get_text_width(text);
         let mut x = x - width / 2;
         y -= self.font_height;

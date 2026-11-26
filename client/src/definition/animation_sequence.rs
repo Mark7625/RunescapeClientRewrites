@@ -1,5 +1,5 @@
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 
 pub struct AnimationSequence {
     pub frame_count: i32,
@@ -46,13 +46,8 @@ impl AnimationSequence {
     // data anyway.
     pub fn get_frame_length(&self, frame: i32) -> i32 {
         let frame_length = self.frame_lengths[frame as usize];
-        if frame_length == 0 {
-            1
-        } else {
-            frame_length
-        }
+        if frame_length == 0 { 1 } else { frame_length }
     }
-
 
     pub fn unpack_config(archive: &Archive) -> Vec<AnimationSequence> {
         let data = archive.decompress_file("seq.dat").unwrap();

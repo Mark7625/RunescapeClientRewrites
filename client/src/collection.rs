@@ -14,7 +14,11 @@ pub struct Cache<T> {
 
 impl<T> Cache<T> {
     pub fn new(capacity: usize) -> Self {
-        Cache { capacity, entries: std::collections::HashMap::new(), order: std::collections::VecDeque::new() }
+        Cache {
+            capacity,
+            entries: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+        }
     }
 
     pub fn get(&mut self, key: i64) -> Option<&T> {
@@ -65,9 +69,16 @@ impl LinkableHashMap {
     pub fn new(bucket_count: usize) -> Self {
         let mut nodes = Vec::with_capacity(bucket_count);
         for i in 0..bucket_count {
-            nodes.push(LinkableNode { id: 0, next: i, previous: i });
+            nodes.push(LinkableNode {
+                id: 0,
+                next: i,
+                previous: i,
+            });
         }
-        LinkableHashMap { bucket_count, nodes }
+        LinkableHashMap {
+            bucket_count,
+            nodes,
+        }
     }
 
     fn bucket_for(&self, key: i64) -> usize {
@@ -107,7 +118,11 @@ impl LinkableHashMap {
     // arena instead, insertion allocates the slot here instead of the caller constructing one.
     pub fn put(&mut self, key: i64) -> usize {
         let index = self.nodes.len();
-        self.nodes.push(LinkableNode { id: key, next: index, previous: index });
+        self.nodes.push(LinkableNode {
+            id: key,
+            next: index,
+            previous: index,
+        });
         let bucket = self.bucket_for(key);
         let previous = self.nodes[bucket].previous;
         self.nodes[index].previous = previous;
@@ -138,7 +153,15 @@ impl Default for CacheableQueue {
 
 impl CacheableQueue {
     pub fn new() -> Self {
-        CacheableQueue { nodes: vec![LinkableNode { id: 0, next: 0, previous: 0 }], sentinel: 0, current: None }
+        CacheableQueue {
+            nodes: vec![LinkableNode {
+                id: 0,
+                next: 0,
+                previous: 0,
+            }],
+            sentinel: 0,
+            current: None,
+        }
     }
 
     pub fn get_size(&self) -> usize {
@@ -153,7 +176,11 @@ impl CacheableQueue {
 
     pub fn push(&mut self, id: i64) -> usize {
         let index = self.nodes.len();
-        self.nodes.push(LinkableNode { id, next: index, previous: index });
+        self.nodes.push(LinkableNode {
+            id,
+            next: index,
+            previous: index,
+        });
         let previous = self.nodes[self.sentinel].previous;
         self.nodes[index].previous = previous;
         self.nodes[index].next = self.sentinel;
@@ -227,7 +254,15 @@ impl Default for DoubleEndedQueue {
 
 impl DoubleEndedQueue {
     pub fn new() -> Self {
-        DoubleEndedQueue { nodes: vec![LinkableNode { id: 0, next: 0, previous: 0 }], sentinel: 0, current: None }
+        DoubleEndedQueue {
+            nodes: vec![LinkableNode {
+                id: 0,
+                next: 0,
+                previous: 0,
+            }],
+            sentinel: 0,
+            current: None,
+        }
     }
 
     pub fn peek_front(&mut self) -> Option<i64> {
@@ -283,7 +318,11 @@ impl DoubleEndedQueue {
 
     pub fn push_back(&mut self, id: i64) -> usize {
         let index = self.nodes.len();
-        self.nodes.push(LinkableNode { id, next: index, previous: index });
+        self.nodes.push(LinkableNode {
+            id,
+            next: index,
+            previous: index,
+        });
         let previous = self.nodes[self.sentinel].previous;
         self.nodes[index].previous = previous;
         self.nodes[index].next = self.sentinel;
@@ -294,7 +333,11 @@ impl DoubleEndedQueue {
 
     pub fn push_front(&mut self, id: i64) -> usize {
         let index = self.nodes.len();
-        self.nodes.push(LinkableNode { id, next: index, previous: index });
+        self.nodes.push(LinkableNode {
+            id,
+            next: index,
+            previous: index,
+        });
         let next = self.nodes[self.sentinel].next;
         self.nodes[index].previous = self.sentinel;
         self.nodes[index].next = next;

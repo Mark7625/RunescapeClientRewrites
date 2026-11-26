@@ -12,6 +12,12 @@ pub struct OnDemandData {
 
 impl Default for OnDemandData {
     fn default() -> Self {
-        OnDemandData { data_type: 0, buffer: None, id: 0, incomplete: true, loop_cycle: 0 }
+        OnDemandData {
+            data_type: 0,
+            buffer: None,
+            id: 0,
+            incomplete: true,
+            loop_cycle: 0,
+        }
     }
 }

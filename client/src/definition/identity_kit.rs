@@ -1,5 +1,5 @@
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 use crate::model::Model;
 
 pub struct IdentityKit {
@@ -54,9 +54,15 @@ impl IdentityKit {
                     self.model_ids = Some(model_ids);
                 }
                 3 => self.widget_displayed = true,
-                o if (40..50).contains(&o) => self.original_model_colours[(o - 40) as usize] = stream.get_unsigned_le_short(),
-                o if (50..60).contains(&o) => self.modified_model_colours[(o - 50) as usize] = stream.get_unsigned_le_short(),
-                o if (60..70).contains(&o) => self.head_model_ids[(o - 60) as usize] = stream.get_unsigned_le_short(),
+                o if (40..50).contains(&o) => {
+                    self.original_model_colours[(o - 40) as usize] = stream.get_unsigned_le_short()
+                }
+                o if (50..60).contains(&o) => {
+                    self.modified_model_colours[(o - 50) as usize] = stream.get_unsigned_le_short()
+                }
+                o if (60..70).contains(&o) => {
+                    self.head_model_ids[(o - 60) as usize] = stream.get_unsigned_le_short()
+                }
                 _ => {}
             }
         }
@@ -76,7 +82,11 @@ impl IdentityKit {
     pub fn get_body_model(&self) -> Option<Model> {
         let ids = self.model_ids.as_ref()?;
         let models: Vec<Option<Model>> = ids.iter().map(|&id| Model::get_model(id)).collect();
-        let mut model = if models.len() == 1 { models.into_iter().next().unwrap()? } else { Model::new_merged(&models) };
+        let mut model = if models.len() == 1 {
+            models.into_iter().next().unwrap()?
+        } else {
+            Model::new_merged(&models)
+        };
         for (colour, &original) in self.original_model_colours.iter().enumerate() {
             if original == 0 {
                 break;
@@ -87,7 +97,9 @@ impl IdentityKit {
     }
 
     pub fn head_model_cached(&self) -> bool {
-        self.head_model_ids.iter().all(|&id| id == -1 || Model::is_cached(id))
+        self.head_model_ids
+            .iter()
+            .all(|&id| id == -1 || Model::is_cached(id))
     }
 
     // Port of IdentityKit.getHeadModel(). Java only resolves the headModelIds slots that aren't
@@ -95,7 +107,12 @@ impl IdentityKit {
     // constructor regardless of how many that leaves - no single-model shortcut, unlike
     // get_body_model() above.
     pub fn get_head_model(&self) -> Option<Model> {
-        let models: Vec<Option<Model>> = self.head_model_ids.iter().filter(|&&id| id != -1).map(|&id| Model::get_model(id)).collect();
+        let models: Vec<Option<Model>> = self
+            .head_model_ids
+            .iter()
+            .filter(|&&id| id != -1)
+            .map(|&id| Model::get_model(id))
+            .collect();
         let mut model = Model::new_merged(&models);
         for (colour, &original) in self.original_model_colours.iter().enumerate() {
             if original == 0 {

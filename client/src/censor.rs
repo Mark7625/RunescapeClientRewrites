@@ -1,5 +1,5 @@
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 
 pub struct CensorData {
     pub fragments: Vec<i32>,
@@ -29,7 +29,14 @@ impl CensorData {
         let mut tldlist_buf = Buffer::new(&tldlist);
         let (tlds, tld_types) = load_tld_list(&mut tldlist_buf);
 
-        CensorData { fragments, bads, bad_combinations, domains, tlds, tld_types }
+        CensorData {
+            fragments,
+            bads,
+            bad_combinations,
+            domains,
+            tlds,
+            tld_types,
+        }
     }
 }
 
@@ -41,7 +48,9 @@ fn load_tld_list(buffer: &mut Buffer) -> (Vec<Vec<char>>, Vec<i32>) {
     for tld_type in tld_types.iter_mut() {
         *tld_type = buffer.get_unsigned_byte();
         let len = buffer.get_unsigned_byte();
-        let string: Vec<char> = (0..len).map(|_| buffer.get_unsigned_byte() as u8 as char).collect();
+        let string: Vec<char> = (0..len)
+            .map(|_| buffer.get_unsigned_byte() as u8 as char)
+            .collect();
         tlds.push(string);
     }
     (tlds, tld_types)
@@ -54,7 +63,9 @@ fn load_bad_enc(buffer: &mut Buffer) -> (Vec<Vec<char>>, Vec<Option<Vec<[u8; 2]>
 
     for _ in 0..length {
         let len = buffer.get_unsigned_byte();
-        let chars: Vec<char> = (0..len).map(|_| buffer.get_unsigned_byte() as u8 as char).collect();
+        let chars: Vec<char> = (0..len)
+            .map(|_| buffer.get_unsigned_byte() as u8 as char)
+            .collect();
         bads.push(chars);
 
         let combo_len = buffer.get_unsigned_byte();
@@ -74,7 +85,9 @@ fn load_domain_enc(buffer: &mut Buffer) -> Vec<Vec<char>> {
     let mut domains = Vec::with_capacity(length as usize);
     for _ in 0..length {
         let len = buffer.get_unsigned_byte();
-        let string: Vec<char> = (0..len).map(|_| buffer.get_unsigned_byte() as u8 as char).collect();
+        let string: Vec<char> = (0..len)
+            .map(|_| buffer.get_unsigned_byte() as u8 as char)
+            .collect();
         domains.push(string);
     }
     domains

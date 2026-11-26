@@ -1,5 +1,5 @@
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 use crate::model::Model;
 
 pub struct ItemDefinitionIndex {
@@ -27,27 +27,42 @@ impl ItemDefinitionIndex {
             offset += idx.get_unsigned_le_short();
         }
 
-        ItemDefinitionIndex { stream, stream_offsets, item_count, members_world: true }
+        ItemDefinitionIndex {
+            stream,
+            stream_offsets,
+            item_count,
+            members_world: true,
+        }
     }
 
     // Port of ItemDefinition.getDefinition(). Java reuses 10 scratch ItemDefinition instances in
     // a round-robin ring as a tiny cache - skipped since it's a pure allocation optimization with
     // no behavioral effect (every call here just reparses the record fresh).
     pub fn get_definition(&self, id: i32) -> ItemDefinition {
-        let Some(&offset) = (id >= 0).then(|| id as usize).and_then(|i| self.stream_offsets.get(i)) else {
-            return ItemDefinition { id, ..Default::default() };
+        let Some(&offset) = (id >= 0)
+            .then(|| id as usize)
+            .and_then(|i| self.stream_offsets.get(i))
+        else {
+            return ItemDefinition {
+                id,
+                ..Default::default()
+            };
         };
 
         let mut buffer = Buffer::new(&self.stream);
         buffer.position = offset as usize;
-        let mut definition = ItemDefinition { id, ..Default::default() };
+        let mut definition = ItemDefinition {
+            id,
+            ..Default::default()
+        };
         definition.read_values(&mut buffer);
         if definition.note_template_id != -1 {
             definition.apply_note_template(self);
         }
         if !self.members_world && definition.members_object {
             definition.name = Some("Members Object".to_string());
-            definition.description = Some(b"Login to a members' server to use this object.".to_vec());
+            definition.description =
+                Some(b"Login to a members' server to use this object.".to_vec());
             definition.ground_actions = None;
             definition.actions = None;
             definition.team_id = 0;
@@ -187,7 +202,11 @@ impl ItemDefinition {
                 30..=34 => {
                     let actions = self.ground_actions.get_or_insert_with(Default::default);
                     let text = stream.get_string();
-                    actions[(opcode - 30) as usize] = if text.eq_ignore_ascii_case("hidden") { None } else { Some(text) };
+                    actions[(opcode - 30) as usize] = if text.eq_ignore_ascii_case("hidden") {
+                        None
+                    } else {
+                        Some(text)
+                    };
                 }
                 35..=39 => {
                     let actions = self.actions.get_or_insert_with(Default::default);
@@ -244,14 +263,19 @@ impl ItemDefinition {
         self.original_model_colours = template.original_model_colours;
 
         let note_definition = index.get_definition(self.note_id);
-        let prefix = match note_definition.name.as_deref().and_then(|n| n.chars().next()) {
+        let prefix = match note_definition
+            .name
+            .as_deref()
+            .and_then(|n| n.chars().next())
+        {
             Some('A' | 'E' | 'I' | 'O' | 'U') => "an",
             _ => "a",
         };
         self.members_object = note_definition.members_object;
         self.value = note_definition.value;
         let note_name = note_definition.name.clone().unwrap_or_default();
-        self.description = Some(format!("Swap this note at any bank for {prefix} {note_name}.").into_bytes());
+        self.description =
+            Some(format!("Swap this note at any bank for {prefix} {note_name}.").into_bytes());
         self.name = note_definition.name;
         self.stackable = true;
     }
@@ -260,14 +284,23 @@ impl ItemDefinition {
 // Stub - the real ItemDefinition.getSprite() renders the item's 3D model into an icon via
 // Rasterizer/Model (not ported - see AGENTS.md). Kept as a real function with the real signature
 // so drawInterface's item-icon lookup stays structurally identical to Java.
-pub fn get_sprite(_index: &ItemDefinitionIndex, _item_id: i32, _item_amount: i32, _outline_colour: i32) -> Option<crate::gfx::Sprite> {
+pub fn get_sprite(
+    _index: &ItemDefinitionIndex,
+    _item_id: i32,
+    _item_amount: i32,
+    _outline_colour: i32,
+) -> Option<crate::gfx::Sprite> {
     None
 }
 
 // Port of ItemDefinition.getAmountModel(). Model-merging for stacked-item substitution still
 // recurses through getDefinition like Java; the actual model fetch/recolour/scale/lighting
 // chain bottoms out at the Model stub (model.rs).
-pub fn get_amount_model(index: &ItemDefinitionIndex, def: &ItemDefinition, amount: i32) -> Option<Model> {
+pub fn get_amount_model(
+    index: &ItemDefinitionIndex,
+    def: &ItemDefinition,
+    amount: i32,
+) -> Option<Model> {
     if let (Some(ids), Some(amounts)) = (&def.stackable_ids, &def.stackable_amounts) {
         if amount > 1 {
             let mut stackable_id = -1;
@@ -285,17 +318,30 @@ pub fn get_amount_model(index: &ItemDefinitionIndex, def: &ItemDefinition, amoun
     if def.model_scale_x != 128 || def.model_scale_y != 128 || def.model_scale_z != 128 {
         model.scale_t(def.model_scale_x, def.model_scale_z, def.model_scale_y);
     }
-    if let (Some(modified), Some(original)) = (&def.modified_model_colours, &def.original_model_colours) {
+    if let (Some(modified), Some(original)) =
+        (&def.modified_model_colours, &def.original_model_colours)
+    {
         for (&m, &o) in modified.iter().zip(original.iter()) {
             model.recolour(m, o);
         }
     }
-    model.apply_lighting(64 + def.light_modifier, 768 + def.shadow_modifier, -50, -10, -50, true);
+    model.apply_lighting(
+        64 + def.light_modifier,
+        768 + def.shadow_modifier,
+        -50,
+        -10,
+        -50,
+        true,
+    );
     Some(model)
 }
 
 // Port of ItemDefinition.getInventoryModel().
-pub fn get_inventory_model(index: &ItemDefinitionIndex, def: &ItemDefinition, amount: i32) -> Option<Model> {
+pub fn get_inventory_model(
+    index: &ItemDefinitionIndex,
+    def: &ItemDefinition,
+    amount: i32,
+) -> Option<Model> {
     if let (Some(ids), Some(amounts)) = (&def.stackable_ids, &def.stackable_amounts) {
         if amount > 1 {
             let mut stackable_id = -1;
@@ -310,7 +356,9 @@ pub fn get_inventory_model(index: &ItemDefinitionIndex, def: &ItemDefinition, am
         }
     }
     let mut model = Model::get_model(def.model_id)?;
-    if let (Some(modified), Some(original)) = (&def.modified_model_colours, &def.original_model_colours) {
+    if let (Some(modified), Some(original)) =
+        (&def.modified_model_colours, &def.original_model_colours)
+    {
         for (&m, &o) in modified.iter().zip(original.iter()) {
             model.recolour(m, o);
         }
@@ -322,7 +370,11 @@ pub fn get_inventory_model(index: &ItemDefinitionIndex, def: &ItemDefinition, am
 // (Java's `new Model(count, models)`) is skipped since Model's merge constructor isn't ported -
 // unreachable anyway while Model::get_model always returns None.
 pub fn get_equipped_model(def: &ItemDefinition, gender: i32) -> Option<Model> {
-    let equip_primary = if gender == 1 { def.female_equip_model_id_primary } else { def.male_equip_model_id_primary };
+    let equip_primary = if gender == 1 {
+        def.female_equip_model_id_primary
+    } else {
+        def.male_equip_model_id_primary
+    };
     if equip_primary == -1 {
         return None;
     }
@@ -333,7 +385,9 @@ pub fn get_equipped_model(def: &ItemDefinition, gender: i32) -> Option<Model> {
     if gender == 1 && def.equip_model_translation_female != 0 {
         model.translate(0, def.equip_model_translation_female as i32, 0);
     }
-    if let (Some(modified), Some(original)) = (&def.modified_model_colours, &def.original_model_colours) {
+    if let (Some(modified), Some(original)) =
+        (&def.modified_model_colours, &def.original_model_colours)
+    {
         for (&m, &o) in modified.iter().zip(original.iter()) {
             model.recolour(m, o);
         }
@@ -344,12 +398,18 @@ pub fn get_equipped_model(def: &ItemDefinition, gender: i32) -> Option<Model> {
 // Port of ItemDefinition.getDialogueModel(). The dialogue-hat multi-part composite is skipped
 // for the same reason as get_equipped_model.
 pub fn get_dialogue_model(def: &ItemDefinition, gender: i32) -> Option<Model> {
-    let dialogue_model_id = if gender == 1 { def.female_dialogue_model_id } else { def.male_dialogue_model_id };
+    let dialogue_model_id = if gender == 1 {
+        def.female_dialogue_model_id
+    } else {
+        def.male_dialogue_model_id
+    };
     if dialogue_model_id == -1 {
         return None;
     }
     let mut model = Model::get_model(dialogue_model_id)?;
-    if let (Some(modified), Some(original)) = (&def.modified_model_colours, &def.original_model_colours) {
+    if let (Some(modified), Some(original)) =
+        (&def.modified_model_colours, &def.original_model_colours)
+    {
         for (&m, &o) in modified.iter().zip(original.iter()) {
             model.recolour(m, o);
         }
@@ -359,19 +419,35 @@ pub fn get_dialogue_model(def: &ItemDefinition, gender: i32) -> Option<Model> {
 
 pub fn equip_model_cached(def: &ItemDefinition, gender: i32) -> bool {
     let (primary, secondary, emblem) = if gender == 1 {
-        (def.female_equip_model_id_primary, def.female_equip_model_id_secondary, def.female_equip_model_id_emblem)
+        (
+            def.female_equip_model_id_primary,
+            def.female_equip_model_id_secondary,
+            def.female_equip_model_id_emblem,
+        )
     } else {
-        (def.male_equip_model_id_primary, def.male_equip_model_id_secondary, def.male_equip_model_id_emblem)
+        (
+            def.male_equip_model_id_primary,
+            def.male_equip_model_id_secondary,
+            def.male_equip_model_id_emblem,
+        )
     };
     if primary == -1 {
         return true;
     }
-    Model::is_cached(primary) && (secondary == -1 || Model::is_cached(secondary)) && (emblem == -1 || Model::is_cached(emblem))
+    Model::is_cached(primary)
+        && (secondary == -1 || Model::is_cached(secondary))
+        && (emblem == -1 || Model::is_cached(emblem))
 }
 
 pub fn is_dialogue_model_cached(def: &ItemDefinition, gender: i32) -> bool {
-    let (model_id, hat_id) =
-        if gender == 1 { (def.female_dialogue_model_id, def.female_dialogue_hat_model_id) } else { (def.male_dialogue_model_id, def.male_dialogue_hat_model_id) };
+    let (model_id, hat_id) = if gender == 1 {
+        (
+            def.female_dialogue_model_id,
+            def.female_dialogue_hat_model_id,
+        )
+    } else {
+        (def.male_dialogue_model_id, def.male_dialogue_hat_model_id)
+    };
     if model_id == -1 {
         return true;
     }

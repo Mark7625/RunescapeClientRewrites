@@ -17,14 +17,21 @@ impl Archive {
         let decompressed_length = header.get_3_bytes();
         let compressed_length = header.get_3_bytes();
 
-        let (output_data, decompressed, start_position) = if decompressed_length != compressed_length {
-            let mut output = vec![0u8; decompressed_length as usize];
-            bzip2::decompress(&mut output, decompressed_length, &data, compressed_length, 6);
-            (output, true, 0)
-        } else {
-            let position = header.position;
-            (data, false, position)
-        };
+        let (output_data, decompressed, start_position) =
+            if decompressed_length != compressed_length {
+                let mut output = vec![0u8; decompressed_length as usize];
+                bzip2::decompress(
+                    &mut output,
+                    decompressed_length,
+                    &data,
+                    compressed_length,
+                    6,
+                );
+                (output, true, 0)
+            } else {
+                let position = header.position;
+                (data, false, position)
+            };
 
         let mut buffer = Buffer::new(&output_data);
         buffer.position = start_position;

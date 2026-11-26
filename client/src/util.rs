@@ -13,7 +13,10 @@ pub fn with_silent_panics<R>(f: impl FnOnce() -> R) -> R {
 // Parallel version of load_until_failure: computes every index concurrently (caller must
 // already be inside with_silent_panics), then truncates at the first failure in index order so
 // the kept entries match what the sequential, stop-at-first-failure version would have kept.
-pub fn parallel_load_until_failure<T: Send>(count: i32, f: impl Fn(i32) -> T + Sync) -> Vec<Option<T>> {
+pub fn parallel_load_until_failure<T: Send>(
+    count: i32,
+    f: impl Fn(i32) -> T + Sync,
+) -> Vec<Option<T>> {
     let mut results: Vec<Option<T>> = parallel_for(count as usize, |i| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(i as i32))).ok()
     });
@@ -51,6 +54,9 @@ pub fn parallel_for<R: Send>(count: usize, f: impl Fn(usize) -> R + Sync) -> Vec
             })
             .collect();
 
-        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
     })
 }

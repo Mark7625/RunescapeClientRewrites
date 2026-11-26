@@ -1,4 +1,13 @@
-use crate::scene_object::{GroundDecoration, GroundItemTile, InteractiveObject, Wall, WallDecoration};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::scene_object::{
+    GroundDecoration, GroundItemTile, InteractiveObject, Wall, WallDecoration,
+};
+
+// See scene_object.rs's own InteractiveObject doc comment for why this is shared rather than
+// owned per tile slot.
+pub type SharedEntity = Rc<RefCell<InteractiveObject>>;
 
 // Port of scene::tile::PlainTile.java - a flat (unshaped) tile's render colours/texture.
 #[derive(Clone)]
@@ -13,8 +22,24 @@ pub struct PlainTile {
 }
 
 impl PlainTile {
-    pub fn new(colour_a: i32, colour_b: i32, colour_c: i32, colour_d: i32, colour_rgb: i32, texture: i32, flat: bool) -> Self {
-        PlainTile { colour_a, colour_b, colour_c, colour_d, texture, flat, colour_rgb }
+    pub fn new(
+        colour_a: i32,
+        colour_b: i32,
+        colour_c: i32,
+        colour_d: i32,
+        colour_rgb: i32,
+        texture: i32,
+        flat: bool,
+    ) -> Self {
+        PlainTile {
+            colour_a,
+            colour_b,
+            colour_c,
+            colour_d,
+            texture,
+            flat,
+            colour_rgb,
+        }
     }
 }
 
@@ -45,9 +70,15 @@ const SHAPED_TILE_ELEMENT_DATA: [&[i32]; 13] = [
     &[0, 4, 1, 2, 0, 4, 2, 5, 1, 0, 4, 5, 1, 0, 5, 3],
     &[0, 4, 1, 2, 0, 4, 2, 3, 0, 4, 3, 5, 1, 0, 4, 5],
     &[0, 0, 4, 5, 1, 4, 1, 2, 1, 4, 2, 3, 1, 4, 3, 5],
-    &[0, 0, 1, 5, 0, 1, 4, 5, 0, 1, 2, 4, 1, 0, 5, 3, 1, 5, 4, 3, 1, 4, 2, 3],
-    &[1, 0, 1, 5, 1, 1, 4, 5, 1, 1, 2, 4, 0, 0, 5, 3, 0, 5, 4, 3, 0, 4, 2, 3],
-    &[1, 0, 5, 4, 1, 0, 1, 5, 0, 0, 4, 3, 0, 4, 5, 3, 0, 5, 2, 3, 0, 1, 2, 5],
+    &[
+        0, 0, 1, 5, 0, 1, 4, 5, 0, 1, 2, 4, 1, 0, 5, 3, 1, 5, 4, 3, 1, 4, 2, 3,
+    ],
+    &[
+        1, 0, 1, 5, 1, 1, 4, 5, 1, 1, 2, 4, 0, 0, 5, 3, 0, 5, 4, 3, 0, 4, 2, 3,
+    ],
+    &[
+        1, 0, 5, 4, 1, 0, 1, 5, 0, 0, 4, 3, 0, 4, 5, 3, 0, 5, 2, 3, 0, 1, 2, 5,
+    ],
 ];
 
 const TILE_WIDTH: i32 = 128;
@@ -124,21 +155,111 @@ impl ShapedTile {
             }
             let (vx, vz, vy, overlay, underlay) = match vertex_type {
                 1 => (tile_pos_x, tile_pos_y, height_sw, overlay_sw, underlay_sw),
-                2 => (tile_pos_x + half_tile, tile_pos_y, (height_sw + height_se) >> 1, (overlay_sw + overlay_se) >> 1, (underlay_sw + underlay_se) >> 1),
-                3 => (tile_pos_x + TILE_WIDTH, tile_pos_y, height_se, overlay_se, underlay_se),
-                4 => (tile_pos_x + TILE_WIDTH, tile_pos_y + half_tile, (height_se + height_ne) >> 1, (overlay_se + overlay_ne) >> 1, (underlay_se + underlay_ne) >> 1),
-                5 => (tile_pos_x + TILE_WIDTH, tile_pos_y + TILE_WIDTH, height_ne, overlay_ne, underlay_ne),
-                6 => (tile_pos_x + half_tile, tile_pos_y + TILE_WIDTH, (height_ne + height_nw) >> 1, (overlay_ne + overlay_nw) >> 1, (underlay_ne + underlay_nw) >> 1),
-                7 => (tile_pos_x, tile_pos_y + TILE_WIDTH, height_nw, overlay_nw, underlay_nw),
-                8 => (tile_pos_x, tile_pos_y + half_tile, (height_nw + height_sw) >> 1, (overlay_nw + overlay_sw) >> 1, (underlay_nw + underlay_sw) >> 1),
-                9 => (tile_pos_x + half_tile, tile_pos_y + quarter_tile, (height_sw + height_se) >> 1, (overlay_sw + overlay_se) >> 1, (underlay_sw + underlay_se) >> 1),
-                10 => (tile_pos_x + three_quarter_tile, tile_pos_y + half_tile, (height_se + height_ne) >> 1, (overlay_se + overlay_ne) >> 1, (underlay_se + underlay_ne) >> 1),
-                11 => (tile_pos_x + half_tile, tile_pos_y + three_quarter_tile, (height_ne + height_nw) >> 1, (overlay_ne + overlay_nw) >> 1, (underlay_ne + underlay_nw) >> 1),
-                12 => (tile_pos_x + quarter_tile, tile_pos_y + half_tile, (height_nw + height_sw) >> 1, (overlay_nw + overlay_sw) >> 1, (underlay_nw + underlay_sw) >> 1),
-                13 => (tile_pos_x + quarter_tile, tile_pos_y + quarter_tile, height_sw, overlay_sw, underlay_sw),
-                14 => (tile_pos_x + three_quarter_tile, tile_pos_y + quarter_tile, height_se, overlay_se, underlay_se),
-                15 => (tile_pos_x + three_quarter_tile, tile_pos_y + three_quarter_tile, height_ne, overlay_ne, underlay_ne),
-                _ => (tile_pos_x + quarter_tile, tile_pos_y + three_quarter_tile, height_nw, overlay_nw, underlay_nw),
+                2 => (
+                    tile_pos_x + half_tile,
+                    tile_pos_y,
+                    (height_sw + height_se) >> 1,
+                    (overlay_sw + overlay_se) >> 1,
+                    (underlay_sw + underlay_se) >> 1,
+                ),
+                3 => (
+                    tile_pos_x + TILE_WIDTH,
+                    tile_pos_y,
+                    height_se,
+                    overlay_se,
+                    underlay_se,
+                ),
+                4 => (
+                    tile_pos_x + TILE_WIDTH,
+                    tile_pos_y + half_tile,
+                    (height_se + height_ne) >> 1,
+                    (overlay_se + overlay_ne) >> 1,
+                    (underlay_se + underlay_ne) >> 1,
+                ),
+                5 => (
+                    tile_pos_x + TILE_WIDTH,
+                    tile_pos_y + TILE_WIDTH,
+                    height_ne,
+                    overlay_ne,
+                    underlay_ne,
+                ),
+                6 => (
+                    tile_pos_x + half_tile,
+                    tile_pos_y + TILE_WIDTH,
+                    (height_ne + height_nw) >> 1,
+                    (overlay_ne + overlay_nw) >> 1,
+                    (underlay_ne + underlay_nw) >> 1,
+                ),
+                7 => (
+                    tile_pos_x,
+                    tile_pos_y + TILE_WIDTH,
+                    height_nw,
+                    overlay_nw,
+                    underlay_nw,
+                ),
+                8 => (
+                    tile_pos_x,
+                    tile_pos_y + half_tile,
+                    (height_nw + height_sw) >> 1,
+                    (overlay_nw + overlay_sw) >> 1,
+                    (underlay_nw + underlay_sw) >> 1,
+                ),
+                9 => (
+                    tile_pos_x + half_tile,
+                    tile_pos_y + quarter_tile,
+                    (height_sw + height_se) >> 1,
+                    (overlay_sw + overlay_se) >> 1,
+                    (underlay_sw + underlay_se) >> 1,
+                ),
+                10 => (
+                    tile_pos_x + three_quarter_tile,
+                    tile_pos_y + half_tile,
+                    (height_se + height_ne) >> 1,
+                    (overlay_se + overlay_ne) >> 1,
+                    (underlay_se + underlay_ne) >> 1,
+                ),
+                11 => (
+                    tile_pos_x + half_tile,
+                    tile_pos_y + three_quarter_tile,
+                    (height_ne + height_nw) >> 1,
+                    (overlay_ne + overlay_nw) >> 1,
+                    (underlay_ne + underlay_nw) >> 1,
+                ),
+                12 => (
+                    tile_pos_x + quarter_tile,
+                    tile_pos_y + half_tile,
+                    (height_nw + height_sw) >> 1,
+                    (overlay_nw + overlay_sw) >> 1,
+                    (underlay_nw + underlay_sw) >> 1,
+                ),
+                13 => (
+                    tile_pos_x + quarter_tile,
+                    tile_pos_y + quarter_tile,
+                    height_sw,
+                    overlay_sw,
+                    underlay_sw,
+                ),
+                14 => (
+                    tile_pos_x + three_quarter_tile,
+                    tile_pos_y + quarter_tile,
+                    height_se,
+                    overlay_se,
+                    underlay_se,
+                ),
+                15 => (
+                    tile_pos_x + three_quarter_tile,
+                    tile_pos_y + three_quarter_tile,
+                    height_ne,
+                    overlay_ne,
+                    underlay_ne,
+                ),
+                _ => (
+                    tile_pos_x + quarter_tile,
+                    tile_pos_y + three_quarter_tile,
+                    height_nw,
+                    overlay_nw,
+                    underlay_nw,
+                ),
             };
             vertex_x[vertex] = vx;
             vertex_y[vertex] = vy;
@@ -235,7 +356,7 @@ pub struct Tile {
     pub ground_decoration: Option<GroundDecoration>,
     pub ground_item_tile: Option<GroundItemTile>,
     pub entity_count: i32,
-    pub interactive_objects: [Option<InteractiveObject>; 5],
+    pub interactive_objects: [Option<SharedEntity>; 5],
     pub interactive_objects_size: [i32; 5],
     pub interactive_objects_size_or: i32,
     pub logic_height: i32,
@@ -281,7 +402,13 @@ impl Tile {
 
 // Port of TiledUtils.java - pure rotation math for remapping an object's/map-chunk's position
 // within an 8x8 landscape chunk under one of the 4 cardinal map rotations.
-pub fn get_rotated_landscape_chunk_x(rotation: i32, object_size_y: i32, x: i32, y: i32, object_size_x: i32) -> i32 {
+pub fn get_rotated_landscape_chunk_x(
+    rotation: i32,
+    object_size_y: i32,
+    x: i32,
+    y: i32,
+    object_size_x: i32,
+) -> i32 {
     match rotation & 3 {
         0 => x,
         1 => y,
@@ -290,7 +417,13 @@ pub fn get_rotated_landscape_chunk_x(rotation: i32, object_size_y: i32, x: i32, 
     }
 }
 
-pub fn get_rotated_landscape_chunk_y(y: i32, object_size_y: i32, rotation: i32, object_size_x: i32, x: i32) -> i32 {
+pub fn get_rotated_landscape_chunk_y(
+    y: i32,
+    object_size_y: i32,
+    rotation: i32,
+    object_size_x: i32,
+    x: i32,
+) -> i32 {
     match rotation & 3 {
         0 => y,
         1 => 7 - x - (object_size_x - 1),

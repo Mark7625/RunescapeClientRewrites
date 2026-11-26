@@ -12,7 +12,11 @@ pub struct Buffer<'a> {
 
 impl<'a> Buffer<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Buffer { data, position: 0, bit_position: 0 }
+        Buffer {
+            data,
+            position: 0,
+            bit_position: 0,
+        }
     }
 
     pub fn get(&mut self) -> i8 {

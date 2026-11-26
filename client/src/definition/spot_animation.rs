@@ -1,5 +1,5 @@
-use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
+use crate::cache::buffer::Buffer;
 use crate::model::Model;
 
 pub struct SpotAnimation {
@@ -40,7 +40,10 @@ impl SpotAnimation {
 
         let mut cache = Vec::with_capacity(count as usize);
         for anim in 0..count {
-            let mut value = SpotAnimation { id: anim, ..Default::default() };
+            let mut value = SpotAnimation {
+                id: anim,
+                ..Default::default()
+            };
             value.read(&mut buffer);
             cache.push(value);
         }
@@ -59,8 +62,12 @@ impl SpotAnimation {
                 6 => self.rotation = stream.get_unsigned_le_short(),
                 7 => self.model_light_falloff = stream.get_unsigned_byte(),
                 8 => self.model_light_ambient = stream.get_unsigned_byte(),
-                o if (40..50).contains(&o) => self.original_model_colours[(o - 40) as usize] = stream.get_unsigned_le_short(),
-                o if (50..60).contains(&o) => self.modified_model_colours[(o - 50) as usize] = stream.get_unsigned_le_short(),
+                o if (40..50).contains(&o) => {
+                    self.original_model_colours[(o - 40) as usize] = stream.get_unsigned_le_short()
+                }
+                o if (50..60).contains(&o) => {
+                    self.modified_model_colours[(o - 50) as usize] = stream.get_unsigned_le_short()
+                }
                 _ => {}
             }
         }
@@ -76,7 +83,10 @@ impl SpotAnimation {
         let mut model = Model::get_model(self.model_id)?;
         for colour in 0..6 {
             if self.original_model_colours[0] != 0 {
-                model.recolour(self.original_model_colours[colour], self.modified_model_colours[colour]);
+                model.recolour(
+                    self.original_model_colours[colour],
+                    self.modified_model_colours[colour],
+                );
             }
         }
         Some(model)

@@ -151,7 +151,8 @@ impl Entity {
                 while waypoint > 0 {
                     self.waypoint_x[waypoint as usize] = self.waypoint_x[(waypoint - 1) as usize];
                     self.waypoint_y[waypoint as usize] = self.waypoint_y[(waypoint - 1) as usize];
-                    self.waypoint_ran[waypoint as usize] = self.waypoint_ran[(waypoint - 1) as usize];
+                    self.waypoint_ran[waypoint as usize] =
+                        self.waypoint_ran[(waypoint - 1) as usize];
                     waypoint -= 1;
                 }
                 self.waypoint_x[0] = x;
@@ -182,7 +183,12 @@ impl Entity {
 
     // Port of Client.updateEntity() - minus appendFocusDestination/appendAnimation (rotation-
     // facing and animation-frame-advance, not position).
-    pub fn process_movement(&mut self, tick: i32, is_local_player: bool, animation_sequences: &[AnimationSequence]) {
+    pub fn process_movement(
+        &mut self,
+        tick: i32,
+        is_local_player: bool,
+        animation_sequences: &[AnimationSequence],
+    ) {
         if self.x < 128 || self.y < 128 || self.x >= 13184 || self.y >= 13184 {
             self.animation = -1;
             self.graphic_id = -1;
@@ -192,7 +198,8 @@ impl Entity {
             self.y = self.waypoint_y[0] * 128 + self.boundary_dimension * 64;
             self.reset_path();
         }
-        if is_local_player && (self.x < 1536 || self.y < 1536 || self.x >= 11776 || self.y >= 11776) {
+        if is_local_player && (self.x < 1536 || self.y < 1536 || self.x >= 11776 || self.y >= 11776)
+        {
             self.animation = -1;
             self.graphic_id = -1;
             self.tick_start = 0;
@@ -229,8 +236,10 @@ impl Entity {
         }
         let x1 = self.x;
         let y1 = self.y;
-        let x2 = self.waypoint_x[(self.waypoint_count - 1) as usize] * 128 + self.boundary_dimension * 64;
-        let y2 = self.waypoint_y[(self.waypoint_count - 1) as usize] * 128 + self.boundary_dimension * 64;
+        let x2 = self.waypoint_x[(self.waypoint_count - 1) as usize] * 128
+            + self.boundary_dimension * 64;
+        let y2 = self.waypoint_y[(self.waypoint_count - 1) as usize] * 128
+            + self.boundary_dimension * 64;
         if x2 - x1 > 256 || x2 - x1 < -256 || y2 - y1 > 256 || y2 - y1 < -256 {
             self.x = x2;
             self.y = y2;
@@ -274,7 +283,10 @@ impl Entity {
         }
         self.queued_animation_id = anim;
         let mut k1 = 4;
-        if self.current_rotation != self.turn_direction && self.interacting_entity == -1 && self.degrees_to_turn != 0 {
+        if self.current_rotation != self.turn_direction
+            && self.interacting_entity == -1
+            && self.degrees_to_turn != 0
+        {
             k1 = 2;
         }
         if self.waypoint_count > 2 {
@@ -290,7 +302,10 @@ impl Entity {
         if self.waypoint_ran[(self.waypoint_count - 1) as usize] {
             k1 <<= 1;
         }
-        if k1 >= 8 && self.queued_animation_id == self.walk_animation_id && self.run_animation_id != -1 {
+        if k1 >= 8
+            && self.queued_animation_id == self.walk_animation_id
+            && self.run_animation_id != -1
+        {
             self.queued_animation_id = self.run_animation_id;
         }
         if x1 < x2 {
@@ -327,7 +342,9 @@ impl Entity {
         if self.tick_end == tick
             || self.animation == -1
             || self.animation_delay != 0
-            || self.current_animation_duration + 1 > animation_sequences[self.animation as usize].get_frame_length(self.current_animation_frame)
+            || self.current_animation_duration + 1
+                > animation_sequences[self.animation as usize]
+                    .get_frame_length(self.current_animation_frame)
         {
             let duration = self.tick_end - self.tick_start;
             let time_passed = tick - self.tick_start;
@@ -335,8 +352,12 @@ impl Entity {
             let difference_start_y = self.start_y * 128 + self.boundary_dimension * 64;
             let difference_end_x = self.end_x * 128 + self.boundary_dimension * 64;
             let difference_end_y = self.end_y * 128 + self.boundary_dimension * 64;
-            self.x = (difference_start_x * (duration - time_passed) + difference_end_x * time_passed) / duration;
-            self.y = (difference_start_y * (duration - time_passed) + difference_end_y * time_passed) / duration;
+            self.x = (difference_start_x * (duration - time_passed)
+                + difference_end_x * time_passed)
+                / duration;
+            self.y = (difference_start_y * (duration - time_passed)
+                + difference_end_y * time_passed)
+                / duration;
         }
         self.steps_delayed = 0;
         if self.direction == 0 {

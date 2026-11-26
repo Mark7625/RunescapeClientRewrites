@@ -15,7 +15,14 @@ impl IsaacRng {
     pub fn new(seed: &[i32]) -> Self {
         let mut results = [0i32; SIZE];
         results[..seed.len()].copy_from_slice(seed);
-        let mut rng = IsaacRng { count: 0, results, memory: [0i32; SIZE], accumulator: 0, last_result: 0, counter: 0 };
+        let mut rng = IsaacRng {
+            count: 0,
+            results,
+            memory: [0i32; SIZE],
+            accumulator: 0,
+            last_result: 0,
+            counter: 0,
+        };
         rng.initialise();
         rng
     }
@@ -165,7 +172,13 @@ mod tests {
     #[test]
     fn matches_java_reference_values() {
         let mut rng = IsaacRng::new(&[1, 2, 3, 4]);
-        let expected = [-621246914, 1957022519, -1345000077, -2021884860, -1882702437];
+        let expected = [
+            -621246914,
+            1957022519,
+            -1345000077,
+            -2021884860,
+            -1882702437,
+        ];
         for e in expected {
             assert_eq!(rng.value(), e);
         }

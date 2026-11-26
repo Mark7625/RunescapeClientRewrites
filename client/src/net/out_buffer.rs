@@ -7,7 +7,10 @@ pub struct OutBuffer {
 
 impl OutBuffer {
     pub fn new() -> Self {
-        OutBuffer { buffer: vec![0u8; 5000], position: 0 }
+        OutBuffer {
+            buffer: vec![0u8; 5000],
+            position: 0,
+        }
     }
 
     pub fn put(&mut self, i: i32) {
@@ -99,7 +102,8 @@ impl OutBuffer {
     }
 
     pub fn put_bytes(&mut self, buf: &[u8], length: usize, start_position: usize) {
-        self.buffer[self.position..self.position + length].copy_from_slice(&buf[start_position..start_position + length]);
+        self.buffer[self.position..self.position + length]
+            .copy_from_slice(&buf[start_position..start_position + length]);
         self.position += length;
     }
 

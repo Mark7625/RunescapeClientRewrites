@@ -7,6 +7,7 @@ mod camera;
 mod censor;
 mod client_constants;
 mod collection;
+mod config;
 mod culling_cluster;
 mod definition;
 mod game_object;
@@ -45,12 +46,13 @@ use std::time::{Duration, Instant};
 
 use net::{LoginOutcome, Session};
 
+use config::ClientConfig;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Icon, Window, WindowId};
+use winit::window::{Icon, Window, WindowButtons, WindowId};
 
 use gfx::DrawingArea;
 use screen::{GameScreen, TitleScreen};
@@ -66,6 +68,7 @@ const LOGIN_PORT: u16 = 43594;
 
 struct RenderState {
     cache_dir: std::path::PathBuf,
+    config: ClientConfig,
     surface: Surface<Rc<Window>, Rc<Window>>,
     drawing_area: DrawingArea,
     boot: Option<BootSequence>,
@@ -83,6 +86,12 @@ struct RenderState {
     arrow_right: bool,
     arrow_up: bool,
     arrow_down: bool,
+    // Mirrors App's own cursor_x/cursor_y - kept here too since RenderState::render() (called
+    // both from the normal redraw path and the Windows drag-timer closure) has no other way to
+    // reach the current mouse position each frame (see WorldController::update_cursor_position's
+    // own doc comment on why this needs to be live every frame, not just on click).
+    cursor_x: i32,
+    cursor_y: i32,
 }
 
 impl RenderState {
@@ -121,7 +130,18 @@ impl RenderState {
                 if let Some(session) = &self.session {
                     let mut world = session.world.lock().unwrap();
                     game_screen.tick(&mut world);
-                    game_screen.draw(&mut self.drawing_area, &mut world, self.arrow_left, self.arrow_right, self.arrow_up, self.arrow_down);
+                    game_screen.draw(
+                        &mut self.drawing_area,
+                        &mut world,
+                        self.arrow_left,
+                        self.arrow_right,
+                        self.arrow_up,
+                        self.arrow_down,
+                        self.cursor_x,
+                        self.cursor_y,
+                    );
+                    // (cursor_x/cursor_y above are RenderState's own fields, kept in sync with
+                    // App's by window_event's CursorMoved handler.)
                 }
             } else if let Some(title_screen) = &mut self.title_screen {
                 self.drawing_area.clear();
@@ -130,7 +150,12 @@ impl RenderState {
             }
         }
 
-        self.surface.resize(NonZeroU32::new(WIDTH as u32).unwrap(), NonZeroU32::new(HEIGHT as u32).unwrap()).unwrap();
+        self.surface
+            .resize(
+                NonZeroU32::new(WIDTH as u32).unwrap(),
+                NonZeroU32::new(HEIGHT as u32).unwrap(),
+            )
+            .unwrap();
         let mut buffer = self.surface.buffer_mut().unwrap();
         for (dst, src) in buffer.iter_mut().zip(self.drawing_area.pixels.iter()) {
             *dst = *src as u32;
@@ -160,7 +185,10 @@ impl RenderState {
                 self.login_receiver = None;
                 match outcome {
                     LoginOutcome::Success(session) => {
-                        println!("[net] logged in, rights={} flagged={}", session.rights, session.flagged);
+                        println!(
+                            "[net] logged in, rights={} flagged={}",
+                            session.rights, session.flagged
+                        );
                         self.idle_ticks = 0;
                         if let Some(assets) = self.game_assets.as_mut() {
                             // Moves the already-parsed interface tree into the shared World so
@@ -173,7 +201,8 @@ impl RenderState {
                         self.session = Some(session);
                         if let Some(assets) = self.game_assets.take() {
                             let player_name = self.pending_username.take().unwrap_or_default();
-                            self.game_screen = Some(GameScreen::new(&self.cache_dir, assets, player_name));
+                            self.game_screen =
+                                Some(GameScreen::new(&self.cache_dir, assets, player_name));
                         }
                     }
                     LoginOutcome::Failed { message1, message2 } => {
@@ -210,10 +239,15 @@ impl RenderState {
         session.tick_keepalive();
 
         let world = session.world.lock().unwrap();
-        if world.local_player_count != self.last_player_count || world.npc_count != self.last_npc_count {
+        if world.local_player_count != self.last_player_count
+            || world.npc_count != self.last_npc_count
+        {
             self.last_player_count = world.local_player_count;
             self.last_npc_count = world.npc_count;
-            println!("[net] nearby players: {}, nearby npcs: {}", self.last_player_count, self.last_npc_count);
+            println!(
+                "[net] nearby players: {}, nearby npcs: {}",
+                self.last_player_count, self.last_npc_count
+            );
         }
     }
 }
@@ -228,7 +262,13 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        App { window: None, state: None, cursor_x: 0, cursor_y: 0, next_frame: Instant::now() }
+        App {
+            window: None,
+            state: None,
+            cursor_x: 0,
+            cursor_y: 0,
+            next_frame: Instant::now(),
+        }
     }
 }
 
@@ -243,16 +283,28 @@ impl ApplicationHandler for App {
             // what's actually drawn.
             .with_inner_size(winit::dpi::PhysicalSize::new(WIDTH as u32, HEIGHT as u32))
             .with_resizable(false)
+            // `with_resizable(false)` alone only disables edge-dragging (removes WS_THICKFRAME) -
+            // the title bar's maximize button stays clickable, and maximizing changes the actual
+            // window/client size regardless of the fixed WIDTH/HEIGHT buffer this whole renderer
+            // assumes. Nothing here handles WindowEvent::Resized (there's nothing to resize to -
+            // every pixel rect in title_screen.rs/game_screen.rs is hardcoded against WIDTH/HEIGHT,
+            // matching the real Java applet's own fixed-size browser canvas), so disable the
+            // maximize button entirely instead of trying to support a size this port was never
+            // built to handle.
+            .with_enabled_buttons(WindowButtons::MINIMIZE | WindowButtons::CLOSE)
             .with_window_icon(load_icon());
         let window = Rc::new(event_loop.create_window(attributes).unwrap());
 
         let context = Context::new(window.clone()).unwrap();
         let surface = Surface::new(&context, window.clone()).unwrap();
         let cache_dir = Path::new("cache").to_path_buf();
-        let boot = BootSequence::new(&cache_dir);
+        let bench_enabled = std::env::args().any(|arg| arg == "--bench");
+        let boot = BootSequence::new(&cache_dir, bench_enabled);
+        let config = ClientConfig::load(Path::new("config.txt"));
 
         let state = Rc::new(RefCell::new(RenderState {
             cache_dir,
+            config,
             surface,
             drawing_area: DrawingArea::new(WIDTH, HEIGHT),
             boot: Some(boot),
@@ -269,10 +321,15 @@ impl ApplicationHandler for App {
             arrow_right: false,
             arrow_up: false,
             arrow_down: false,
+            cursor_x: 0,
+            cursor_y: 0,
         }));
 
         let render_state = state.clone();
-        platform::install_drag_timer(&window, Rc::new(RefCell::new(move || render_state.borrow_mut().render())));
+        platform::install_drag_timer(
+            &window,
+            Rc::new(RefCell::new(move || render_state.borrow_mut().render())),
+        );
 
         self.next_frame = Instant::now();
         self.window = Some(window);
@@ -285,23 +342,76 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_x = position.x as i32;
                 self.cursor_y = position.y as i32;
+                if let Some(state) = &self.state {
+                    let mut state = state.borrow_mut();
+                    state.cursor_x = self.cursor_x;
+                    state.cursor_y = self.cursor_y;
+                }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
                 if let Some(state) = &self.state {
                     let mut state_ref = state.borrow_mut();
                     let state = &mut *state_ref;
                     state.idle_ticks = 0;
-                    if let (Some(game_screen), Some(session)) = (&mut state.game_screen, &state.session) {
+                    if let (Some(game_screen), Some(session)) =
+                        (&mut state.game_screen, &state.session)
+                    {
                         game_screen.handle_click(self.cursor_x, self.cursor_y, session);
                     } else if let Some(title_screen) = &mut state.title_screen {
                         title_screen.handle_click(self.cursor_x, self.cursor_y);
                     }
                 }
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if let Some(state) = &self.state {
+                    let mut state = state.borrow_mut();
+                    if let Some(game_screen) = &mut state.game_screen {
+                        game_screen.handle_right_click(self.cursor_x, self.cursor_y);
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scroll_y = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(position) => (position.y / 20.0) as f32,
+                };
+                if let Some(state) = &self.state {
+                    let mut state = state.borrow_mut();
+                    let (minimap_zoom, world_zoom) = (
+                        state.config.minimap_scroll_zoom,
+                        state.config.world_scroll_zoom,
+                    );
+                    if minimap_zoom || world_zoom {
+                        if let Some(game_screen) = &mut state.game_screen {
+                            game_screen.handle_mouse_wheel(
+                                self.cursor_x,
+                                self.cursor_y,
+                                scroll_y,
+                                minimap_zoom,
+                                world_zoom,
+                            );
+                        }
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
                 if let Key::Named(named) = &event.logical_key {
-                    if matches!(named, NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::ArrowUp | NamedKey::ArrowDown) {
+                    if matches!(
+                        named,
+                        NamedKey::ArrowLeft
+                            | NamedKey::ArrowRight
+                            | NamedKey::ArrowUp
+                            | NamedKey::ArrowDown
+                    ) {
                         if let Some(state) = &self.state {
                             let mut state = state.borrow_mut();
                             match named {
@@ -315,7 +425,9 @@ impl ApplicationHandler for App {
                     }
                 }
                 if pressed {
-                    if let Some(character) = key_to_character(&event.logical_key, event.text.as_deref()) {
+                    if let Some(character) =
+                        key_to_character(&event.logical_key, event.text.as_deref())
+                    {
                         if let Some(state) = &self.state {
                             let mut state = state.borrow_mut();
                             state.idle_ticks = 0;
@@ -341,7 +453,10 @@ impl ApplicationHandler for App {
         // boot.step() only does one stage of work per call, so while it's running there's no
         // reason to wait out the normal UI frame interval between calls - drive it as fast as
         // the stages themselves run, then drop back to paced redraws once it's done.
-        let booting = self.state.as_ref().is_some_and(|state| state.borrow().boot.is_some());
+        let booting = self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.borrow().boot.is_some());
         if booting {
             if let Some(window) = &self.window {
                 window.request_redraw();
@@ -393,7 +508,8 @@ mod platform {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, GetWindowLongPtrW, SetTimer, SetWindowLongPtrW, GWLP_WNDPROC, WM_TIMER,
+        CallWindowProcW, GWLP_WNDPROC, GetWindowLongPtrW, KillTimer, SetTimer, SetWindowLongPtrW,
+        WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_TIMER,
     };
     use winit::window::Window;
 
@@ -411,9 +527,20 @@ mod platform {
     // pumped by winit's own outer loop) until the drag ends. A WM_TIMER still reaches the
     // window procedure inside that modal loop, so we subclass the window to render directly
     // from WM_TIMER, forwarding everything else to winit's original procedure.
+    //
+    // The timer itself is only armed between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE (i.e. only
+    // for the duration of an actual drag/resize) - it used to be armed unconditionally for the
+    // window's entire lifetime, which left it running in parallel with winit's own ~20ms
+    // FRAME_INTERVAL pacing during ordinary (non-dragging) play. Both timers independently
+    // triggered `render()` (and so `GameScreen::tick()`), driving the game-logic rate at close
+    // to double the intended ~50Hz - the cause of animations/ticks running too fast.
     pub fn install_drag_timer(window: &Window, redraw: Rc<RefCell<dyn FnMut()>>) {
-        let Ok(handle) = window.window_handle() else { return };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
         let hwnd = handle.hwnd.get() as HWND;
 
         REDRAW.with(|r| *r.borrow_mut() = Some(redraw));
@@ -422,12 +549,24 @@ mod platform {
             let original = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
             ORIGINAL_WNDPROC.with(|o| o.set(original));
             SetWindowLongPtrW(hwnd, GWLP_WNDPROC, subclass_proc as *const () as isize);
-            SetTimer(hwnd, DRAG_TIMER_ID, 20, None);
         }
     }
 
-    unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if msg == WM_TIMER && wparam == DRAG_TIMER_ID {
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_ENTERSIZEMOVE {
+            unsafe {
+                SetTimer(hwnd, DRAG_TIMER_ID, 20, None);
+            }
+        } else if msg == WM_EXITSIZEMOVE {
+            unsafe {
+                let _ = KillTimer(hwnd, DRAG_TIMER_ID);
+            }
+        } else if msg == WM_TIMER && wparam == DRAG_TIMER_ID {
             REDRAW.with(|r| {
                 if let Some(redraw) = r.borrow().as_ref() {
                     (redraw.borrow_mut())();
