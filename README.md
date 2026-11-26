@@ -44,7 +44,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `definition/Varp.java` | 68 | `definition/varp.rs` | ✅ Ported | |
 | `audio/Envelope.java` | 69 | `audio/envelope.rs` | ✅ Ported | |
 | `collection/CacheableQueue.java` | 69 | - | ⬜ Not started | Superseded by `collection.rs` |
-| `NPC.java` (root) | 71 | - | ⬜ Not started | Renderable wrapper (`getRotatedModel`/`getChildModel`/`isVisible`); `net::Npc` already covers the networked appearance data this wraps |
+| `NPC.java` (root) | 71 | `net/npc.rs` | ✅ Ported | Methods added directly onto `net::Npc` rather than a separate wrapper type, since it already holds the data they operate on |
 | `Archive.java` | 72 | `cache/archive.rs` | ✅ Ported | |
 | `StationaryGraphic.java` | 80 | `stationary_graphic.rs` | ✅ Ported | |
 | `RSImageProducer.java` | 86 | - | ⬜ Not started / superseded | AWT `ImageProducer`/`ImageConsumer` glue; `gfx/drawing_area.rs` is the architectural equivalent |
@@ -73,7 +73,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `definition/EntityDefinition.java` | 328 | `definition/entity_definition.rs` | ✅ Ported | |
 | `audio/Instrument.java` | 329 | `audio/instrument.rs` | ✅ Ported | `output`/`phases`/`delays`/etc are call-local instead of Java's shared statics (see file comment) - same reasoning as SoundFilter above |
 | `Buffer.java` | 343 | `cache/buffer.rs` + `net/out_buffer.rs` | ✅ Ported | Split into read/write halves (Rust can't alias one buffer both ways as easily as Java); every method from both present |
-| `Player.java` (root) | 380 | - | ⬜ Not started | Renderable wrapper (`getAnimatedModel`/`getHeadModel`/`getRotatedModel`/`isVisible`); `net::Player` already covers the networked appearance data (`updatePlayerAppearance`) this wraps |
+| `Player.java` (root) | 380 | `net/player.rs` | ✅ Ported | Methods added directly onto `net::Player`, same reasoning as `NPC.java` above |
 | `RSInterface.java` | 390 | `rs_interface.rs` | ✅ Ported | |
 | `definition/GameObjectDefinition.java` | 502 | `definition/game_object_definition.rs` | ✅ Ported | |
 | `screen/title/TitleScreen.java` | 503 | `screen/title_screen.rs` | 🟡 Needs re-audit | Login-screen states + flame animation believed ported; AWT image-producer lifecycle methods superseded, not re-verified line-by-line |
