@@ -103,9 +103,24 @@ impl Projectile {
         self.offset_z = (2.0 * (target_z as f64 - self.current_z - self.speed_vector_z * cycles_remaining)) / (cycles_remaining * cycles_remaining);
     }
 
-    // Stub - the real getRotatedModel() composites the spot animation's model with the current
-    // animation frame via the unported Model pipeline (see model.rs and SpotAnimation::get_model).
-    pub fn get_rotated_model(&self) -> Option<Model> {
-        None
+    // Port of Projectile.getRotatedModel(). Real recolour/transform/scale/rotateX/lighting
+    // chain; bottoms out at SpotAnimation::get_model()'s Model::get_model() stub leaf.
+    pub fn get_rotated_model(&self, spot_animations: &[SpotAnimation], animations: &[crate::definition::AnimationSequence]) -> Option<Model> {
+        let spot_animation = spot_animations.get(self.animation_id as usize)?;
+        let model = spot_animation.get_model()?;
+        let frame_id = animations.get(spot_animation.animation_id as usize).and_then(|seq| seq.primary_frames.get(self.animation_frame as usize).copied()).unwrap_or(-1);
+        let mut rotated_model = Model::new_transformed(true, frame_id == -1, false, &model);
+        if frame_id != -1 {
+            rotated_model.create_bones();
+            rotated_model.apply_transformation(frame_id);
+            rotated_model.triangle_skin = None;
+            rotated_model.vertex_skin = None;
+        }
+        if spot_animation.scale_xy != 128 || spot_animation.scale_z != 128 {
+            rotated_model.scale_t(spot_animation.scale_xy, spot_animation.scale_xy, spot_animation.scale_z);
+        }
+        rotated_model.rotate_x(self.rotation_x);
+        rotated_model.apply_lighting(64 + spot_animation.model_light_falloff, 850 + spot_animation.model_light_ambient, -30, -50, -30, true);
+        Some(rotated_model)
     }
 }

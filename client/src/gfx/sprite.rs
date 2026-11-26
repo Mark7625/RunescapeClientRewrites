@@ -341,6 +341,129 @@ impl Sprite {
         }
     }
 
+    // Port of Sprite.method354()/method355() - draws this sprite onto the given DrawingArea, but
+    // masked against `background` (an IndexedImage): a destination pixel is only written where
+    // the background's own indexed pixel is 0 (its "background colour" index), so this sprite
+    // doesn't draw over whatever foreground the background image already has there. Used by
+    // Minimap's drawSprite() to lay blip icons over the minimap backdrop without overwriting its
+    // border/frame pixels.
+    pub fn draw_masked(&self, background: &super::indexed_image::IndexedImage, drawing_area: &mut DrawingArea, x: i32, y: i32) {
+        let mut y = y + self.offset_x;
+        let mut x = x + self.offset_y;
+        let mut k = y + x * drawing_area.width;
+        let mut l = 0;
+        let mut i1 = self.height;
+        let mut j1 = self.width;
+        let mut k1 = drawing_area.width - j1;
+        let mut l1 = 0;
+        if x < drawing_area.top_y {
+            let i2 = drawing_area.top_y - x;
+            i1 -= i2;
+            x = drawing_area.top_y;
+            l += i2 * j1;
+            k += i2 * drawing_area.width;
+        }
+        if x + i1 > drawing_area.bottom_y {
+            i1 -= (x + i1) - drawing_area.bottom_y;
+        }
+        if y < drawing_area.top_x {
+            let j2 = drawing_area.top_x - y;
+            j1 -= j2;
+            y = drawing_area.top_x;
+            l += j2;
+            k += j2;
+            l1 += j2;
+            k1 += j2;
+        }
+        if y + j1 > drawing_area.bottom_x {
+            let k2 = (y + j1) - drawing_area.bottom_x;
+            j1 -= k2;
+            l1 += k2;
+            k1 += k2;
+        }
+        if j1 > 0 && i1 > 0 {
+            Self::draw_masked_inner(&self.pixels, j1, &background.pixels, i1, &mut drawing_area.pixels, k, k1, l, l1);
+        }
+    }
+
+    // mask and destination share the same pointer/index (the mask - background's own indexed
+    // pixels - is screen-aligned with the destination DrawingArea, so a single advancing pointer
+    // checks the mask and writes the destination at the same position).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_masked_inner(source: &[i32], width: i32, mask: &[i8], row_count: i32, destination: &mut [i32], mut dest_pointer: i32, dest_row_skip: i32, mut source_pointer: i32, source_row_skip: i32) {
+        let block_count = -(width >> 2);
+        let remainder = -(width & 3);
+        for _row in -row_count..0 {
+            for _block in block_count..0 {
+                for _ in 0..4 {
+                    let value = source[source_pointer as usize];
+                    source_pointer += 1;
+                    if value != 0 && mask[dest_pointer as usize] == 0 {
+                        destination[dest_pointer as usize] = value;
+                    }
+                    dest_pointer += 1;
+                }
+            }
+            for _ in remainder..0 {
+                let value = source[source_pointer as usize];
+                source_pointer += 1;
+                if value != 0 && mask[dest_pointer as usize] == 0 {
+                    destination[dest_pointer as usize] = value;
+                }
+                dest_pointer += 1;
+            }
+            dest_pointer += dest_row_skip;
+            source_pointer += source_row_skip;
+        }
+    }
+
+    // Port of Sprite.rotate(int, int, double) - the simple 3-arg overload. Java's decompile has
+    // all of this method's "real" parameters (centreY/width/centreX/hingeSize/height) baked into
+    // local constants, with a comment noting they "were parameters" before the decompiler
+    // inlined them away - meaning this overload is permanently fixed to one particular sprite
+    // shape (20x20, hinge at (15,15)). It's only ever called on minimapEdgeImage (the off-screen
+    // target arrow), so that's faithfully preserved rather than guessed at with real parameters.
+    pub fn rotate_simple(&self, drawing_area: &mut DrawingArea, x: i32, y: i32, rotation: f64) {
+        const CENTRE_Y: i32 = 15;
+        const WIDTH: i32 = 20;
+        const CENTRE_X: i32 = 15;
+        const HINGE_SIZE: i32 = 256;
+        const HEIGHT: i32 = 20;
+        let negative_centre_x = -WIDTH / 2;
+        let negative_centre_y = -HEIGHT / 2;
+        let mut sine = (rotation.sin() * 65536.0) as i32;
+        let mut cosine = (rotation.cos() * 65536.0) as i32;
+        sine = (sine * HINGE_SIZE) >> 8;
+        cosine = (cosine * HINGE_SIZE) >> 8;
+        let mut row_x = (CENTRE_X << 16) + (negative_centre_y * sine + negative_centre_x * cosine);
+        let mut row_y = (CENTRE_Y << 16) + (negative_centre_y * cosine - negative_centre_x * sine);
+        let mut dest_row_start = x + y * drawing_area.width;
+        // Java wraps this whole method in a try/catch that just swallows any exception (the
+        // occasional out-of-range pixel read/write from the rotation math) - bounds-checked
+        // get()/get_mut() stand in for that here instead of letting it panic.
+        for _row in 0..HEIGHT {
+            let mut dest_pointer = dest_row_start;
+            let mut px = row_x;
+            let mut py = row_y;
+            for _col in -WIDTH..0 {
+                let src_index = (px >> 16) + (py >> 16) * self.width;
+                if let Some(&pixel) = self.pixels.get(src_index as usize) {
+                    if pixel != 0 {
+                        if let Some(dst) = drawing_area.pixels.get_mut(dest_pointer as usize) {
+                            *dst = pixel;
+                        }
+                    }
+                }
+                dest_pointer += 1;
+                px += cosine;
+                py -= sine;
+            }
+            row_x += sine;
+            row_y += cosine;
+            dest_row_start += drawing_area.width;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn rotate(
         &self,

@@ -671,9 +671,7 @@ fn draw_interface(
             } else if child.filled {
                 target.draw_filled_rectangle_alpha(colour, child_y, child.width, child.height, 256 - (child.alpha & 0xff), child_x);
             } else {
-                // Java's alpha-blended unfilled rectangle needs two more obfuscated helper
-                // methods for the border segments - falls back to a plain (non-blended) border.
-                target.draw_unfilled_rectangle(child_y, child.width, child.height, colour, child_x);
+                target.draw_unfilled_rectangle_alpha(child_y, child.height, 256 - (child.alpha & 0xff), colour, child.width, child_x);
             }
         } else if child.type_ == 4 {
             draw_interface_text(target, font, child, child_x, child_y);

@@ -246,7 +246,11 @@ impl Minimap {
         let sprite = if sprite_kind == 0 { &self.map_dot_npc } else { &self.map_dot_player };
         let draw_x = (94 + sprite_offset_x) - sprite.max_width / 2 + 4;
         let draw_y = 83 - sprite_offset_y - sprite.max_height / 2 - 4;
-        sprite.draw_image(&mut self.minimap_image_producer, draw_x, draw_y);
+        if l > 2500 {
+            sprite.draw_masked(&self.minimap_background_image, &mut self.minimap_image_producer, draw_y, draw_x);
+        } else {
+            sprite.draw_image(&mut self.minimap_image_producer, draw_x, draw_y);
+        }
     }
 }
 

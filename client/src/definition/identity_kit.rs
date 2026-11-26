@@ -69,16 +69,14 @@ impl IdentityKit {
         }
     }
 
-    // Port of IdentityKit.getBodyModel(). Java merges multiple sub-models via `new Model(count,
-    // models)`, which is skipped (unreachable while Model::get_model always returns None) - only
-    // the single-model case can produce anything once Model is real, same as Java's own
-    // `models.length == 1` shortcut.
+    // Port of IdentityKit.getBodyModel(), including the real multi-model merge via
+    // Model::new_merged (Java's `new Model(count, models)`). The `?` on the single-model
+    // shortcut avoids replicating the NPE Java's own unchecked `models[0]` access would hit if
+    // Model::getModel() returned null there.
     pub fn get_body_model(&self) -> Option<Model> {
         let ids = self.model_ids.as_ref()?;
-        if ids.len() != 1 {
-            return None;
-        }
-        let mut model = Model::get_model(ids[0])?;
+        let models: Vec<Option<Model>> = ids.iter().map(|&id| Model::get_model(id)).collect();
+        let mut model = if models.len() == 1 { models.into_iter().next().unwrap()? } else { Model::new_merged(&models) };
         for (colour, &original) in self.original_model_colours.iter().enumerate() {
             if original == 0 {
                 break;
@@ -92,10 +90,19 @@ impl IdentityKit {
         self.head_model_ids.iter().all(|&id| id == -1 || Model::is_cached(id))
     }
 
-    // Stub - the real getHeadModel() always merges headModelIds (up to 5 slots) via Model's
-    // multi-model constructor, with no single-model shortcut like get_body_model() has - so it's
-    // unconditionally unreachable while that constructor isn't ported.
+    // Port of IdentityKit.getHeadModel(). Java only resolves the headModelIds slots that aren't
+    // -1 (modelCount shrinks to skip them), then always merges via Model's multi-model
+    // constructor regardless of how many that leaves - no single-model shortcut, unlike
+    // get_body_model() above.
     pub fn get_head_model(&self) -> Option<Model> {
-        None
+        let models: Vec<Option<Model>> = self.head_model_ids.iter().filter(|&&id| id != -1).map(|&id| Model::get_model(id)).collect();
+        let mut model = Model::new_merged(&models);
+        for (colour, &original) in self.original_model_colours.iter().enumerate() {
+            if original == 0 {
+                break;
+            }
+            model.recolour(original, self.modified_model_colours[colour]);
+        }
+        Some(model)
     }
 }
