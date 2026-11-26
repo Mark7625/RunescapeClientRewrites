@@ -246,7 +246,7 @@ impl TitleScreen {
         }
     }
 
-    pub fn draw(&mut self, drawing_area: &mut DrawingArea) {
+    pub fn draw(&mut self, drawing_area: &mut DrawingArea, connecting: bool) {
         self.title_sprite.draw_inverse(drawing_area, 0, 0);
         self.title_sprite_mirror.draw_inverse(drawing_area, drawing_area.width - self.title_sprite.width, 0);
 
@@ -257,8 +257,7 @@ impl TitleScreen {
             self.update_flame_strength();
             self.do_flames_drawing();
         }
-        blit_buffer(drawing_area, &self.flame_left_buffer, 0, 0, 128, 265);
-        blit_buffer(drawing_area, &self.flame_right_buffer, 637, 0, 128, 265);
+        self.draw_flames(drawing_area);
 
         self.logo_sprite.draw_image(drawing_area, 382 - self.logo_sprite.width / 2, 18);
         self.title_box_image.draw(drawing_area, BOX_X, BOX_Y);
@@ -345,13 +344,15 @@ impl TitleScreen {
             );
             _y += 15;
             let _ = _y;
-            let mut _x = BOX_X + X / 2 - 80;
-            let __y = BOX_Y + Y / 2 + 50;
-            self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
-            self.font_bold.draw_centred_text_with_potential_shadow(drawing_area, "Login", _x, __y + 5, 0xFFFFFF, true);
-            _x = BOX_X + X / 2 + 80;
-            self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
-            self.font_bold.draw_centred_text_with_potential_shadow(drawing_area, "Cancel", _x, __y + 5, 0xFFFFFF, true);
+            if !connecting {
+                let mut _x = BOX_X + X / 2 - 80;
+                let __y = BOX_Y + Y / 2 + 50;
+                self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
+                self.font_bold.draw_centred_text_with_potential_shadow(drawing_area, "Login", _x, __y + 5, 0xFFFFFF, true);
+                _x = BOX_X + X / 2 + 80;
+                self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
+                self.font_bold.draw_centred_text_with_potential_shadow(drawing_area, "Cancel", _x, __y + 5, 0xFFFFFF, true);
+            }
         }
         if self.login_screen_state == 3 {
             self.font_bold.draw_centred_text_with_potential_shadow(
@@ -403,6 +404,39 @@ impl TitleScreen {
             self.title_button_image.draw(drawing_area, _x - 73, __y - 20);
             self.font_bold.draw_centred_text_with_potential_shadow(drawing_area, "Cancel", _x, __y + 5, 0xFFFFFF, true);
         }
+    }
+
+    fn draw_flames(&self, drawing_area: &mut DrawingArea) {
+        blit_buffer(drawing_area, &self.flame_left_buffer, 0, 0, 128, 265);
+        blit_buffer(drawing_area, &self.flame_right_buffer, 637, 0, 128, 265);
+    }
+
+    // Port of drawLoadingText(gameGraphics, percentage, text) - the progress-bar screen shown
+    // while the cache/archives are still loading, drawn into the same login-box region
+    // drawLoginScreen uses (loginBoxLeftBackgroundTile in Java, the BOX_X/BOX_Y-offset region of
+    // the shared drawing_area here). Java's welcomeScreenRaised/drawFlames+drawTiles tail (a
+    // one-shot catch-up redraw after the applet's AWT frame gets reshown) has no equivalent here
+    // since this port redraws the whole screen unconditionally every frame.
+    pub fn draw_loading_text(&mut self, drawing_area: &mut DrawingArea, percentage: i32, text: &str) {
+        let loading_bar_height = Y / 2 - 18 - 20;
+        self.font_bold.draw_centred_text(
+            drawing_area,
+            "RuneScape is loading - please wait...",
+            BOX_X + X / 2,
+            BOX_Y + (Y / 2 - 26 - 20),
+            0xFFFFFF,
+        );
+        drawing_area.draw_unfilled_rectangle(BOX_X + X / 2 - 152, 304, 34, 0x8C1111, BOX_Y + loading_bar_height);
+        drawing_area.draw_unfilled_rectangle(BOX_X + X / 2 - 151, 302, 32, 0, BOX_Y + loading_bar_height + 1);
+        drawing_area.draw_filled_rectangle(BOX_X + X / 2 - 150, BOX_Y + loading_bar_height + 2, percentage * 3, 30, 0x8C1111);
+        drawing_area.draw_filled_rectangle(
+            BOX_X + X / 2 - 150 + percentage * 3,
+            BOX_Y + loading_bar_height + 2,
+            300 - percentage * 3,
+            30,
+            0,
+        );
+        self.font_bold.draw_centred_text(drawing_area, text, BOX_X + X / 2, BOX_Y + (Y / 2 + 5 - 20), 0xFFFFFF);
     }
 
     pub fn handle_click(&mut self, click_x: i32, click_y: i32) {

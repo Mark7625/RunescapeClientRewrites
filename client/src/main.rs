@@ -118,7 +118,7 @@ impl RenderState {
             } else if let Some(title_screen) = &mut self.title_screen {
                 self.drawing_area.clear();
                 title_screen.tick += 1;
-                title_screen.draw(&mut self.drawing_area);
+                title_screen.draw(&mut self.drawing_area, self.login_receiver.is_some());
             }
         }
 
