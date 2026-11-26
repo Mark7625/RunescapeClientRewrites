@@ -1,0 +1,855 @@
+// Port of Region.java's terrain-loading slice: createRegion, loadTerrainBlock/Subblock/Tile,
+// initiateVertexHeights, and their pure noise/colour helpers. Object/wall/NPC placement methods
+// are a separate, later pass and are not ported here.
+use crate::cache::buffer::Buffer;
+use crate::definition::FloorDefinition;
+use crate::rand_util::rand_f64;
+use crate::rasterizer::Rasterizer;
+use crate::scene::{CollisionMap, WorldController};
+use crate::scene_tile::{get_rotated_map_chunk_x, get_rotated_map_chunk_y};
+
+pub struct Region {
+    // Java's static `plane` field - defaults to 0, set by whatever's driving rendering (not by
+    // Region itself) before create_region is called.
+    pub plane: i32,
+    // Java statics below (lowestPlane/lowMemory/randomiserHue/randomiserLightness) become plain
+    // instance fields, since only one Region is ever "the current one" in this port.
+    lowest_plane: i32,
+    low_memory: bool,
+    randomiser_hue: i32,
+    randomiser_lightness: i32,
+    region_size_x: i32,
+    region_size_y: i32,
+    // pub so Camera (camera.rs) can read terrain height/bridge data for its floor-height-based
+    // minimum-pitch booster, matching Client.java reading its own `vertexHeights`/`tileFlags`
+    // fields directly - Region remains the sole owner/writer.
+    pub vertex_heights: Vec<Vec<Vec<i32>>>,
+    pub render_rule_flags: Vec<Vec<Vec<i32>>>,
+    underlay_floor_ids: Vec<Vec<Vec<i32>>>,
+    overlay_floor_ids: Vec<Vec<Vec<i32>>>,
+    overlay_clipping_paths: Vec<Vec<Vec<i32>>>,
+    overlay_orientations: Vec<Vec<Vec<i32>>>,
+    tile_shadow_intensity: Vec<Vec<Vec<i32>>>,
+    tile_culling_bitsets: Vec<Vec<Vec<i32>>>,
+    tile_light_intensity: Vec<Vec<i32>>,
+    blended_hue: Vec<i32>,
+    blended_saturation: Vec<i32>,
+    blended_lightness: Vec<i32>,
+    blended_hue_divisor: Vec<i32>,
+    blend_direction_tracker: Vec<i32>,
+}
+
+impl Region {
+    pub fn new(render_rule_flags: Vec<Vec<Vec<i32>>>, vertex_heights: Vec<Vec<Vec<i32>>>) -> Self {
+        let region_size_x = 104;
+        let region_size_y = 104;
+        Region {
+            plane: 0,
+            lowest_plane: 99,
+            low_memory: true,
+            randomiser_hue: (rand_f64() * 17.0) as i32 - 8,
+            randomiser_lightness: (rand_f64() * 33.0) as i32 - 16,
+            region_size_x,
+            region_size_y,
+            vertex_heights,
+            render_rule_flags,
+            underlay_floor_ids: vec![vec![vec![0; region_size_y as usize]; region_size_x as usize]; 4],
+            overlay_floor_ids: vec![vec![vec![0; region_size_y as usize]; region_size_x as usize]; 4],
+            overlay_clipping_paths: vec![vec![vec![0; region_size_y as usize]; region_size_x as usize]; 4],
+            overlay_orientations: vec![vec![vec![0; region_size_y as usize]; region_size_x as usize]; 4],
+            tile_shadow_intensity: vec![vec![vec![0; (region_size_y + 1) as usize]; (region_size_x + 1) as usize]; 4],
+            tile_culling_bitsets: vec![vec![vec![0; (region_size_y + 1) as usize]; (region_size_x + 1) as usize]; 4],
+            tile_light_intensity: vec![vec![0; (region_size_y + 1) as usize]; (region_size_x + 1) as usize],
+            blended_hue: vec![0; region_size_y as usize],
+            blended_saturation: vec![0; region_size_y as usize],
+            blended_lightness: vec![0; region_size_y as usize],
+            blended_hue_divisor: vec![0; region_size_y as usize],
+            blend_direction_tracker: vec![0; region_size_y as usize],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_region(
+        &mut self,
+        collision_map: &mut [CollisionMap],
+        world_controller: &mut WorldController,
+        floor_definitions: &[FloorDefinition],
+        rasterizer: &mut Rasterizer,
+    ) {
+        for plane in 0..4 {
+            for x in 0..104 {
+                for y in 0..104 {
+                    if (self.render_rule_flags[plane as usize][x as usize][y as usize] & 1) == 1 {
+                        let mut marking_plane = plane;
+                        if (self.render_rule_flags[1][x as usize][y as usize] & 2) == 2 {
+                            marking_plane -= 1;
+                        }
+                        if marking_plane >= 0 {
+                            collision_map[marking_plane as usize].mark_blocked(x, y);
+                        }
+                    }
+                }
+            }
+        }
+
+        self.randomiser_hue += (rand_f64() * 5.0) as i32 - 2;
+        if self.randomiser_hue < -8 {
+            self.randomiser_hue = -8;
+        }
+        if self.randomiser_hue > 8 {
+            self.randomiser_hue = 8;
+        }
+        self.randomiser_lightness += (rand_f64() * 5.0) as i32 - 2;
+        if self.randomiser_lightness < -16 {
+            self.randomiser_lightness = -16;
+        }
+        if self.randomiser_lightness > 16 {
+            self.randomiser_lightness = 16;
+        }
+
+        for _plane in 0..4 {
+            let directional_light_intensity_initial = 96;
+            let specular_distribution_factor = 768;
+            let directional_light_x = -50;
+            let directional_light_z = -10;
+            let directional_light_y = -50;
+            let directional_light_length = ((directional_light_x * directional_light_x
+                + directional_light_z * directional_light_z
+                + directional_light_y * directional_light_y) as f64)
+                .sqrt() as i32;
+            let specular_distribution = (specular_distribution_factor * directional_light_length) >> 8;
+
+            for y in 1..self.region_size_y - 1 {
+                for x in 1..self.region_size_x - 1 {
+                    let height_difference_x = self.vertex_heights[_plane as usize][(x + 1) as usize][y as usize]
+                        - self.vertex_heights[_plane as usize][(x - 1) as usize][y as usize];
+                    let height_difference_y = self.vertex_heights[_plane as usize][x as usize][(y + 1) as usize]
+                        - self.vertex_heights[_plane as usize][x as usize][(y - 1) as usize];
+                    let normalised_length = ((height_difference_x * height_difference_x
+                        + 0x10000
+                        + height_difference_y * height_difference_y) as f64)
+                        .sqrt() as i32;
+                    let normalised_x = (height_difference_x << 8) / normalised_length;
+                    let normalised_z = 0x10000 / normalised_length;
+                    let normalised_y = (height_difference_y << 8) / normalised_length;
+                    let directional_light_intensity = directional_light_intensity_initial
+                        + (directional_light_x * normalised_x + directional_light_z * normalised_z + directional_light_y * normalised_y)
+                            / specular_distribution;
+                    let weighted_shadow_intensity = (self.tile_shadow_intensity[_plane as usize][(x - 1) as usize][y as usize] >> 2)
+                        + (self.tile_shadow_intensity[_plane as usize][(x + 1) as usize][y as usize] >> 3)
+                        + (self.tile_shadow_intensity[_plane as usize][x as usize][(y - 1) as usize] >> 2)
+                        + (self.tile_shadow_intensity[_plane as usize][x as usize][(y + 1) as usize] >> 3)
+                        + (self.tile_shadow_intensity[_plane as usize][x as usize][y as usize] >> 1);
+                    self.tile_light_intensity[x as usize][y as usize] = directional_light_intensity - weighted_shadow_intensity;
+                }
+            }
+
+            for y in 0..self.region_size_y {
+                self.blended_hue[y as usize] = 0;
+                self.blended_saturation[y as usize] = 0;
+                self.blended_lightness[y as usize] = 0;
+                self.blended_hue_divisor[y as usize] = 0;
+                self.blend_direction_tracker[y as usize] = 0;
+            }
+
+            for x in -5..self.region_size_x + 5 {
+                for y in 0..self.region_size_y {
+                    let positive_x = x + 5;
+                    if positive_x >= 0 && positive_x < self.region_size_x {
+                        let floor_id = self.underlay_floor_ids[_plane as usize][positive_x as usize][y as usize] & 0xff;
+                        // floor_id > floor_definitions.len() guard - Rust-only, no Java
+                        // equivalent (see load_terrain_tile's buffer-bounds guards for why: this
+                        // port tolerates malformed/truncated local test-cache terrain data
+                        // rather than crashing on it).
+                        if floor_id > 0 && (floor_id as usize) <= floor_definitions.len() {
+                            let definition = &floor_definitions[(floor_id - 1) as usize];
+                            self.blended_hue[y as usize] += definition.hue;
+                            self.blended_saturation[y as usize] += definition.saturation;
+                            self.blended_lightness[y as usize] += definition.lightness;
+                            self.blended_hue_divisor[y as usize] += definition.hue_divisor;
+                            self.blend_direction_tracker[y as usize] += 1;
+                        }
+                    }
+                    let negative_x = x - 5;
+                    if negative_x >= 0 && negative_x < self.region_size_x {
+                        let floor_id = self.underlay_floor_ids[_plane as usize][negative_x as usize][y as usize] & 0xff;
+                        if floor_id > 0 && (floor_id as usize) <= floor_definitions.len() {
+                            let definition = &floor_definitions[(floor_id - 1) as usize];
+                            self.blended_hue[y as usize] -= definition.hue;
+                            self.blended_saturation[y as usize] -= definition.saturation;
+                            self.blended_lightness[y as usize] -= definition.lightness;
+                            self.blended_hue_divisor[y as usize] -= definition.hue_divisor;
+                            self.blend_direction_tracker[y as usize] -= 1;
+                        }
+                    }
+                }
+                if x >= 1 && x < self.region_size_x - 1 {
+                    let mut hue = 0;
+                    let mut saturation = 0;
+                    let mut lightness = 0;
+                    let mut hue_divisor = 0;
+                    let mut direction = 0;
+                    for y in -5..self.region_size_y + 5 {
+                        let positive_y = y + 5;
+                        if positive_y >= 0 && positive_y < self.region_size_y {
+                            hue += self.blended_hue[positive_y as usize];
+                            saturation += self.blended_saturation[positive_y as usize];
+                            lightness += self.blended_lightness[positive_y as usize];
+                            hue_divisor += self.blended_hue_divisor[positive_y as usize];
+                            direction += self.blend_direction_tracker[positive_y as usize];
+                        }
+                        let negative_y = y - 5;
+                        if negative_y >= 0 && negative_y < self.region_size_y {
+                            hue -= self.blended_hue[negative_y as usize];
+                            saturation -= self.blended_saturation[negative_y as usize];
+                            lightness -= self.blended_lightness[negative_y as usize];
+                            hue_divisor -= self.blended_hue_divisor[negative_y as usize];
+                            direction -= self.blend_direction_tracker[negative_y as usize];
+                        }
+                        if y >= 1
+                            && y < self.region_size_y - 1
+                            && (!self.low_memory
+                                || (self.render_rule_flags[0][x as usize][y as usize] & 2) != 0
+                                || (self.render_rule_flags[_plane as usize][x as usize][y as usize] & 0x10) == 0
+                                    && self.get_visibility_plane(y, _plane, x) == self.plane)
+                        {
+                            if _plane < self.lowest_plane {
+                                self.lowest_plane = _plane;
+                            }
+                            let underlay_floor_id = self.underlay_floor_ids[_plane as usize][x as usize][y as usize] & 0xff;
+                            let mut overlay_floor_id = self.overlay_floor_ids[_plane as usize][x as usize][y as usize] & 0xff;
+                            // Rust-only guard (see load_terrain_tile's buffer-bounds guards):
+                            // treat an out-of-range floor id from malformed/truncated local
+                            // test-cache terrain data the same as "no overlay" instead of
+                            // indexing floor_definitions out of bounds.
+                            if overlay_floor_id as usize > floor_definitions.len() {
+                                overlay_floor_id = 0;
+                            }
+                            if underlay_floor_id > 0 || overlay_floor_id > 0 {
+                                let vertex_height_sw = self.vertex_heights[_plane as usize][x as usize][y as usize];
+                                let vertex_height_se = self.vertex_heights[_plane as usize][(x + 1) as usize][y as usize];
+                                let vertex_height_ne = self.vertex_heights[_plane as usize][(x + 1) as usize][(y + 1) as usize];
+                                let vertex_height_nw = self.vertex_heights[_plane as usize][x as usize][(y + 1) as usize];
+                                let light_intensity_sw = self.tile_light_intensity[x as usize][y as usize];
+                                let light_intensity_se = self.tile_light_intensity[(x + 1) as usize][y as usize];
+                                let light_intensity_ne = self.tile_light_intensity[(x + 1) as usize][(y + 1) as usize];
+                                let light_intensity_nw = self.tile_light_intensity[x as usize][(y + 1) as usize];
+                                let mut hsl_bitset_original = -1;
+                                let mut hsl_bitset_randomised = -1;
+                                if underlay_floor_id > 0 {
+                                    let mut h = (hue * 256) / hue_divisor;
+                                    let s = saturation / direction;
+                                    let mut l = lightness / direction;
+                                    hsl_bitset_original = self.generate_hsl_bitset(h, s, l);
+                                    h = (h + self.randomiser_hue) & 0xff;
+                                    l += self.randomiser_lightness;
+                                    if l < 0 {
+                                        l = 0;
+                                    } else if l > 255 {
+                                        l = 255;
+                                    }
+                                    hsl_bitset_randomised = self.generate_hsl_bitset(h, s, l);
+                                }
+                                if _plane > 0 {
+                                    let mut hide_underlay = true;
+                                    if underlay_floor_id == 0 && self.overlay_clipping_paths[_plane as usize][x as usize][y as usize] != 0 {
+                                        hide_underlay = false;
+                                    }
+                                    if overlay_floor_id > 0 && !floor_definitions[(overlay_floor_id - 1) as usize].occlude {
+                                        hide_underlay = false;
+                                    }
+                                    if hide_underlay
+                                        && vertex_height_sw == vertex_height_se
+                                        && vertex_height_sw == vertex_height_ne
+                                        && vertex_height_sw == vertex_height_nw
+                                    {
+                                        self.tile_culling_bitsets[_plane as usize][x as usize][y as usize] |= 0x924;
+                                    }
+                                }
+                                let mut underlay_minimap_colour = 0;
+                                if hsl_bitset_original != -1 {
+                                    underlay_minimap_colour = rasterizer.hsl_to_rgb[mix_lightness(hsl_bitset_randomised, 96) as usize];
+                                }
+                                if overlay_floor_id == 0 {
+                                    world_controller.render_tile(
+                                        _plane,
+                                        x,
+                                        y,
+                                        0,
+                                        0,
+                                        -1,
+                                        vertex_height_sw,
+                                        vertex_height_se,
+                                        vertex_height_ne,
+                                        vertex_height_nw,
+                                        mix_lightness(hsl_bitset_original, light_intensity_sw),
+                                        mix_lightness(hsl_bitset_original, light_intensity_se),
+                                        mix_lightness(hsl_bitset_original, light_intensity_ne),
+                                        mix_lightness(hsl_bitset_original, light_intensity_nw),
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        underlay_minimap_colour,
+                                        0,
+                                    );
+                                } else {
+                                    let clipping_path = self.overlay_clipping_paths[_plane as usize][x as usize][y as usize] + 1;
+                                    let clipping_path_rotation = self.overlay_orientations[_plane as usize][x as usize][y as usize];
+                                    let definition = &floor_definitions[(overlay_floor_id - 1) as usize];
+                                    let mut texture_id = definition.texture_id;
+                                    let hsl_bitset;
+                                    let overlay_minimap_colour;
+                                    if texture_id >= 0 {
+                                        overlay_minimap_colour = rasterizer.get_average_texture_colour(texture_id as usize);
+                                        hsl_bitset = -1;
+                                    } else if definition.rgb_colour == 0xff00ff {
+                                        overlay_minimap_colour = 0;
+                                        hsl_bitset = -2;
+                                        texture_id = -1;
+                                    } else {
+                                        hsl_bitset = self.generate_hsl_bitset(definition.hue2, definition.saturation, definition.lightness);
+                                        overlay_minimap_colour = rasterizer.hsl_to_rgb[self.mix_lightness_signed(definition.hsl, 96) as usize];
+                                    }
+                                    world_controller.render_tile(
+                                        _plane,
+                                        x,
+                                        y,
+                                        clipping_path,
+                                        clipping_path_rotation,
+                                        texture_id,
+                                        vertex_height_sw,
+                                        vertex_height_se,
+                                        vertex_height_ne,
+                                        vertex_height_nw,
+                                        mix_lightness(hsl_bitset_original, light_intensity_sw),
+                                        mix_lightness(hsl_bitset_original, light_intensity_se),
+                                        mix_lightness(hsl_bitset_original, light_intensity_ne),
+                                        mix_lightness(hsl_bitset_original, light_intensity_nw),
+                                        self.mix_lightness_signed(hsl_bitset, light_intensity_sw),
+                                        self.mix_lightness_signed(hsl_bitset, light_intensity_se),
+                                        self.mix_lightness_signed(hsl_bitset, light_intensity_ne),
+                                        self.mix_lightness_signed(hsl_bitset, light_intensity_nw),
+                                        underlay_minimap_colour,
+                                        overlay_minimap_colour,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for y in 1..self.region_size_y - 1 {
+                for x in 1..self.region_size_x - 1 {
+                    let visibility_plane = self.get_visibility_plane(y, _plane, x);
+                    world_controller.set_tile_logic_height(x, y, _plane, visibility_plane);
+                }
+            }
+        }
+
+        world_controller.shade_models(-10, -50, -50);
+        for x in 0..self.region_size_x {
+            for y in 0..self.region_size_y {
+                if (self.render_rule_flags[1][x as usize][y as usize] & 2) == 2 {
+                    world_controller.apply_bridge_mode(x, y);
+                }
+            }
+        }
+
+        let mut render_rule1 = 1;
+        let mut render_rule2 = 2;
+        let mut render_rule3 = 4;
+        for plane in 0..4 {
+            if plane > 0 {
+                render_rule1 <<= 3;
+                render_rule2 <<= 3;
+                render_rule3 <<= 3;
+            }
+            for _plane in 0..=plane {
+                for y in 0..=self.region_size_y {
+                    for x in 0..=self.region_size_x {
+                        if (self.tile_culling_bitsets[_plane as usize][x as usize][y as usize] & render_rule1) != 0 {
+                            let mut lowest_occlusion_y = y;
+                            let mut highest_occlusion_y = y;
+                            let mut lowest_occlusion_plane = _plane;
+                            let mut highest_occlusion_plane = _plane;
+                            while lowest_occlusion_y > 0
+                                && (self.tile_culling_bitsets[_plane as usize][x as usize][(lowest_occlusion_y - 1) as usize] & render_rule1) != 0
+                            {
+                                lowest_occlusion_y -= 1;
+                            }
+                            while highest_occlusion_y < self.region_size_y
+                                && (self.tile_culling_bitsets[_plane as usize][x as usize][(highest_occlusion_y + 1) as usize] & render_rule1) != 0
+                            {
+                                highest_occlusion_y += 1;
+                            }
+                            'find_lowest_occlusion_plane: while lowest_occlusion_plane > 0 {
+                                for occluded_y in lowest_occlusion_y..=highest_occlusion_y {
+                                    if (self.tile_culling_bitsets[(lowest_occlusion_plane - 1) as usize][x as usize][occluded_y as usize]
+                                        & render_rule1)
+                                        == 0
+                                    {
+                                        break 'find_lowest_occlusion_plane;
+                                    }
+                                }
+                                lowest_occlusion_plane -= 1;
+                            }
+                            'find_highest_occlusion_plane: while highest_occlusion_plane < plane {
+                                for occluded_y in lowest_occlusion_y..=highest_occlusion_y {
+                                    if (self.tile_culling_bitsets[(highest_occlusion_plane + 1) as usize][x as usize][occluded_y as usize]
+                                        & render_rule1)
+                                        == 0
+                                    {
+                                        break 'find_highest_occlusion_plane;
+                                    }
+                                }
+                                highest_occlusion_plane += 1;
+                            }
+                            let occlusion_surface =
+                                ((highest_occlusion_plane + 1) - lowest_occlusion_plane) * ((highest_occlusion_y - lowest_occlusion_y) + 1);
+                            if occlusion_surface >= 8 {
+                                let highest_occlusion_vertex_height_offset = 240;
+                                let highest_occlusion_vertex_height = self.vertex_heights[highest_occlusion_plane as usize][x as usize]
+                                    [lowest_occlusion_y as usize]
+                                    - highest_occlusion_vertex_height_offset;
+                                let lowest_occlusion_vertex_height =
+                                    self.vertex_heights[lowest_occlusion_plane as usize][x as usize][lowest_occlusion_y as usize];
+                                world_controller.create_culling_cluster(
+                                    plane,
+                                    x * 128,
+                                    x * 128,
+                                    highest_occlusion_y * 128 + 128,
+                                    lowest_occlusion_y * 128,
+                                    highest_occlusion_vertex_height,
+                                    lowest_occlusion_vertex_height,
+                                    1,
+                                );
+                                for occluded_plane in lowest_occlusion_plane..=highest_occlusion_plane {
+                                    for occluded_y in lowest_occlusion_y..=highest_occlusion_y {
+                                        self.tile_culling_bitsets[occluded_plane as usize][x as usize][occluded_y as usize] &= !render_rule1;
+                                    }
+                                }
+                            }
+                        }
+                        if (self.tile_culling_bitsets[plane as usize][x as usize][y as usize] & render_rule2) != 0 {
+                            let mut lowest_occlusion_x = x;
+                            let mut highest_occlusion_x = x;
+                            let mut lowest_occlusion_plane = plane;
+                            let mut highest_occlusion_plane = plane;
+                            while lowest_occlusion_x > 0
+                                && (self.tile_culling_bitsets[plane as usize][(lowest_occlusion_x - 1) as usize][y as usize] & render_rule2) != 0
+                            {
+                                lowest_occlusion_x -= 1;
+                            }
+                            while highest_occlusion_x < self.region_size_x
+                                && (self.tile_culling_bitsets[plane as usize][(highest_occlusion_x + 1) as usize][y as usize] & render_rule2) != 0
+                            {
+                                highest_occlusion_x += 1;
+                            }
+                            'find_lowest_occlusion_plane2: while lowest_occlusion_plane > 0 {
+                                for occluded_x in lowest_occlusion_x..=highest_occlusion_x {
+                                    if (self.tile_culling_bitsets[(lowest_occlusion_plane - 1) as usize][occluded_x as usize][y as usize]
+                                        & render_rule2)
+                                        == 0
+                                    {
+                                        break 'find_lowest_occlusion_plane2;
+                                    }
+                                }
+                                lowest_occlusion_plane -= 1;
+                            }
+                            'find_highest_occlusion_plane2: while highest_occlusion_plane < plane {
+                                for occluded_x in lowest_occlusion_x..=highest_occlusion_x {
+                                    if (self.tile_culling_bitsets[(highest_occlusion_plane + 1) as usize][occluded_x as usize][y as usize]
+                                        & render_rule2)
+                                        == 0
+                                    {
+                                        break 'find_highest_occlusion_plane2;
+                                    }
+                                }
+                                highest_occlusion_plane += 1;
+                            }
+                            let occlusion_surface =
+                                ((highest_occlusion_plane + 1) - lowest_occlusion_plane) * ((highest_occlusion_x - lowest_occlusion_x) + 1);
+                            if occlusion_surface >= 8 {
+                                let highest_occlusion_vertex_height_offset = 240;
+                                let highest_occlusion_vertex_height = self.vertex_heights[highest_occlusion_plane as usize]
+                                    [lowest_occlusion_x as usize][y as usize]
+                                    - highest_occlusion_vertex_height_offset;
+                                let lowest_occlusion_vertex_height =
+                                    self.vertex_heights[lowest_occlusion_plane as usize][lowest_occlusion_x as usize][y as usize];
+                                world_controller.create_culling_cluster(
+                                    plane,
+                                    highest_occlusion_x * 128 + 128,
+                                    lowest_occlusion_x * 128,
+                                    y * 128,
+                                    y * 128,
+                                    highest_occlusion_vertex_height,
+                                    lowest_occlusion_vertex_height,
+                                    2,
+                                );
+                                for occluded_plane in lowest_occlusion_plane..=highest_occlusion_plane {
+                                    for occluded_x in lowest_occlusion_x..=highest_occlusion_x {
+                                        self.tile_culling_bitsets[occluded_plane as usize][occluded_x as usize][y as usize] &= !render_rule2;
+                                    }
+                                }
+                            }
+                        }
+                        if (self.tile_culling_bitsets[plane as usize][x as usize][y as usize] & render_rule3) != 0 {
+                            let mut lowest_occlusion_x = x;
+                            let mut highest_occlusion_x = x;
+                            let mut lowest_occlusion_y = y;
+                            let mut highest_occlusion_y = y;
+                            while lowest_occlusion_y > 0
+                                && (self.tile_culling_bitsets[plane as usize][x as usize][(lowest_occlusion_y - 1) as usize] & render_rule3) != 0
+                            {
+                                lowest_occlusion_y -= 1;
+                            }
+                            while highest_occlusion_y < self.region_size_y
+                                && (self.tile_culling_bitsets[plane as usize][x as usize][(highest_occlusion_y + 1) as usize] & render_rule3) != 0
+                            {
+                                highest_occlusion_y += 1;
+                            }
+                            'find_lowest_occlusion_x: while lowest_occlusion_x > 0 {
+                                for occluded_y in lowest_occlusion_y..=highest_occlusion_y {
+                                    if (self.tile_culling_bitsets[plane as usize][(lowest_occlusion_x - 1) as usize][occluded_y as usize]
+                                        & render_rule3)
+                                        == 0
+                                    {
+                                        break 'find_lowest_occlusion_x;
+                                    }
+                                }
+                                lowest_occlusion_x -= 1;
+                            }
+                            'find_highest_occlusion_x: while highest_occlusion_x < self.region_size_x {
+                                for occluded_y in lowest_occlusion_y..=highest_occlusion_y {
+                                    if (self.tile_culling_bitsets[plane as usize][(highest_occlusion_x + 1) as usize][occluded_y as usize]
+                                        & render_rule3)
+                                        == 0
+                                    {
+                                        break 'find_highest_occlusion_x;
+                                    }
+                                }
+                                highest_occlusion_x += 1;
+                            }
+                            if ((highest_occlusion_x - lowest_occlusion_x) + 1) * ((highest_occlusion_y - lowest_occlusion_y) + 1) >= 4 {
+                                let lowest_occlusion_vertex_height =
+                                    self.vertex_heights[plane as usize][lowest_occlusion_x as usize][lowest_occlusion_y as usize];
+                                world_controller.create_culling_cluster(
+                                    plane,
+                                    highest_occlusion_x * 128 + 128,
+                                    lowest_occlusion_x * 128,
+                                    highest_occlusion_y * 128 + 128,
+                                    lowest_occlusion_y * 128,
+                                    lowest_occlusion_vertex_height,
+                                    lowest_occlusion_vertex_height,
+                                    4,
+                                );
+                                for occluded_x in lowest_occlusion_x..=highest_occlusion_x {
+                                    for occluded_y in lowest_occlusion_y..=highest_occlusion_y {
+                                        self.tile_culling_bitsets[plane as usize][occluded_x as usize][occluded_y as usize] &= !render_rule3;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn generate_hsl_bitset(&self, h: i32, mut s: i32, l: i32) -> i32 {
+        if l > 179 {
+            s /= 2;
+        }
+        if l > 192 {
+            s /= 2;
+        }
+        if l > 217 {
+            s /= 2;
+        }
+        if l > 243 {
+            s /= 2;
+        }
+        (h / 4 << 10) + (s / 32 << 7) + l / 2
+    }
+
+    fn get_visibility_plane(&self, y: i32, plane: i32, x: i32) -> i32 {
+        if (self.render_rule_flags[plane as usize][x as usize][y as usize] & 8) != 0 {
+            return 0;
+        }
+        if plane > 0 && (self.render_rule_flags[1][x as usize][y as usize] & 2) != 0 {
+            plane - 1
+        } else {
+            plane
+        }
+    }
+
+    pub fn initiate_vertex_heights(&mut self, start_y: i32, count_y: i32, count_x: i32, start_x: i32) {
+        for y in start_y..=start_y + count_y {
+            for x in start_x..=start_x + count_x {
+                if x >= 0 && x < self.region_size_x && y >= 0 && y < self.region_size_y {
+                    self.tile_shadow_intensity[0][x as usize][y as usize] = 127;
+                    if x == start_x && x > 0 {
+                        self.vertex_heights[0][x as usize][y as usize] = self.vertex_heights[0][(x - 1) as usize][y as usize];
+                    }
+                    if x == start_x + count_x && x < self.region_size_x - 1 {
+                        self.vertex_heights[0][x as usize][y as usize] = self.vertex_heights[0][(x + 1) as usize][y as usize];
+                    }
+                    if y == start_y && y > 0 {
+                        self.vertex_heights[0][x as usize][y as usize] = self.vertex_heights[0][x as usize][(y - 1) as usize];
+                    }
+                    if y == start_y + count_y && y < self.region_size_y - 1 {
+                        self.vertex_heights[0][x as usize][y as usize] = self.vertex_heights[0][x as usize][(y + 1) as usize];
+                    }
+                }
+            }
+        }
+    }
+
+    fn mix_lightness_signed(&self, hsl: i32, mut lightness: i32) -> i32 {
+        if hsl == -2 {
+            return 0xbc614e;
+        }
+        if hsl == -1 {
+            if lightness < 0 {
+                lightness = 0;
+            } else if lightness > 127 {
+                lightness = 127;
+            }
+            lightness = 127 - lightness;
+            return lightness;
+        }
+        lightness = (lightness * (hsl & 0x7f)) / 128;
+        if lightness < 2 {
+            lightness = 2;
+        } else if lightness > 126 {
+            lightness = 126;
+        }
+        (hsl & 0xff80) + lightness
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_terrain_block(
+        &mut self,
+        block_data: &[u8],
+        block_y: i32,
+        block_x: i32,
+        k: i32,
+        l: i32,
+        collision_map: &mut [CollisionMap],
+        cosine: &[i32],
+    ) {
+        for plane in 0..4 {
+            for tile_x in 0..64 {
+                for tile_y in 0..64 {
+                    if block_x + tile_x > 0 && block_x + tile_x < 103 && block_y + tile_y > 0 && block_y + tile_y < 103 {
+                        collision_map[plane as usize].clipping_data[(block_x + tile_x) as usize][(block_y + tile_y) as usize] &=
+                            0xfeffffffu32 as i32;
+                    }
+                }
+            }
+        }
+        let mut stream = Buffer::new(block_data);
+        for plane in 0..4 {
+            for tile_x in 0..64 {
+                for tile_y in 0..64 {
+                    self.load_terrain_tile(tile_y + block_y, l, &mut stream, tile_x + block_x, plane, 0, k, cosine);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_terrain_subblock(
+        &mut self,
+        sub_block_z: i32,
+        rotation: i32,
+        collision_map: &mut [CollisionMap],
+        map_region_x: i32,
+        sub_block_x: i32,
+        terrain_data: &[u8],
+        sub_block_y: i32,
+        block_plane: i32,
+        map_region_y: i32,
+        cosine: &[i32],
+    ) {
+        for region_x in 0..8 {
+            for region_y in 0..8 {
+                if map_region_x + region_x > 0 && map_region_x + region_x < 103 && map_region_y + region_y > 0 && map_region_y + region_y < 103 {
+                    collision_map[block_plane as usize].clipping_data[(map_region_x + region_x) as usize][(map_region_y + region_y) as usize] &=
+                        0xfeffffffu32 as i32;
+                }
+            }
+        }
+        let mut terrain_data_stream = Buffer::new(terrain_data);
+        for plane in 0..4 {
+            for region_x in 0..64 {
+                for region_y in 0..64 {
+                    if plane == sub_block_z && region_x >= sub_block_x && region_x < sub_block_x + 8 && region_y >= sub_block_y && region_y < sub_block_y + 8 {
+                        self.load_terrain_tile(
+                            map_region_y + get_rotated_map_chunk_y(region_y & 7, rotation, region_x & 7),
+                            0,
+                            &mut terrain_data_stream,
+                            map_region_x + get_rotated_map_chunk_x(rotation, region_y & 7, region_x & 7),
+                            block_plane,
+                            rotation,
+                            0,
+                            cosine,
+                        );
+                    } else {
+                        self.load_terrain_tile(-1, 0, &mut terrain_data_stream, -1, 0, 0, 0, cosine);
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_terrain_tile(
+        &mut self,
+        tile_y: i32,
+        offset_y: i32,
+        stream: &mut Buffer,
+        tile_x: i32,
+        tile_z: i32,
+        i1: i32,
+        offset_x: i32,
+        cosine: &[i32],
+    ) {
+        if tile_x >= 0 && tile_x < 104 && tile_y >= 0 && tile_y < 104 {
+            self.render_rule_flags[tile_z as usize][tile_x as usize][tile_y as usize] = 0;
+            loop {
+                // Rust-only guard, no Java equivalent: Java's Buffer would throw
+                // ArrayIndexOutOfBoundsException on a short/malformed terrain block and crash
+                // the whole client; abandoning this tile's parse early instead matches this
+                // port's established "don't crash on bad/edge-case data" convention (see
+                // envelope.rs's phase_count==0 guard).
+                if stream.position >= stream.data.len() {
+                    return;
+                }
+                let value = stream.get_unsigned_byte();
+                if value == 0 {
+                    if tile_z == 0 {
+                        self.vertex_heights[0][tile_x as usize][tile_y as usize] =
+                            -calculate_vertex_height(0xe3b7b + tile_x + offset_x, 0x87cce + tile_y + offset_y, cosine) * 8;
+                        return;
+                    } else {
+                        self.vertex_heights[tile_z as usize][tile_x as usize][tile_y as usize] =
+                            self.vertex_heights[(tile_z - 1) as usize][tile_x as usize][tile_y as usize] - 240;
+                        return;
+                    }
+                }
+                if value == 1 {
+                    if stream.position >= stream.data.len() {
+                        return;
+                    }
+                    let mut height = stream.get_unsigned_byte();
+                    if height == 1 {
+                        height = 0;
+                    }
+                    if tile_z == 0 {
+                        self.vertex_heights[0][tile_x as usize][tile_y as usize] = -height * 8;
+                        return;
+                    } else {
+                        self.vertex_heights[tile_z as usize][tile_x as usize][tile_y as usize] =
+                            self.vertex_heights[(tile_z - 1) as usize][tile_x as usize][tile_y as usize] - height * 8;
+                        return;
+                    }
+                }
+                if value <= 49 {
+                    if stream.position >= stream.data.len() {
+                        return;
+                    }
+                    self.overlay_floor_ids[tile_z as usize][tile_x as usize][tile_y as usize] = stream.get() as i32;
+                    self.overlay_clipping_paths[tile_z as usize][tile_x as usize][tile_y as usize] = (((value - 2) / 4) as i8) as i32;
+                    self.overlay_orientations[tile_z as usize][tile_x as usize][tile_y as usize] = ((((value - 2) + i1) & 3) as i8) as i32;
+                } else if value <= 81 {
+                    self.render_rule_flags[tile_z as usize][tile_x as usize][tile_y as usize] = ((value - 49) as i8) as i32;
+                } else {
+                    self.underlay_floor_ids[tile_z as usize][tile_x as usize][tile_y as usize] = ((value - 81) as i8) as i32;
+                }
+            }
+        }
+        loop {
+            if stream.position >= stream.data.len() {
+                return;
+            }
+            let value = stream.get_unsigned_byte();
+            if value == 0 {
+                break;
+            }
+            if value == 1 {
+                if stream.position < stream.data.len() {
+                    stream.get_unsigned_byte();
+                }
+                return;
+            }
+            if value <= 49 && stream.position < stream.data.len() {
+                stream.get_unsigned_byte();
+            }
+        }
+    }
+}
+
+fn calculate_noise(x: i32, seed: i32) -> i32 {
+    let mut n = x.wrapping_add(seed.wrapping_mul(57));
+    n = (n << 13) ^ n;
+    let noise = (n.wrapping_mul(n.wrapping_mul(n).wrapping_mul(15731).wrapping_add(0xc0ae5)).wrapping_add(0x5208dd0d)) & 0x7fffffff;
+    (noise >> 19) & 0xff
+}
+
+fn calculate_vertex_height(x: i32, y: i32, cosine: &[i32]) -> i32 {
+    let mut vertex_height = (method176(x + 45365, y + 0x16713, 4, cosine) - 128)
+        + ((method176(x + 10294, y + 37821, 2, cosine) - 128) >> 1)
+        + ((method176(x, y, 1, cosine) - 128) >> 2);
+    vertex_height = (vertex_height as f64 * 0.29999999999999999) as i32 + 35;
+    if vertex_height < 10 {
+        vertex_height = 10;
+    } else if vertex_height > 60 {
+        vertex_height = 60;
+    }
+    vertex_height
+}
+
+fn interpolate(a: i32, b: i32, delta: i32, delta_scale: i32, cosine: &[i32]) -> i32 {
+    let f = (0x10000 - cosine[((delta * 1024) / delta_scale) as usize]) >> 1;
+    ((a * (0x10000 - f)) >> 16) + ((b * f) >> 16)
+}
+
+// method176 is genuinely unnamed/obfuscated in Java with no inferrable meaning beyond "noise
+// interpolation at a given octave scale" (deltaScale), so the opaque name is kept as-is.
+fn method176(delta_x: i32, delta_y: i32, delta_scale: i32, cosine: &[i32]) -> i32 {
+    let x = delta_x / delta_scale;
+    let delta_primary = delta_x & (delta_scale - 1);
+    let y = delta_y / delta_scale;
+    let delta_secondary = delta_y & (delta_scale - 1);
+    let noise_sw = random_noise_weighed_sum(x, y);
+    let noise_se = random_noise_weighed_sum(x + 1, y);
+    let noise_ne = random_noise_weighed_sum(x, y + 1);
+    let noise_nw = random_noise_weighed_sum(x + 1, y + 1);
+    let interpolation_a = interpolate(noise_sw, noise_se, delta_primary, delta_scale, cosine);
+    let interpolation_b = interpolate(noise_ne, noise_nw, delta_primary, delta_scale, cosine);
+    interpolate(interpolation_a, interpolation_b, delta_secondary, delta_scale, cosine)
+}
+
+fn mix_lightness(hsl: i32, mut lightness: i32) -> i32 {
+    if hsl == -1 {
+        return 0xbc614e;
+    }
+    lightness = (lightness * (hsl & 0x7f)) / 128;
+    if lightness < 2 {
+        lightness = 2;
+    } else if lightness > 126 {
+        lightness = 126;
+    }
+    (hsl & 0xff80) + lightness
+}
+
+fn random_noise_weighed_sum(x: i32, y: i32) -> i32 {
+    let v_dist2 =
+        calculate_noise(x - 1, y - 1) + calculate_noise(x + 1, y - 1) + calculate_noise(x - 1, y + 1) + calculate_noise(x + 1, y + 1);
+    let v_dist1 = calculate_noise(x - 1, y) + calculate_noise(x + 1, y) + calculate_noise(x, y - 1) + calculate_noise(x, y + 1);
+    let v_local = calculate_noise(x, y);
+    v_dist2 / 16 + v_dist1 / 8 + v_local / 4
+}

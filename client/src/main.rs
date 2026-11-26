@@ -3,6 +3,7 @@ mod audio;
 mod bench;
 mod boot;
 mod cache;
+mod camera;
 mod censor;
 mod client_constants;
 mod collection;
@@ -19,6 +20,7 @@ mod ondemand_data;
 mod projectile;
 mod rand_util;
 mod rasterizer;
+mod region;
 mod rs_image_producer;
 mod rs_interface;
 mod rs_socket;
@@ -76,6 +78,13 @@ struct RenderState {
     idle_ticks: i32,
     last_player_count: usize,
     last_npc_count: usize,
+    // Held-state for the 4 camera-rotate arrow keys (RSApplet.java's keyStatus[1..4]) - unlike
+    // handle_character's single-press text input, Camera::set_standard_camera_position needs to
+    // know whether a key is currently held down every tick, not just when it was first pressed.
+    arrow_left: bool,
+    arrow_right: bool,
+    arrow_up: bool,
+    arrow_down: bool,
 }
 
 impl RenderState {
@@ -114,7 +123,7 @@ impl RenderState {
                 if let Some(session) = &self.session {
                     let mut world = session.world.lock().unwrap();
                     game_screen.tick(&world);
-                    game_screen.draw(&mut self.drawing_area, &mut world);
+                    game_screen.draw(&mut self.drawing_area, &mut world, self.arrow_left, self.arrow_right, self.arrow_up, self.arrow_down);
                 }
             } else if let Some(title_screen) = &mut self.title_screen {
                 self.drawing_area.clear();
@@ -258,6 +267,10 @@ impl ApplicationHandler for App {
             idle_ticks: 0,
             last_player_count: 0,
             last_npc_count: 0,
+            arrow_left: false,
+            arrow_right: false,
+            arrow_up: false,
+            arrow_down: false,
         }));
 
         let render_state = state.clone();
@@ -287,15 +300,32 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if let Some(character) = key_to_character(&event.logical_key, event.text.as_deref()) {
-                    if let Some(state) = &self.state {
-                        let mut state = state.borrow_mut();
-                        state.idle_ticks = 0;
-                        if let Some(game_screen) = &mut state.game_screen {
-                            game_screen.handle_character(character);
-                        } else if let Some(title_screen) = &mut state.title_screen {
-                            title_screen.handle_character(character);
+            WindowEvent::KeyboardInput { event, .. } => {
+                let pressed = event.state == ElementState::Pressed;
+                if let Key::Named(named) = &event.logical_key {
+                    if matches!(named, NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::ArrowUp | NamedKey::ArrowDown) {
+                        if let Some(state) = &self.state {
+                            let mut state = state.borrow_mut();
+                            match named {
+                                NamedKey::ArrowLeft => state.arrow_left = pressed,
+                                NamedKey::ArrowRight => state.arrow_right = pressed,
+                                NamedKey::ArrowUp => state.arrow_up = pressed,
+                                NamedKey::ArrowDown => state.arrow_down = pressed,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if pressed {
+                    if let Some(character) = key_to_character(&event.logical_key, event.text.as_deref()) {
+                        if let Some(state) = &self.state {
+                            let mut state = state.borrow_mut();
+                            state.idle_ticks = 0;
+                            if let Some(game_screen) = &mut state.game_screen {
+                                game_screen.handle_character(character);
+                            } else if let Some(title_screen) = &mut state.title_screen {
+                                title_screen.handle_character(character);
+                            }
                         }
                     }
                 }

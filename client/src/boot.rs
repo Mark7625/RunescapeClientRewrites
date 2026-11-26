@@ -17,10 +17,9 @@ use crate::scene::{CollisionMap, WorldController};
 use crate::screen::{loading_screen, TitleScreen};
 
 pub struct GameAssets {
-    pub tile_flags: Vec<u8>,
-    pub vertex_heights: Vec<i32>,
     pub world_controller: WorldController,
     pub collision_maps: Vec<CollisionMap>,
+    pub on_demand: OnDemandFetcher,
 
     pub var_bits: Vec<VarBit>,
     pub varps: Vec<Varp>,
@@ -144,8 +143,6 @@ pub struct BootSequence {
     archive_versions: Option<Archive>,
     on_demand: Option<OnDemandFetcher>,
 
-    tile_flags: Vec<u8>,
-    vertex_heights: Vec<i32>,
     world_controller: Option<WorldController>,
     collision_maps: Vec<CollisionMap>,
 
@@ -205,8 +202,6 @@ impl BootSequence {
             archive_sounds: None,
             archive_versions: None,
             on_demand: None,
-            tile_flags: Vec::new(),
-            vertex_heights: Vec::new(),
             world_controller: None,
             collision_maps: Vec::new(),
             var_bits: Vec::new(),
@@ -341,8 +336,6 @@ impl BootSequence {
                 StepOutcome::InProgress { percent: 53, label: "Unpacking sounds".into() }
             }
             Stage::LoadSounds => {
-                self.tile_flags = vec![0u8; 4 * 104 * 104];
-                self.vertex_heights = vec![0i32; 4 * 105 * 105];
                 self.world_controller = Some(WorldController::new());
                 self.collision_maps = (0..4).map(|_| CollisionMap::new()).collect();
                 self.timer.record(56, "Scene arrays allocated");
@@ -460,10 +453,11 @@ impl BootSequence {
                 self.archive_interface = None;
 
                 self.assets = Some(GameAssets {
-                    tile_flags: std::mem::take(&mut self.tile_flags),
-                    vertex_heights: std::mem::take(&mut self.vertex_heights),
                     world_controller: self.world_controller.take().unwrap(),
                     collision_maps: std::mem::take(&mut self.collision_maps),
+                    // Real start()ed value isn't ready yet at this point in the boot sequence -
+                    // Stage::FetchMaps (below) overwrites this with the real one once it is.
+                    on_demand: OnDemandFetcher::empty(),
                     var_bits: std::mem::take(&mut self.var_bits),
                     varps: std::mem::take(&mut self.varps),
                     spot_animations: std::mem::take(&mut self.spot_animations),
@@ -634,6 +628,7 @@ impl BootSequence {
                 self.timer.record(100, "Midi fetched");
                 if let Some(assets) = &mut self.assets {
                     assets.midi_fetched = fetched;
+                    assets.on_demand = self.on_demand.take().unwrap();
                 }
                 self.stage = Stage::FetchMidi;
                 StepOutcome::InProgress { percent: 100, label: "Starting game".into() }

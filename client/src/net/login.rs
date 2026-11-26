@@ -198,7 +198,7 @@ mod login_integration_test {
                 for _ in 0..30 {
                     let mut world = session.world.lock().unwrap();
                     game_screen.tick(&world);
-                    game_screen.draw(&mut screen, &mut world);
+                    game_screen.draw(&mut screen, &mut world, false, false, false, false);
                 }
                 let mut rgba = vec![0u8; (765 * 503 * 4) as usize];
                 for (i, &px) in screen.pixels.iter().enumerate() {

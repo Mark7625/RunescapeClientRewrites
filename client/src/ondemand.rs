@@ -193,6 +193,54 @@ impl OnDemandFetcher {
         }
     }
 
+    // Java's `new OnDemandFetcher()` constructor on its own, before start() has parsed anything
+    // into it - a real, meaningful state Java objects pass through too (every array/collection
+    // field starts null/empty). Used only as GameAssets's placeholder value during the brief
+    // window in boot.rs between GameAssets being constructed and start() actually running (see
+    // boot.rs's Stage::AllocateSceneArrays/FetchMaps split) - always replaced with the real
+    // start()ed value before boot finishes, so nothing ever calls get_map_id/etc. on this.
+    pub fn empty() -> Self {
+        OnDemandFetcher {
+            versions: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            crcs: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            model_indices: Vec::new(),
+            map_square_ids: Vec::new(),
+            terrain_map_indices: Vec::new(),
+            object_map_indices: Vec::new(),
+            should_preload_map: Vec::new(),
+            frames: Vec::new(),
+            music_priorities: Vec::new(),
+            total_files: 0,
+            requested: Vec::new(),
+            highest_priority: 0,
+            status_string: String::new(),
+            write_loop_cycle: 0,
+            last_request_time: 0,
+            payload: [0u8; 500],
+            on_demand_cycle: 0,
+            file_priorities: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            passive_requests: VecDeque::new(),
+            completed_size: 0,
+            expected_size: 0,
+            failed_requests: 0,
+            files_loaded: 0,
+            running: false,
+            waiting: false,
+            complete: VecDeque::new(),
+            node_sub_list: Vec::new(),
+            socket: None,
+            uncompleted_count: 0,
+            completed_count: 0,
+            unrequested: VecDeque::new(),
+            current: None,
+            mandatory_requests: VecDeque::new(),
+            loop_cycle: 0,
+            caches: [None, None, None, None, None],
+            logged_in: false,
+            port_offset: 0,
+        }
+    }
+
     pub fn model_count(&self) -> usize {
         self.versions[0].len()
     }

@@ -162,6 +162,7 @@ fn read_loop(mut stream: TcpStream, mut decryptor: IsaacRng, world: Arc<Mutex<Wo
             246 => world.set_interface_item_model(&mut buffer),
             53 => world.set_interface_items(&mut buffer),
             34 => world.update_interface_items(&mut buffer, length),
+            73 => world.set_region(&mut buffer),
             _ => {}
         }
     }

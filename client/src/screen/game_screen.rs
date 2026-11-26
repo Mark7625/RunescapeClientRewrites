@@ -1,12 +1,14 @@
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::boot::GameAssets;
 use crate::cache::{Archive, FileCache};
+use crate::camera::Camera;
 use crate::definition::item_definition;
 use crate::gfx::{DrawingArea, GameFont, IndexedImage};
 use crate::net::world::World;
 use crate::net::Session;
+use crate::region::Region;
 use crate::rs_interface::RSInterface;
 
 const SCROLLBAR_TRACK_COLOUR: i32 = 0x23201b;
@@ -44,6 +46,11 @@ struct ChatMessage {
 
 pub struct GameScreen {
     pub assets: GameAssets,
+
+    cache_dir: PathBuf,
+    camera: Camera,
+    region: Option<Region>,
+    viewport_initialised: bool,
 
     viewport: DrawingArea,
     tab_image_producer: DrawingArea,
@@ -114,6 +121,10 @@ impl GameScreen {
 
         let mut screen = GameScreen {
             assets,
+            cache_dir: cache_dir.to_path_buf(),
+            camera: Camera::new(),
+            region: None,
+            viewport_initialised: false,
             viewport,
             tab_image_producer: DrawingArea::new(190, 261),
             chatbox_image_producer: DrawingArea::new(479, 96),
@@ -212,7 +223,62 @@ impl GameScreen {
         self.redraw_chatbox = true;
     }
 
-    pub fn draw(&mut self, screen: &mut DrawingArea, world: &mut World) {
+    // Port of Client.loadRegion() - minus object/wall placement (loadObjectBlock, out of
+    // scope - see AGENTS.md/README.md) and minus the instanced/"construct map" path (opcode
+    // 241's loadGeneratedMap branch), since nothing in this port sends that packet. Also a
+    // deliberate simplification vs. the real client: Java reuses one persistent Region/
+    // vertexHeights pair across every region load (so areas outside the newly-loaded map
+    // squares keep their *previous* region's stale heights); this port only keeps one Region
+    // alive across loads too (via `self.region`), but on the very first load its heights start
+    // at 0 rather than "whatever a prior session loaded", since there is no prior session.
+    fn load_region(&mut self, region_x: i32, region_y: i32, plane: i32) {
+        let base_x = (region_x - 6) * 8;
+        let base_y = (region_y - 6) * 8;
+
+        if self.region.is_none() {
+            self.region = Some(Region::new(vec![vec![vec![0i32; 104]; 104]; 4], vec![vec![vec![0i32; 105]; 105]; 4]));
+        }
+        let region = self.region.as_mut().unwrap();
+        for plane_flags in region.render_rule_flags.iter_mut() {
+            for column in plane_flags.iter_mut() {
+                for cell in column.iter_mut() {
+                    *cell = 0;
+                }
+            }
+        }
+        region.plane = plane;
+        self.assets.world_controller.init_to_null();
+        for collision_map in self.assets.collision_maps.iter_mut() {
+            collision_map.reset();
+        }
+
+        let cosine = self.assets.rasterizer.cosine.clone();
+        let mut map_cache = open_map_cache(&self.cache_dir);
+        let mut missing_blocks = Vec::new();
+        for x in (region_x - 6) / 8..=(region_x + 6) / 8 {
+            for y in (region_y - 6) / 8..=(region_y + 6) / 8 {
+                let block_x = x * 64 - base_x;
+                let block_y = y * 64 - base_y;
+                let terrain_id = self.assets.on_demand.get_map_id(0, x, y);
+                let data = if terrain_id != -1 { map_cache.decompress(terrain_id) } else { None };
+                if let Some(data) = &data {
+                    region.load_terrain_block(data, block_y, block_x, base_x, base_y, &mut self.assets.collision_maps, &cosine);
+                } else {
+                    missing_blocks.push((block_x, block_y));
+                }
+            }
+        }
+        if region_y < 800 {
+            for (block_x, block_y) in missing_blocks {
+                region.initiate_vertex_heights(block_y, 64, 64, block_x);
+            }
+        }
+
+        region.create_region(&mut self.assets.collision_maps, &mut self.assets.world_controller, &self.assets.floor_definitions, &mut self.assets.rasterizer);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, screen: &mut DrawingArea, world: &mut World, key_left: bool, key_right: bool, key_up: bool, key_down: bool) {
         let sine = self.assets.rasterizer.sine.clone();
         let cosine = self.assets.rasterizer.cosine.clone();
         let (local_x, local_y) = { let local = world.local_player(); (local.x, local.y) };
@@ -220,6 +286,48 @@ impl GameScreen {
             (0..world.local_player_count).filter_map(|i| world.players[world.local_players[i] as usize].as_ref()).map(|p| (p.x, p.y)).collect();
         let nearby_npcs: Vec<(i32, i32)> =
             (0..world.npc_count).filter_map(|i| world.npcs[world.npc_ids[i] as usize].as_ref()).map(|n| (n.x, n.y)).collect();
+
+        if world.region_dirty {
+            world.region_dirty = false;
+            self.load_region(world.region_x, world.region_y, world.plane);
+        }
+
+        if !self.viewport_initialised {
+            self.viewport_initialised = true;
+            // Port of the WorldController.setupViewport call site in Client.java's startUp().
+            let mut ai = [0i32; 9];
+            for (i8, slot) in ai.iter_mut().enumerate() {
+                let k8 = 128 + (i8 as i32) * 32 + 15;
+                let l8 = 600 + k8 * 3;
+                let i9 = sine[k8 as usize];
+                *slot = (l8 * i9) >> 16;
+            }
+            self.assets.world_controller.setup_viewport(&sine, &cosine, 500, 800, VIEWPORT_WIDTH, VIEWPORT_HEIGHT, &ai);
+        }
+
+        if let Some(region) = &self.region {
+            self.camera.set_standard_camera_position(local_x, local_y, world.plane, &region.render_rule_flags, &region.vertex_heights, key_left, key_right, key_up, key_down);
+            self.camera.update_eye_position(&sine, &cosine, world.plane, &region.render_rule_flags, &region.vertex_heights);
+            self.assets.rasterizer.set_bounds(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+            // Unlike Java's persistent AWT canvas (never cleared since fully-loaded terrain
+            // always covers every viewport pixel), this pass only loads the map squares inside
+            // the player's immediate region - clearing first avoids stale pixels showing through
+            // wherever terrain hasn't been loaded yet.
+            self.viewport.clear();
+            self.assets.world_controller.render(
+                &mut self.assets.rasterizer,
+                &mut self.viewport,
+                &region.vertex_heights,
+                &sine,
+                &cosine,
+                self.camera.camera_position_x,
+                self.camera.camera_position_y,
+                self.camera.camera_horizontal_rotation,
+                self.camera.camera_position_z,
+                world.plane,
+                self.camera.camera_vertical_rotation,
+            );
+        }
 
         // Matches drawGameScreen's welcomeScreenRaised branch: drawn once onto the persistent
         // screen buffer, same as Java's AWT canvas - never touched again after this.
@@ -524,6 +632,13 @@ fn open_title_cache(cache_dir: &Path) -> FileCache {
     let data_file = OpenOptions::new().read(true).open(cache_dir.join("main_file_cache.dat")).expect("cache dat missing");
     let index_file = OpenOptions::new().read(true).open(cache_dir.join("main_file_cache.idx0")).expect("cache idx0 missing");
     FileCache::new(data_file, index_file, 1)
+}
+
+fn open_map_cache(cache_dir: &Path) -> FileCache {
+    use std::fs::OpenOptions;
+    let data_file = OpenOptions::new().read(true).open(cache_dir.join("main_file_cache.dat")).expect("cache dat missing");
+    let index_file = OpenOptions::new().read(true).open(cache_dir.join("main_file_cache.idx3")).expect("cache idx3 missing");
+    FileCache::new(data_file, index_file, 4)
 }
 
 fn draw_viewport_placeholder(viewport: &mut DrawingArea) {
