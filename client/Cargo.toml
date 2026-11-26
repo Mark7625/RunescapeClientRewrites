@@ -14,3 +14,13 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Wind
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
+
+# This is a 1:1 port of a Java client, and Java's `int`/`long` arithmetic wraps silently on
+# overflow everywhere (there's no equivalent of Rust's debug-mode overflow panic) - several of
+# the ported algorithms (audio synthesis envelopes, hash computations, etc.) rely on that
+# wraparound as part of their actual behavior, not just tolerate it. Rust's default debug
+# overflow-checks would panic on perfectly normal Java-equivalent behavior, so they're off here
+# to match Java's semantics rather than requiring every arithmetic op to be spelled
+# `wrapping_add`/`wrapping_mul`/etc.
+[profile.dev]
+overflow-checks = false

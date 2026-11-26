@@ -652,3 +652,35 @@ impl BootSequence {
         (self.title_screen.take().unwrap(), self.assets.take().unwrap())
     }
 }
+
+#[cfg(test)]
+mod effect_synthesis_test {
+    use super::*;
+
+    // Exercises Effect::mix/encode (and in turn Instrument::synthesise and SoundFilter::compute)
+    // against every real sound effect in the local cache - none of that code has a live caller
+    // yet (no audio output is wired up), so this is the only thing that would catch an
+    // out-of-bounds index or similar bug in it before a real player does.
+    #[test]
+    #[ignore]
+    fn every_effect_encodes_without_panicking() {
+        let mut boot = BootSequence::new(std::path::Path::new("cache"));
+        loop {
+            if let StepOutcome::Done = boot.step() {
+                break;
+            }
+        }
+        let (_title_screen, mut assets) = boot.finish();
+
+        let mut encoded_count = 0;
+        for id in 0..assets.effect_table.effects.len() {
+            if assets.effect_table.effects[id].is_some() {
+                let data = assets.effect_table.data(1, id);
+                assert!(data.is_some(), "effect {id} failed to encode");
+                encoded_count += 1;
+            }
+        }
+        println!("encoded {encoded_count} effects without panicking");
+        assert!(encoded_count > 0, "expected at least one real sound effect in the local cache");
+    }
+}
