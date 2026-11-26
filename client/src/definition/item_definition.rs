@@ -23,3 +23,21 @@ impl ItemDefinitionIndex {
         ItemDefinitionIndex { stream, stream_offsets }
     }
 }
+
+// Stub - the real ItemDefinition.getDefinition()/readValues() parses the full per-item record
+// (name, stackable, equip slots, etc.) from stream_offsets[id], and getSprite() renders the
+// item's 3D model into an icon via Rasterizer/Model (not ported - see AGENTS.md). Kept as real
+// functions with the real signatures so drawInterface's item-name and item-icon lookups stay
+// structurally identical to Java.
+pub struct ItemDefinition {
+    pub name: String,
+    pub stackable: bool,
+}
+
+pub fn get_definition(_index: &ItemDefinitionIndex, _id: i32) -> Option<ItemDefinition> {
+    None
+}
+
+pub fn get_sprite(_index: &ItemDefinitionIndex, _item_id: i32, _item_amount: i32, _outline_colour: i32) -> Option<crate::gfx::Sprite> {
+    None
+}

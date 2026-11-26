@@ -44,6 +44,13 @@ pub struct RSInterface {
     pub condition_value: Vec<i32>,
     pub opcodes: Vec<Vec<i32>>,
     pub scroll_max: i32,
+    // Mutable at render/interaction time (not parsed) - drag-and-drop draw offset, scroll
+    // offset, and type-6 model-animation playback position.
+    pub x: i32,
+    pub y: i32,
+    pub scroll_position: i32,
+    pub animation_frame: i32,
+    pub animation_duration: i32,
     pub hover_only: bool,
     pub children: Vec<i32>,
     pub child_x: Vec<i32>,
@@ -85,6 +92,14 @@ pub struct RSInterface {
     pub spell_name: Option<String>,
     pub spell_usable_on: i32,
     pub tooltip: Option<String>,
+}
+
+impl RSInterface {
+    // Stub - the real implementation builds a composited equipment/animation-frame Model from
+    // the 3D pipeline, which isn't ported (see model.rs).
+    pub fn get_animated_model(&self, _frame1_id: i32, _frame2_id: i32, _active: bool) -> Option<crate::model::Model> {
+        None
+    }
 }
 
 pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<RSInterface> {

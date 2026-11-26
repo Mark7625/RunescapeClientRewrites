@@ -341,6 +341,58 @@ impl Sprite {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn rotate(
+        &self,
+        drawing_area: &mut DrawingArea,
+        height: i32,
+        rotation: i32,
+        width_map: &[i32],
+        hinge_size: i32,
+        ai1: &[i32],
+        centre_y: i32,
+        mut y: i32,
+        x: i32,
+        width: i32,
+        centre_x: i32,
+    ) {
+        // Java wraps this whole method in a try/catch that just swallows any exception (the
+        // occasional out-of-range pixel read/write from the rotation math) - bounds-checked
+        // gets() standing in for that here instead of letting it panic.
+        let negative_centre_x = -width / 2;
+        let negative_centre_y = -height / 2;
+        let mut offset_y = ((rotation as f64 / 326.11).sin() * 65536.0) as i32;
+        let mut offset_x = ((rotation as f64 / 326.11).cos() * 65536.0) as i32;
+        offset_y = (offset_y.wrapping_mul(hinge_size)) >> 8;
+        offset_x = (offset_x.wrapping_mul(hinge_size)) >> 8;
+        let mut j3 = (centre_x << 16).wrapping_add(negative_centre_y.wrapping_mul(offset_y).wrapping_add(negative_centre_x.wrapping_mul(offset_x)));
+        let mut k3 = (centre_y << 16).wrapping_add(negative_centre_y.wrapping_mul(offset_x).wrapping_sub(negative_centre_x.wrapping_mul(offset_y)));
+        let mut l3 = x.wrapping_add(y.wrapping_mul(drawing_area.width));
+        y = 0;
+        while y < height {
+            let i4 = ai1[y as usize];
+            let mut j4 = l3.wrapping_add(i4);
+            let mut k4 = j3.wrapping_add(offset_x.wrapping_mul(i4));
+            let mut l4 = k3.wrapping_sub(offset_y.wrapping_mul(i4));
+            let mut dx = -width_map[y as usize];
+            while dx < 0 {
+                let src_index = (k4 >> 16).wrapping_add((l4 >> 16).wrapping_mul(self.width));
+                if let (Some(dst), Some(&src)) = (drawing_area.pixels.get_mut(j4 as usize), self.pixels.get(src_index as usize)) {
+                    *dst = src;
+                }
+                j4 = j4.wrapping_add(1);
+                k4 = k4.wrapping_add(offset_x);
+                l4 = l4.wrapping_sub(offset_y);
+                dx += 1;
+            }
+
+            j3 = j3.wrapping_add(offset_y);
+            k3 = k3.wrapping_add(offset_x);
+            l3 = l3.wrapping_add(drawing_area.width);
+            y += 1;
+        }
+    }
+
     pub fn flipped_horizontally(&self) -> Sprite {
         let mut new_pixels = vec![0i32; (self.width * self.height) as usize];
         let mut i = 0usize;

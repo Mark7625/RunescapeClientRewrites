@@ -40,6 +40,20 @@ impl Default for AnimationSequence {
 }
 
 impl AnimationSequence {
+    // Java falls back to Animation.forFrameId(...).displayLength when the parsed length is 0 -
+    // skipped since that needs the animation-frame archive data, which is only fetch-counted
+    // during boot, not parsed (see AGENTS.md). frame_lengths[frame] is non-zero in most real
+    // data anyway.
+    pub fn get_frame_length(&self, frame: i32) -> i32 {
+        let frame_length = self.frame_lengths[frame as usize];
+        if frame_length == 0 {
+            1
+        } else {
+            frame_length
+        }
+    }
+
+
     pub fn unpack_config(archive: &Archive) -> Vec<AnimationSequence> {
         let data = archive.decompress_file("seq.dat").unwrap();
         let mut buffer = Buffer::new(&data);

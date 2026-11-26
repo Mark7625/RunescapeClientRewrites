@@ -1,4 +1,5 @@
 use crate::cache::buffer::Buffer;
+use crate::rs_interface::RSInterface;
 
 use super::npc::Npc;
 use super::player::Player;
@@ -24,6 +25,25 @@ pub struct World {
     players_observed_count: usize,
     actors_to_update_ids: Vec<i32>,
     actors_to_update_count: usize,
+
+    // Interface/UI state set by incoming packets (opcodes 71/99/142/164/208/218/248) - read and
+    // mirrored into GameScreen's own copies once per frame (see GameScreen::tick), the same way
+    // player/NPC positions are. -1 matches Java's "nothing assigned" sentinel for all of these.
+    pub tab_interface_ids: [i32; 14],
+    pub inventory_overlay_interface_id: i32,
+    pub chatbox_interface_id: i32,
+    pub dialog_id: i32,
+    pub walkable_interface_id: i32,
+    pub open_interface_id: i32,
+    pub minimap_state: i32,
+    pub current_tab_id: i32,
+    pub flashing_sidebar: i32,
+
+    // The same RSInterface tree GameAssets built at boot - moved here once login succeeds (see
+    // main.rs's update_login) so that widget-mutating packet handlers below (SendString, set
+    // items, scroll position, etc.) and GameScreen's draw/animate code both operate on the one
+    // shared tree, matching Java's single static RSInterface.cache array.
+    pub rs_interfaces: Vec<RSInterface>,
 }
 
 impl World {
@@ -52,6 +72,16 @@ impl World {
             players_observed_count: 0,
             actors_to_update_ids: vec![0; 1000],
             actors_to_update_count: 0,
+            tab_interface_ids: [-1; 14],
+            inventory_overlay_interface_id: -1,
+            chatbox_interface_id: -1,
+            dialog_id: -1,
+            walkable_interface_id: -1,
+            open_interface_id: -1,
+            minimap_state: 0,
+            current_tab_id: 3,
+            flashing_sidebar: -1,
+            rs_interfaces: Vec::new(),
         }
     }
 
@@ -549,5 +579,248 @@ impl World {
     fn observe(&mut self, id: i32) {
         self.players_observed[self.players_observed_count] = id;
         self.players_observed_count += 1;
+    }
+
+    // Opcode 71: assigns which interface a sidebar tab shows.
+    pub fn set_tab_interface(&mut self, stream: &mut Buffer) {
+        let mut sidebar_id = stream.get_unsigned_le_short();
+        let interface_id = stream.get_byte_a();
+        if sidebar_id == 0xffff {
+            sidebar_id = -1;
+        }
+        if let Some(slot) = self.tab_interface_ids.get_mut(interface_id as usize) {
+            *slot = sidebar_id;
+        }
+    }
+
+    // Opcode 99: minimap overview-map mode toggle.
+    pub fn set_minimap_state(&mut self, stream: &mut Buffer) {
+        self.minimap_state = stream.get_unsigned_byte();
+    }
+
+    // Opcode 142: opens an interface in the inventory/sidebar overlay slot (e.g. a shop),
+    // closing any open chatbox interface/dialog.
+    pub fn open_overlay_interface(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_short();
+        self.chatbox_interface_id = -1;
+        self.dialog_id = -1;
+        self.inventory_overlay_interface_id = interface_id;
+        self.open_interface_id = -1;
+    }
+
+    // Opcode 164: opens an interface in the chatbox slot (e.g. the bank), closing any open
+    // inventory overlay.
+    pub fn open_chatbox_interface(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_short();
+        self.inventory_overlay_interface_id = -1;
+        self.chatbox_interface_id = interface_id;
+        self.open_interface_id = -1;
+    }
+
+    // Opcode 208: opens an interface over the 3D viewport that the player can still walk/act
+    // through (e.g. the trade/duel confirmation overlay).
+    pub fn set_walkable_interface(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_signed_le_short();
+        self.walkable_interface_id = interface_id;
+    }
+
+    // Opcode 218: opens a dialogue box in the chatbox slot.
+    pub fn set_dialog(&mut self, stream: &mut Buffer) {
+        self.dialog_id = stream.get_signed_le_short();
+    }
+
+    // Opcode 248: opens an interface over the 3D viewport together with an inventory overlay
+    // (e.g. a shop's trade screen with its own inventory panel).
+    pub fn open_interface(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_le_short_a();
+        let inventory_interface_id = stream.get_unsigned_le_short();
+        self.chatbox_interface_id = -1;
+        self.open_interface_id = interface_id;
+        self.inventory_overlay_interface_id = inventory_interface_id;
+    }
+
+    // Opcode 97: like set_walkable_interface, but also closes any open inventory
+    // overlay/chatbox/dialog first (used when the server opens a brand new modal over the
+    // viewport rather than a transient one).
+    pub fn open_viewport_interface(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_le_short();
+        self.inventory_overlay_interface_id = -1;
+        self.chatbox_interface_id = -1;
+        self.dialog_id = -1;
+        self.open_interface_id = interface_id;
+    }
+
+    // Opcode 219: closes every open interface slot (inventory overlay, chatbox interface/dialog,
+    // viewport overlay) at once.
+    pub fn close_all_interfaces(&mut self) {
+        self.inventory_overlay_interface_id = -1;
+        self.chatbox_interface_id = -1;
+        self.dialog_id = -1;
+        self.open_interface_id = -1;
+    }
+
+    // Opcode 106: the server forcing a sidebar tab switch (e.g. after certain actions).
+    pub fn set_current_tab(&mut self, stream: &mut Buffer) {
+        self.current_tab_id = stream.get_unsigned_byte_c();
+    }
+
+    // Opcode 24: sets which tab (if any) should visually flash. Java also bumps the client off
+    // the current tab if that's the one flashing (so the flash is visible) - skipped since it
+    // needs to pick a specific landing tab (combat/skills) that depends on real tab assignments.
+    pub fn set_flashing_sidebar(&mut self, stream: &mut Buffer) {
+        self.flashing_sidebar = stream.get_unsigned_byte_s();
+    }
+
+    // Opcode 126 ("SendString"): sets a text-widget's default text.
+    pub fn set_interface_text(&mut self, stream: &mut Buffer) {
+        let text = stream.get_string();
+        let interface_id = stream.get_unsigned_le_short_a();
+        if let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) {
+            interface.text_default = Some(text);
+        }
+    }
+
+    // Opcode 79: sets a container widget's scroll offset, clamped the same way the client clamps
+    // it when the user scrolls manually.
+    pub fn set_interface_scroll(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_short();
+        let mut scroll_position = stream.get_unsigned_le_short_a();
+        if let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) {
+            if interface.type_ == 0 {
+                if scroll_position < 0 {
+                    scroll_position = 0;
+                }
+                if scroll_position > interface.scroll_max - interface.height {
+                    scroll_position = interface.scroll_max - interface.height;
+                }
+                interface.scroll_position = scroll_position;
+            }
+        }
+    }
+
+    // Opcode 171: sets a widget's "hidden until hovered" flag.
+    pub fn set_interface_hover_only(&mut self, stream: &mut Buffer) {
+        let hover_only = stream.get_unsigned_byte() == 1;
+        let interface_id = stream.get_unsigned_le_short();
+        if let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) {
+            interface.hover_only = hover_only;
+        }
+    }
+
+    // Opcode 122: sets a widget's default colour from a packed 5-5-5 RGB short.
+    pub fn set_interface_colour(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_short_a();
+        let rgb = stream.get_unsigned_short_a();
+        let r = (rgb >> 10) & 0x1f;
+        let g = (rgb >> 5) & 0x1f;
+        let b = rgb & 0x1f;
+        if let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) {
+            interface.colour_default = (r << 19) + (g << 11) + (b << 3);
+        }
+    }
+
+    // Opcode 8: sets a type-6 widget's model (modelTypeDefault=1 - a plain model reference).
+    pub fn set_interface_model(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_short_a();
+        let model_id = stream.get_unsigned_le_short();
+        if let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) {
+            interface.model_type_default = 1;
+            interface.model_id_default = model_id;
+        }
+    }
+
+    // Opcode 75: sets a type-6 widget's model (modelTypeDefault=2 - a second model-id slot Java
+    // keeps separate from opcode 8's).
+    pub fn set_interface_secondary_model(&mut self, stream: &mut Buffer) {
+        let model_id = stream.get_unsigned_short_a();
+        let interface_id = stream.get_unsigned_short_a();
+        if let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) {
+            interface.model_type_default = 2;
+            interface.model_id_default = model_id;
+        }
+    }
+
+    // Opcode 230: sets a type-6 widget's model rotation/zoom.
+    pub fn set_interface_model_transform(&mut self, stream: &mut Buffer) {
+        let model_zoom = stream.get_unsigned_le_short_a();
+        let interface_id = stream.get_unsigned_le_short();
+        let model_rotation_x = stream.get_unsigned_le_short();
+        let model_rotation_y = stream.get_unsigned_short_a();
+        if let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) {
+            interface.model_rotation_x = model_rotation_x;
+            interface.model_rotation_y = model_rotation_y;
+            interface.model_zoom = model_zoom;
+        }
+    }
+
+    // Opcode 200: sets a type-6 widget's animation id.
+    pub fn set_interface_animation(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_le_short();
+        let animation_id = stream.get_short();
+        if let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) {
+            interface.animation_id_default = animation_id;
+            if animation_id == -1 {
+                interface.animation_frame = 0;
+                interface.animation_duration = 0;
+            }
+        }
+    }
+
+    // Opcode 246: sets a type-6 widget to show an item's model. Java re-derives the item's real
+    // rotation/zoom from ItemDefinition here - that part is skipped since ItemDefinition's own
+    // per-item fields are stubbed (see item_definition.rs), so the model shows at a default pose.
+    pub fn set_interface_item_model(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_short();
+        let _item_model_zoom = stream.get_unsigned_le_short();
+        let item_id = stream.get_unsigned_le_short();
+        let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) else { return };
+        if item_id == 0xffff {
+            interface.model_type_default = 0;
+        } else {
+            interface.model_type_default = 4;
+            interface.model_id_default = item_id;
+        }
+    }
+
+    // Opcode 53: replaces a container widget's whole inventory-item array (used for e.g. the
+    // full inventory/bank item list sync).
+    pub fn set_interface_items(&mut self, stream: &mut Buffer) {
+        let interface_id = stream.get_unsigned_le_short();
+        let item_count = stream.get_unsigned_le_short();
+        let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) else { return };
+        for item in 0..item_count as usize {
+            let mut stack_size = stream.get_unsigned_byte();
+            if stack_size == 255 {
+                stack_size = stream.get_me_b_int();
+            }
+            let item_id = stream.get_unsigned_short_a();
+            if let (Some(id_slot), Some(size_slot)) = (interface.inventory_item_id.get_mut(item), interface.inventory_stack_size.get_mut(item)) {
+                *id_slot = item_id;
+                *size_slot = stack_size;
+            }
+        }
+        for item in item_count as usize..interface.inventory_item_id.len() {
+            interface.inventory_item_id[item] = 0;
+            interface.inventory_stack_size[item] = 0;
+        }
+    }
+
+    // Opcode 34: sparsely updates individual slots of a container widget's inventory-item array
+    // (used for incremental updates instead of resending the whole array like opcode 53 does).
+    pub fn update_interface_items(&mut self, stream: &mut Buffer, packet_size: i32) {
+        let interface_id = stream.get_unsigned_le_short();
+        let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) else { return };
+        while (stream.position as i32) < packet_size {
+            let item_slot = stream.get_smart_b();
+            let item_id = stream.get_unsigned_le_short();
+            let mut item_amount = stream.get_unsigned_byte();
+            if item_amount == 255 {
+                item_amount = stream.get_int();
+            }
+            if item_slot >= 0 && (item_slot as usize) < interface.inventory_item_id.len() {
+                interface.inventory_item_id[item_slot as usize] = item_id;
+                interface.inventory_stack_size[item_slot as usize] = item_amount;
+            }
+        }
     }
 }

@@ -5,6 +5,7 @@ mod cache;
 mod censor;
 mod definition;
 mod gfx;
+mod model;
 mod net;
 mod ondemand;
 mod rand_util;
@@ -33,7 +34,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Icon, Window, WindowId};
 
 use gfx::DrawingArea;
-use screen::TitleScreen;
+use screen::{GameScreen, TitleScreen};
 
 const WIDTH: i32 = 765;
 const HEIGHT: i32 = 503;
@@ -45,12 +46,15 @@ const LOGIN_HOST: &str = "127.0.0.1";
 const LOGIN_PORT: u16 = 43594;
 
 struct RenderState {
+    cache_dir: std::path::PathBuf,
     surface: Surface<Rc<Window>, Rc<Window>>,
     drawing_area: DrawingArea,
     boot: Option<BootSequence>,
     title_screen: Option<TitleScreen>,
     game_assets: Option<GameAssets>,
+    game_screen: Option<GameScreen>,
     login_receiver: Option<mpsc::Receiver<LoginOutcome>>,
+    pending_username: Option<String>,
     session: Option<Session>,
     idle_ticks: i32,
     last_player_count: usize,
@@ -86,9 +90,18 @@ impl RenderState {
         if self.boot.is_none() {
             self.update_login();
 
-            if let Some(title_screen) = &mut self.title_screen {
-                title_screen.tick += 1;
+            if let Some(game_screen) = &mut self.game_screen {
+                // Unlike the title screen, the game screen matches Java's persistent-canvas
+                // model: panels only redraw (and get reblitted) when something dirties them, so
+                // the buffer is deliberately never cleared here - see GameScreen::draw.
+                if let Some(session) = &self.session {
+                    let mut world = session.world.lock().unwrap();
+                    game_screen.tick(&world);
+                    game_screen.draw(&mut self.drawing_area, &mut world);
+                }
+            } else if let Some(title_screen) = &mut self.title_screen {
                 self.drawing_area.clear();
+                title_screen.tick += 1;
                 title_screen.draw(&mut self.drawing_area);
             }
         }
@@ -102,6 +115,7 @@ impl RenderState {
     }
 
     fn start_login(&mut self, username: String, password: String) {
+        self.pending_username = Some(username.clone());
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let outcome = net::login(LOGIN_HOST, LOGIN_PORT, &username, &password);
@@ -124,10 +138,18 @@ impl RenderState {
                     LoginOutcome::Success(session) => {
                         println!("[net] logged in, rights={} flagged={}", session.rights, session.flagged);
                         self.idle_ticks = 0;
+                        if let Some(assets) = self.game_assets.as_mut() {
+                            // Moves the already-parsed interface tree into the shared World so
+                            // the network thread's widget-mutating packet handlers (SendString,
+                            // set items, etc.) and GameScreen's draw/animate code operate on the
+                            // same RSInterface tree - see World::rs_interfaces.
+                            let mut world = session.world.lock().unwrap();
+                            world.rs_interfaces = std::mem::take(&mut assets.rs_interfaces);
+                        }
                         self.session = Some(session);
-                        if let Some(title_screen) = &mut self.title_screen {
-                            title_screen.login_message_1.clear();
-                            title_screen.login_message_2 = "Connected (no game UI yet).".to_string();
+                        if let Some(assets) = self.game_assets.take() {
+                            let player_name = self.pending_username.take().unwrap_or_default();
+                            self.game_screen = Some(GameScreen::new(&self.cache_dir, assets, player_name));
                         }
                     }
                     LoginOutcome::Failed { message1, message2 } => {
@@ -144,6 +166,7 @@ impl RenderState {
         if !session.is_connected() {
             println!("[net] disconnected");
             self.session = None;
+            self.game_screen = None;
             if let Some(title_screen) = &mut self.title_screen {
                 title_screen.login_message_1.clear();
                 title_screen.login_message_2 = "Disconnected from server.".to_string();
@@ -160,6 +183,7 @@ impl RenderState {
             self.idle_ticks -= 500;
             session.send_idle_keepalive();
         }
+        session.tick_keepalive();
 
         let world = session.world.lock().unwrap();
         if world.local_player_count != self.last_player_count || world.npc_count != self.last_npc_count {
@@ -188,22 +212,31 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attributes = Window::default_attributes()
             .with_title("Jagex")
-            .with_inner_size(winit::dpi::LogicalSize::new(WIDTH as f64, HEIGHT as f64))
+            // Physical, not logical - everything else (softbuffer surface size, cursor hit-test
+            // coordinates, all the fixed pixel rects in title_screen.rs/game_screen.rs) assumes
+            // 1 window pixel == 1 drawing_area pixel. A logical size here would leave the window
+            // larger than our buffer under DPI scaling (e.g. 125%/150%), desyncing clicks from
+            // what's actually drawn.
+            .with_inner_size(winit::dpi::PhysicalSize::new(WIDTH as u32, HEIGHT as u32))
             .with_resizable(false)
             .with_window_icon(load_icon());
         let window = Rc::new(event_loop.create_window(attributes).unwrap());
 
         let context = Context::new(window.clone()).unwrap();
         let surface = Surface::new(&context, window.clone()).unwrap();
-        let boot = BootSequence::new(Path::new("cache"));
+        let cache_dir = Path::new("cache").to_path_buf();
+        let boot = BootSequence::new(&cache_dir);
 
         let state = Rc::new(RefCell::new(RenderState {
+            cache_dir,
             surface,
             drawing_area: DrawingArea::new(WIDTH, HEIGHT),
             boot: Some(boot),
             title_screen: None,
             game_assets: None,
+            game_screen: None,
             login_receiver: None,
+            pending_username: None,
             session: None,
             idle_ticks: 0,
             last_player_count: 0,
@@ -227,9 +260,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 if let Some(state) = &self.state {
-                    let mut state = state.borrow_mut();
+                    let mut state_ref = state.borrow_mut();
+                    let state = &mut *state_ref;
                     state.idle_ticks = 0;
-                    if let Some(title_screen) = &mut state.title_screen {
+                    if let (Some(game_screen), Some(session)) = (&mut state.game_screen, &state.session) {
+                        game_screen.handle_click(self.cursor_x, self.cursor_y, session);
+                    } else if let Some(title_screen) = &mut state.title_screen {
                         title_screen.handle_click(self.cursor_x, self.cursor_y);
                     }
                 }
@@ -239,7 +275,9 @@ impl ApplicationHandler for App {
                     if let Some(state) = &self.state {
                         let mut state = state.borrow_mut();
                         state.idle_ticks = 0;
-                        if let Some(title_screen) = &mut state.title_screen {
+                        if let Some(game_screen) = &mut state.game_screen {
+                            game_screen.handle_character(character);
+                        } else if let Some(title_screen) = &mut state.title_screen {
                             title_screen.handle_character(character);
                         }
                     }
@@ -290,6 +328,7 @@ fn key_to_character(key: &Key, text: Option<&str>) -> Option<i32> {
         Key::Named(NamedKey::Backspace) => Some(8),
         Key::Named(NamedKey::Tab) => Some(9),
         Key::Named(NamedKey::Enter) => Some(10),
+        Key::Named(NamedKey::Space) => Some(32),
         Key::Character(_) => text.and_then(|t| t.chars().next()).map(|c| c as i32),
         _ => None,
     }

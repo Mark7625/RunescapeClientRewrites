@@ -1,8 +1,13 @@
 use crate::cache::Archive;
 use crate::util::parallel_load_until_failure;
-use super::{IndexedImage, Sprite};
+use super::{DrawingArea, IndexedImage, Sprite};
 
 pub struct Minimap {
+    pub state: i32,
+    pub rotation: i32,
+    pub zoom: i32,
+
+    minimap_image_producer: DrawingArea,
     minimap_image: Sprite,
     minimap_background_image: IndexedImage,
     minimap_compass_image: Sprite,
@@ -59,6 +64,10 @@ impl Minimap {
         }
 
         let mut minimap = Minimap {
+            state: 0,
+            rotation: 0,
+            zoom: 0,
+            minimap_image_producer: DrawingArea::new(172, 156),
             minimap_image,
             minimap_background_image,
             minimap_compass_image,
@@ -122,6 +131,122 @@ impl Minimap {
             self.minimap_left[(y - 5) as usize] = min - 25;
             self.minimap_line_width[(y - 5) as usize] = max - min;
         }
+    }
+
+    pub fn draw(&self, target: &mut DrawingArea) {
+        self.minimap_image_producer.blit_onto(target, 550, 4);
+    }
+
+    // Port of Client.java's Minimap.setupImageProducer() - called once, before the first
+    // update_image_producer() call. Draws the stone backdrop/frame that the per-frame rotate()
+    // calls only ever partially overwrite (the visible circular area), relying on this staying
+    // underneath for good the same way Java's persistent AWT canvas does.
+    pub fn setup_image_producer(&mut self) {
+        self.minimap_background_image.draw(&mut self.minimap_image_producer, 0, 0);
+    }
+
+    // Port of Client.java's per-frame Minimap.updateImageProducer call, simplified: ground
+    // items, hint icons, and friends-list highlighting are skipped since nothing tracks that
+    // state yet (see AGENTS.md) - player/NPC dots and the compass/map rotation are real.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_image_producer(
+        &mut self,
+        camera_horizontal: i32,
+        local_x: i32,
+        local_y: i32,
+        nearby_players: &[(i32, i32)],
+        nearby_npcs: &[(i32, i32)],
+        sine: &[i32],
+        cosine: &[i32],
+    ) {
+
+        if self.state == 2 {
+            let background_pixels = &self.minimap_background_image.pixels;
+            for (p, &bg) in background_pixels.iter().enumerate() {
+                if bg == 0 {
+                    self.minimap_image_producer.pixels[p] = 0;
+                }
+            }
+            self.minimap_compass_image.rotate(
+                &mut self.minimap_image_producer,
+                33,
+                camera_horizontal,
+                &self.compass_width_map,
+                256,
+                &self.compass_hinge_size,
+                25,
+                0,
+                0,
+                33,
+                25,
+            );
+            return;
+        }
+
+        let angle = (camera_horizontal + self.rotation) & 0x7ff;
+        let centre_x = 48 + local_x / 32;
+        let centre_y = 464 - local_y / 32;
+        self.minimap_image.rotate(
+            &mut self.minimap_image_producer,
+            151,
+            angle,
+            &self.minimap_line_width,
+            (256 + self.zoom) as i32,
+            &self.minimap_left,
+            centre_y,
+            5,
+            25,
+            146,
+            centre_x,
+        );
+        self.minimap_compass_image.rotate(
+            &mut self.minimap_image_producer,
+            33,
+            camera_horizontal,
+            &self.compass_width_map,
+            256,
+            &self.compass_hinge_size,
+            25,
+            0,
+            0,
+            33,
+            25,
+        );
+
+        for &(x, y) in nearby_npcs {
+            let map_x = x / 32 - local_x / 32;
+            let map_y = y / 32 - local_y / 32;
+            self.draw_sprite_clone(0, camera_horizontal, sine, cosine, map_x, map_y);
+        }
+        for &(x, y) in nearby_players {
+            let map_x = x / 32 - local_x / 32;
+            let map_y = y / 32 - local_y / 32;
+            self.draw_sprite_clone(1, camera_horizontal, sine, cosine, map_x, map_y);
+        }
+
+        self.minimap_image_producer.draw_filled_rectangle(97, 78, 3, 3, 0xffffff);
+    }
+
+    // `sprite_kind` picks which dot since Minimap can't borrow both &mut self and &self.<sprite>
+    // at once here - 0=npc dot, 1=player dot (friend/team dots are skipped, see the comment on
+    // update_image_producer).
+    fn draw_sprite_clone(&mut self, sprite_kind: i32, camera_horizontal: i32, sine: &[i32], cosine: &[i32], x: i32, y: i32) {
+        let angle = ((camera_horizontal + self.rotation) & 0x7ff) as usize;
+        let l = x * x + y * y;
+        if l > 6400 {
+            return;
+        }
+        let mut sine_angle = sine[angle];
+        let mut cosine_angle = cosine[angle];
+        sine_angle = (sine_angle * 256) / (self.zoom + 256);
+        cosine_angle = (cosine_angle * 256) / (self.zoom + 256);
+        let sprite_offset_x = (y * sine_angle + x * cosine_angle) >> 16;
+        let sprite_offset_y = (y * cosine_angle - x * sine_angle) >> 16;
+
+        let sprite = if sprite_kind == 0 { &self.map_dot_npc } else { &self.map_dot_player };
+        let draw_x = (94 + sprite_offset_x) - sprite.max_width / 2 + 4;
+        let draw_y = 83 - sprite_offset_y - sprite.max_height / 2 - 4;
+        sprite.draw_image(&mut self.minimap_image_producer, draw_x, draw_y);
     }
 }
 

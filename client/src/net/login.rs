@@ -159,8 +159,56 @@ mod login_integration_test {
         match login("127.0.0.1", 43594, "rusttestuser", "rusttestpass") {
             LoginOutcome::Success(session) => {
                 println!("login ok: rights={} flagged={}", session.rights, session.flagged);
-                std::thread::sleep(std::time::Duration::from_secs(2));
+                // The server disconnects after 5 real seconds of receiving nothing at all -
+                // stay connected well past that with only tick_keepalive() driving traffic (no
+                // real gameplay packets) to prove the keepalive filler alone is enough.
+                for _ in 0..400 {
+                    session.tick_keepalive();
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
                 assert!(session.is_connected());
+            }
+            LoginOutcome::Failed { message1, message2 } => {
+                panic!("login failed: {message1} / {message2}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn render_game_screen_frame() {
+        use crate::boot::BootSequence;
+        use crate::gfx::DrawingArea;
+        use crate::screen::GameScreen;
+        use std::path::Path;
+
+        let mut boot = BootSequence::new(Path::new("cache"));
+        loop {
+            if let crate::boot::StepOutcome::Done = boot.step() {
+                break;
+            }
+        }
+        let (_title_screen, assets) = boot.finish();
+
+        match login("127.0.0.1", 43594, "rsscrntest", "rsscrntest") {
+            LoginOutcome::Success(session) => {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let mut game_screen = GameScreen::new(Path::new("cache"), assets, "rsscrntest".to_string());
+                let mut screen = DrawingArea::new(765, 503);
+                for _ in 0..30 {
+                    let mut world = session.world.lock().unwrap();
+                    game_screen.tick(&world);
+                    game_screen.draw(&mut screen, &mut world);
+                }
+                let mut rgba = vec![0u8; (765 * 503 * 4) as usize];
+                for (i, &px) in screen.pixels.iter().enumerate() {
+                    rgba[i * 4] = (px >> 16) as u8;
+                    rgba[i * 4 + 1] = (px >> 8) as u8;
+                    rgba[i * 4 + 2] = px as u8;
+                    rgba[i * 4 + 3] = 255;
+                }
+                image::save_buffer("game_screen_test.png", &rgba, 765, 503, image::ColorType::Rgba8).unwrap();
+                println!("wrote game_screen_test.png");
             }
             LoginOutcome::Failed { message1, message2 } => {
                 panic!("login failed: {message1} / {message2}");

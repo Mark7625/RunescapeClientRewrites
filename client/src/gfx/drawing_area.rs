@@ -58,6 +58,40 @@ impl DrawingArea {
         self.viewport_centre_y = self.bottom_y / 2;
     }
 
+    pub fn draw_filled_rectangle_alpha(&mut self, colour: i32, mut y: i32, mut width: i32, mut height: i32, alpha: i32, mut x: i32) {
+        if x < self.top_x {
+            width -= self.top_x - x;
+            x = self.top_x;
+        }
+        if y < self.top_y {
+            height -= self.top_y - y;
+            y = self.top_y;
+        }
+        if x + width > self.bottom_x {
+            width = self.bottom_x - x;
+        }
+        if y + height > self.bottom_y {
+            height = self.bottom_y - y;
+        }
+        let inverse_alpha = 256 - alpha;
+        let r = ((colour >> 16) & 0xff) * alpha;
+        let g = ((colour >> 8) & 0xff) * alpha;
+        let b = (colour & 0xff) * alpha;
+        let mut pointer = x + y * self.width;
+        for _row in 0..height {
+            for _column in -width..0 {
+                let existing = self.pixels[pointer as usize];
+                let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
+                let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
+                let existing_b = (existing & 0xff) * inverse_alpha;
+                let packed = (((r + existing_r) >> 8) << 16) + (((g + existing_g) >> 8) << 8) + ((b + existing_b) >> 8);
+                self.pixels[pointer as usize] = packed;
+                pointer += 1;
+            }
+            pointer += self.width - width;
+        }
+    }
+
     pub fn draw_filled_rectangle(&mut self, mut x: i32, mut y: i32, mut width: i32, mut height: i32, colour: i32) {
         if x < self.top_x {
             width -= self.top_x - x;
@@ -115,6 +149,24 @@ impl DrawingArea {
         let pointer = x + y * self.width;
         for row in 0..height {
             self.pixels[(pointer + row * self.width) as usize] = colour;
+        }
+    }
+
+    // Port of RSImageProducer.drawGraphics - a raw pixel blit of this (smaller) DrawingArea onto
+    // a destination DrawingArea at a fixed offset, standing in for AWT's Graphics.drawImage.
+    pub fn blit_onto(&self, target: &mut DrawingArea, dest_x: i32, dest_y: i32) {
+        for y in 0..self.height {
+            let ty = dest_y + y;
+            if ty < 0 || ty >= target.height {
+                continue;
+            }
+            let src_start = (y * self.width) as usize;
+            let dst_start = (ty * target.width + dest_x) as usize;
+            let copy_width = self.width.min(target.width - dest_x).max(0) as usize;
+            if dest_x < 0 || copy_width == 0 {
+                continue;
+            }
+            target.pixels[dst_start..dst_start + copy_width].copy_from_slice(&self.pixels[src_start..src_start + copy_width]);
         }
     }
 

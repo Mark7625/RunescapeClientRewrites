@@ -12,6 +12,8 @@ pub struct Rasterizer {
     pub centre_x: i32,
     pub centre_y: i32,
     pub loaded_texture_count: i32,
+    pub sine: Vec<i32>,
+    pub cosine: Vec<i32>,
 }
 
 impl Rasterizer {
@@ -20,6 +22,13 @@ impl Rasterizer {
         texture_images.resize_with(50, || None);
         let mut texel_cache = Vec::with_capacity(50);
         texel_cache.resize_with(50, || None);
+
+        let mut sine = vec![0i32; 2048];
+        let mut cosine = vec![0i32; 2048];
+        for (k, (s, c)) in sine.iter_mut().zip(cosine.iter_mut()).enumerate() {
+            *s = (65536.0 * (k as f64 * 0.0030679615).sin()) as i32;
+            *c = (65536.0 * (k as f64 * 0.0030679615).cos()) as i32;
+        }
 
         Rasterizer {
             low_memory,
@@ -32,6 +41,8 @@ impl Rasterizer {
             centre_x: 0,
             centre_y: 0,
             loaded_texture_count: 0,
+            sine,
+            cosine,
         }
     }
 

@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -17,6 +17,12 @@ pub struct Session {
     pub world: Arc<Mutex<World>>,
     connected: Arc<AtomicBool>,
     writer: Mutex<(TcpStream, IsaacRng)>,
+    // idleCounter in Java - cycles since any packet was last written to the socket. Not the same
+    // as idleTime/opcode 202 below (that's a pure AFK notification, fires only after ~90s): this
+    // is the actual anti-timeout mechanism, since the server disconnects after 5 real seconds of
+    // silence (see NetworkService's timeout check) and ordinary gameplay packets are too sporadic
+    // on their own to guarantee that.
+    ticks_since_packet: AtomicI32,
 }
 
 impl Session {
@@ -29,7 +35,14 @@ impl Session {
         let reader_connected = connected.clone();
         thread::spawn(move || read_loop(reader_stream, decryptor, reader_world, reader_connected));
 
-        Session { rights, flagged, world, connected, writer: Mutex::new((stream, encryptor)) }
+        Session {
+            rights,
+            flagged,
+            world,
+            connected,
+            writer: Mutex::new((stream, encryptor)),
+            ticks_since_packet: AtomicI32::new(0),
+        }
     }
 
     pub fn is_connected(&self) -> bool {
@@ -37,15 +50,48 @@ impl Session {
     }
 
     // Opcode 202, zero payload - Client.java fires this once super.idleTime exceeds 4500 frames
-    // of no input, purely to stop the server's 5-second read-timeout from dropping the
-    // connection (see AGENTS.md networking notes). The idle-frame counting itself lives in the
-    // main render loop, which is what actually observes user input.
+    // of no input, purely to flag the player as AFK for the idle-logout warning (see
+    // AGENTS.md networking notes). The idle-frame counting itself lives in the main render loop,
+    // which is what actually observes user input. This does NOT keep the connection alive by
+    // itself - see tick_keepalive() for that.
+    // Opcode 95: publicChatMode, privateChatMode, tradeMode as three plain bytes - matches
+    // Client.java's processChatModeClick().
+    pub fn send_chat_mode(&self, public_chat_mode: i32, private_chat_mode: i32, trade_mode: i32) {
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, 95);
+        out.put(public_chat_mode);
+        out.put(private_chat_mode);
+        out.put(trade_mode);
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
     pub fn send_idle_keepalive(&self) {
         let mut guard = self.writer.lock().unwrap();
         let (stream, cipher) = &mut *guard;
         let mut out = OutBuffer::new();
         out.put_opcode(cipher, 202);
         let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
+    // Matches Client.java's updateGame(): idleCounter++ each cycle, and once it passes 50
+    // (without a real packet having reset it first) a dummy opcode-0 packet is written just to
+    // keep the socket from going quiet - the server disconnects after 5 seconds of silence, far
+    // sooner than any of the real idle/AFK logic above would ever send something on its own.
+    // Call this once per rendered frame from the main loop.
+    pub fn tick_keepalive(&self) {
+        let ticks = self.ticks_since_packet.fetch_add(1, Ordering::Relaxed) + 1;
+        if ticks > 50 {
+            let mut guard = self.writer.lock().unwrap();
+            let (stream, cipher) = &mut *guard;
+            let mut out = OutBuffer::new();
+            out.put_opcode(cipher, 0);
+            let _ = stream.write_all(&out.buffer[0..out.position]);
+            self.ticks_since_packet.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -94,6 +140,28 @@ fn read_loop(mut stream: TcpStream, mut decryptor: IsaacRng, world: Arc<Mutex<Wo
                 world.update_players(length, &mut buffer);
             }
             65 => world.update_npcs(length, &mut buffer),
+            71 => world.set_tab_interface(&mut buffer),
+            99 => world.set_minimap_state(&mut buffer),
+            142 => world.open_overlay_interface(&mut buffer),
+            164 => world.open_chatbox_interface(&mut buffer),
+            208 => world.set_walkable_interface(&mut buffer),
+            218 => world.set_dialog(&mut buffer),
+            248 => world.open_interface(&mut buffer),
+            97 => world.open_viewport_interface(&mut buffer),
+            219 => world.close_all_interfaces(),
+            106 => world.set_current_tab(&mut buffer),
+            24 => world.set_flashing_sidebar(&mut buffer),
+            126 => world.set_interface_text(&mut buffer),
+            79 => world.set_interface_scroll(&mut buffer),
+            171 => world.set_interface_hover_only(&mut buffer),
+            122 => world.set_interface_colour(&mut buffer),
+            8 => world.set_interface_model(&mut buffer),
+            75 => world.set_interface_secondary_model(&mut buffer),
+            230 => world.set_interface_model_transform(&mut buffer),
+            200 => world.set_interface_animation(&mut buffer),
+            246 => world.set_interface_item_model(&mut buffer),
+            53 => world.set_interface_items(&mut buffer),
+            34 => world.update_interface_items(&mut buffer, length),
             _ => {}
         }
     }
