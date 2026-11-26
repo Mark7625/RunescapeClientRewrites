@@ -36,26 +36,29 @@ impl Rasterizer {
     }
 
     pub fn unpack_textures(&mut self, archive: &Archive) {
-        self.loaded_texture_count = 0;
         let low_memory = self.low_memory;
-        let prev_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        for i in 0..50 {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut image = IndexedImage::new(archive, &i.to_string(), 0);
-                if low_memory && image.resize_width == 128 {
-                    image.resize_to_half();
-                } else {
-                    image.resize();
-                }
-                image
-            }));
-            if let Ok(image) = outcome {
+        let results = crate::util::with_silent_panics(|| {
+            crate::util::parallel_for(50, |i| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut image = IndexedImage::new(archive, &i.to_string(), 0);
+                    if low_memory && image.resize_width == 128 {
+                        image.resize_to_half();
+                    } else {
+                        image.resize();
+                    }
+                    image
+                }))
+                .ok()
+            })
+        });
+
+        self.loaded_texture_count = 0;
+        for (i, image) in results.into_iter().enumerate() {
+            if let Some(image) = image {
                 self.loaded_texture_count += 1;
-                self.texture_images[i as usize] = Some(image);
+                self.texture_images[i] = Some(image);
             }
         }
-        std::panic::set_hook(prev_hook);
     }
 
     fn adjust_brightness(rgb: i32, intensity: f64) -> i32 {

@@ -163,6 +163,18 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // boot.step() only does one stage of work per call, so while it's running there's no
+        // reason to wait out the normal UI frame interval between calls - drive it as fast as
+        // the stages themselves run, then drop back to paced redraws once it's done.
+        let booting = self.state.as_ref().is_some_and(|state| state.borrow().boot.is_some());
+        if booting {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::Poll);
+            return;
+        }
+
         let now = Instant::now();
         if now >= self.next_frame {
             if let Some(window) = &self.window {

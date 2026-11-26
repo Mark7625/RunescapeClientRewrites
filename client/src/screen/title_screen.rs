@@ -49,19 +49,39 @@ pub struct TitleScreen {
 
 impl TitleScreen {
     pub fn new(archive: &Archive, font_small: GameFont, font_bold: GameFont) -> Self {
-        let title_data = archive.decompress_file("title.dat").unwrap();
-        let title_sprite = Sprite::from_jpeg(&title_data);
-        let title_sprite_mirror = title_sprite.flipped_horizontally();
-        let logo_sprite = Sprite::from_archive(archive, "logo", 0);
-        let title_box_image = IndexedImage::new(archive, "titlebox", 0);
-        let title_button_image = IndexedImage::new(archive, "titlebutton", 0);
+        // None of these touch shared state, so load them on separate threads instead of one
+        // after another - the flame shape's initial random noise + blur pass is pure CPU work
+        // with no archive dependency, so it runs alongside the sprite/image decompression.
+        let (title_sprite, title_sprite_mirror, logo_sprite, title_box_image, title_button_image, title_flame_rune_images, (title_flames, title_flames_temp)) =
+            std::thread::scope(|scope| {
+                let h_title = scope.spawn(|| {
+                    let title_data = archive.decompress_file("title.dat").unwrap();
+                    let title_sprite = Sprite::from_jpeg(&title_data);
+                    let title_sprite_mirror = title_sprite.flipped_horizontally();
+                    (title_sprite, title_sprite_mirror)
+                });
+                let h_logo = scope.spawn(|| Sprite::from_archive(archive, "logo", 0));
+                let h_box = scope.spawn(|| IndexedImage::new(archive, "titlebox", 0));
+                let h_button = scope.spawn(|| IndexedImage::new(archive, "titlebutton", 0));
+                let h_runes = scope.spawn(|| (0..12).map(|r| IndexedImage::new(archive, "runes", r)).collect::<Vec<IndexedImage>>());
+                let h_flames = scope.spawn(initial_flame_shape);
 
-        let title_flame_rune_images: Vec<IndexedImage> = (0..12).map(|r| IndexedImage::new(archive, "runes", r)).collect();
+                let (title_sprite, title_sprite_mirror) = h_title.join().unwrap();
+                (
+                    title_sprite,
+                    title_sprite_mirror,
+                    h_logo.join().unwrap(),
+                    h_box.join().unwrap(),
+                    h_button.join().unwrap(),
+                    h_runes.join().unwrap(),
+                    h_flames.join().unwrap(),
+                )
+            });
 
         let flame_left_base = crop_sprite(&title_sprite, 0, 0, 128, 265);
         let flame_right_base = crop_sprite(&title_sprite_mirror, 255, 0, 128, 265);
 
-        let mut title_screen = TitleScreen {
+        TitleScreen {
             title_sprite,
             title_sprite_mirror,
             logo_sprite,
@@ -75,8 +95,8 @@ impl TitleScreen {
             flame_right_base,
             flame_left_buffer: vec![0i32; 128 * 265],
             flame_right_buffer: vec![0i32; 128 * 265],
-            title_flames: vec![0i32; 32768],
-            title_flames_temp: vec![0i32; 32768],
+            title_flames,
+            title_flames_temp,
             flame_strengths: vec![0i32; 32768],
             an_int_array_829: vec![0i32; 32768],
             an_int_array_969: vec![0i32; 256],
@@ -90,29 +110,13 @@ impl TitleScreen {
             login_message_1: String::new(),
             login_message_2: "Enter your username & password.".to_string(),
             tick: 0,
-        };
-        title_screen.update_flame_shape(None);
-        title_screen
+        }
     }
 
     fn update_flame_shape(&mut self, rune_image: Option<(Vec<i8>, i32, i32, i32, i32)>) {
-        for pos in 0..self.title_flames.len() {
-            self.title_flames[pos] = 0;
-        }
-        for _ in 0..5000 {
-            let pos = (rand_f64() * 128.0 * 256.0) as usize;
-            self.title_flames[pos] = (rand_f64() * 256.0) as i32;
-        }
-        for _ in 0..20 {
-            for x in 1..255 {
-                for y in 1..127 {
-                    let pos = y + (x << 7);
-                    self.title_flames_temp[pos] =
-                        (self.title_flames[pos - 1] + self.title_flames[pos + 1] + self.title_flames[pos - 128] + self.title_flames[pos + 128]) / 4;
-                }
-            }
-            std::mem::swap(&mut self.title_flames, &mut self.title_flames_temp);
-        }
+        let (title_flames, title_flames_temp) = initial_flame_shape();
+        self.title_flames = title_flames;
+        self.title_flames_temp = title_flames_temp;
 
         if let Some((pixels, width, height, draw_offset_x, draw_offset_y)) = rune_image {
             let mut image_pos = 0usize;
@@ -480,6 +484,26 @@ impl TitleScreen {
             }
         }
     }
+}
+
+fn initial_flame_shape() -> (Vec<i32>, Vec<i32>) {
+    let mut title_flames = vec![0i32; 32768];
+    let mut title_flames_temp = vec![0i32; 32768];
+    for _ in 0..5000 {
+        let pos = (rand_f64() * 128.0 * 256.0) as usize;
+        title_flames[pos] = (rand_f64() * 256.0) as i32;
+    }
+    for _ in 0..20 {
+        for x in 1..255 {
+            for y in 1..127 {
+                let pos = y + (x << 7);
+                title_flames_temp[pos] =
+                    (title_flames[pos - 1] + title_flames[pos + 1] + title_flames[pos - 128] + title_flames[pos + 128]) / 4;
+            }
+        }
+        std::mem::swap(&mut title_flames, &mut title_flames_temp);
+    }
+    (title_flames, title_flames_temp)
 }
 
 fn crop_sprite(sprite: &Sprite, x: i32, y: i32, w: i32, h: i32) -> Vec<i32> {

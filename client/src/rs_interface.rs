@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
@@ -15,14 +15,18 @@ fn sprite_name_to_hash(sprite_name: &str) -> i64 {
     hash
 }
 
-fn get_image(sprite_cache: &mut HashMap<i64, Rc<Sprite>>, sprite_id: i32, archive: &Archive, sprite_name: &str) -> Option<Rc<Sprite>> {
-    let sprite_hash = (sprite_name_to_hash(sprite_name) << 8) + sprite_id as i64;
-    if let Some(sprite) = sprite_cache.get(&sprite_hash) {
-        return Some(sprite.clone());
-    }
-    let sprite = Rc::new(Sprite::from_archive(archive, sprite_name, sprite_id));
-    sprite_cache.insert(sprite_hash, sprite.clone());
-    Some(sprite)
+enum SpriteSlot {
+    Array(usize),
+    Default,
+    Active,
+}
+
+struct SpriteRequest {
+    cache_index: usize,
+    slot: SpriteSlot,
+    key: i64,
+    name: String,
+    sprite_id: i32,
 }
 
 #[derive(Default)]
@@ -54,7 +58,7 @@ pub struct RSInterface {
     pub inventory_sprite_padding_row: i32,
     pub sprites_x: Vec<i32>,
     pub sprites_y: Vec<i32>,
-    pub sprites: Vec<Option<Rc<Sprite>>>,
+    pub sprites: Vec<Option<Arc<Sprite>>>,
     pub actions: Vec<Option<String>>,
     pub filled: bool,
     pub text_centred: bool,
@@ -66,8 +70,8 @@ pub struct RSInterface {
     pub colour_active: i32,
     pub colour_default_hover: i32,
     pub colour_active_hover: i32,
-    pub sprite_default: Option<Rc<Sprite>>,
-    pub sprite_active: Option<Rc<Sprite>>,
+    pub sprite_default: Option<Arc<Sprite>>,
+    pub sprite_active: Option<Arc<Sprite>>,
     pub model_type_default: i32,
     pub model_id_default: i32,
     pub model_type_active: i32,
@@ -84,7 +88,7 @@ pub struct RSInterface {
 }
 
 pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<RSInterface> {
-    let mut sprite_cache: HashMap<i64, Rc<Sprite>> = HashMap::new();
+    let mut sprite_requests: Vec<SpriteRequest> = Vec::new();
     let data = stream_loader.decompress_file("data").unwrap();
     let mut stream = Buffer::new(&data);
     let mut parent_id: i32 = -1;
@@ -172,12 +176,18 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
                     rs_interface.sprites_x[sprite] = stream.get_short();
                     rs_interface.sprites_y[sprite] = stream.get_short();
                     let name = stream.get_string();
-                    if let Some(media_archive) = media_archive {
-                        if !name.is_empty() {
-                            if let Some(comma) = name.rfind(',') {
-                                let sprite_id: i32 = name[comma + 1..].parse().unwrap_or(0);
-                                rs_interface.sprites[sprite] = get_image(&mut sprite_cache, sprite_id, media_archive, &name[..comma]);
-                            }
+                    if media_archive.is_some() && !name.is_empty() {
+                        if let Some(comma) = name.rfind(',') {
+                            let sprite_id: i32 = name[comma + 1..].parse().unwrap_or(0);
+                            let sprite_name = &name[..comma];
+                            let key = (sprite_name_to_hash(sprite_name) << 8) + sprite_id as i64;
+                            sprite_requests.push(SpriteRequest {
+                                cache_index: id as usize,
+                                slot: SpriteSlot::Array(sprite),
+                                key,
+                                name: sprite_name.to_string(),
+                                sprite_id,
+                            });
                         }
                     }
                 }
@@ -216,21 +226,21 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
         }
         if rs_interface.type_ == 5 {
             let sprite_name = stream.get_string();
-            if let Some(media_archive) = media_archive {
-                if !sprite_name.is_empty() {
-                    if let Some(comma) = sprite_name.rfind(',') {
-                        let sprite_id: i32 = sprite_name[comma + 1..].parse().unwrap_or(0);
-                        rs_interface.sprite_default = get_image(&mut sprite_cache, sprite_id, media_archive, &sprite_name[..comma]);
-                    }
+            if media_archive.is_some() && !sprite_name.is_empty() {
+                if let Some(comma) = sprite_name.rfind(',') {
+                    let sprite_id: i32 = sprite_name[comma + 1..].parse().unwrap_or(0);
+                    let name = &sprite_name[..comma];
+                    let key = (sprite_name_to_hash(name) << 8) + sprite_id as i64;
+                    sprite_requests.push(SpriteRequest { cache_index: id as usize, slot: SpriteSlot::Default, key, name: name.to_string(), sprite_id });
                 }
             }
             let sprite_name = stream.get_string();
-            if let Some(media_archive) = media_archive {
-                if !sprite_name.is_empty() {
-                    if let Some(comma) = sprite_name.rfind(',') {
-                        let sprite_id: i32 = sprite_name[comma + 1..].parse().unwrap_or(0);
-                        rs_interface.sprite_active = get_image(&mut sprite_cache, sprite_id, media_archive, &sprite_name[..comma]);
-                    }
+            if media_archive.is_some() && !sprite_name.is_empty() {
+                if let Some(comma) = sprite_name.rfind(',') {
+                    let sprite_id: i32 = sprite_name[comma + 1..].parse().unwrap_or(0);
+                    let name = &sprite_name[..comma];
+                    let key = (sprite_name_to_hash(name) << 8) + sprite_id as i64;
+                    sprite_requests.push(SpriteRequest { cache_index: id as usize, slot: SpriteSlot::Active, key, name: name.to_string(), sprite_id });
                 }
             }
         }
@@ -302,5 +312,40 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
         }
     }
 
+    if let Some(media_archive) = media_archive {
+        resolve_sprites(&mut cache, media_archive, sprite_requests);
+    }
+
     cache
+}
+
+// Sprite decompression (bzip2) is the expensive part of loading an interface's sprites, not the
+// buffer parsing above, so the actual Sprite::from_archive calls are deferred to here and run
+// across threads, deduplicated by the same hash+id key get_image used to use.
+fn resolve_sprites(cache: &mut [RSInterface], media_archive: &Archive, requests: Vec<SpriteRequest>) {
+    let mut unique: HashMap<i64, (String, i32)> = HashMap::new();
+    for request in &requests {
+        unique.entry(request.key).or_insert_with(|| (request.name.clone(), request.sprite_id));
+    }
+    let unique_jobs: Vec<(i64, String, i32)> = unique.into_iter().map(|(key, (name, sprite_id))| (key, name, sprite_id)).collect();
+
+    let resolved = crate::util::parallel_for(unique_jobs.len(), |i| {
+        let (key, name, sprite_id) = &unique_jobs[i];
+        (*key, Arc::new(Sprite::from_archive(media_archive, name, *sprite_id)))
+    });
+    let sprite_cache: HashMap<i64, Arc<Sprite>> = resolved.into_iter().collect();
+
+    for request in requests {
+        let Some(sprite) = sprite_cache.get(&request.key) else { continue };
+        let Some(interface) = cache.get_mut(request.cache_index) else { continue };
+        match request.slot {
+            SpriteSlot::Array(i) => {
+                if i < interface.sprites.len() {
+                    interface.sprites[i] = Some(sprite.clone());
+                }
+            }
+            SpriteSlot::Default => interface.sprite_default = Some(sprite.clone()),
+            SpriteSlot::Active => interface.sprite_active = Some(sprite.clone()),
+        }
+    }
 }

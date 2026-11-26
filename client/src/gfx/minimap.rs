@@ -1,5 +1,5 @@
 use crate::cache::Archive;
-use crate::util::load_until_failure;
+use crate::util::parallel_load_until_failure;
 use super::{IndexedImage, Sprite};
 
 pub struct Minimap {
@@ -39,8 +39,8 @@ impl Minimap {
         let mut minimap_edge_image = Sprite::from_archive(archive_media, "mapedge", 0);
         minimap_edge_image.trim();
 
-        let map_scene_image = load_until_failure(100, |i| IndexedImage::new(archive_media, "mapscene", i));
-        let map_function_image = load_until_failure(100, |i| Sprite::from_archive(archive_media, "mapfunction", i));
+        let map_scene_image = parallel_load_until_failure(100, |i| IndexedImage::new(archive_media, "mapscene", i));
+        let map_function_image = parallel_load_until_failure(100, |i| Sprite::from_archive(archive_media, "mapfunction", i));
 
         let random_red = (rand_i32(21)) - 10;
         let random_green = (rand_i32(21)) - 10;

@@ -2,6 +2,7 @@ use crate::cache::buffer::Buffer;
 use crate::cache::Archive;
 use super::drawing_area::DrawingArea;
 
+#[derive(Clone)]
 pub struct IndexedImage {
     pub pixels: Vec<i8>,
     pub palette: Vec<i32>,

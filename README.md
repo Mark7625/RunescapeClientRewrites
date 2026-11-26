@@ -14,12 +14,12 @@ The original decompiled Java client lives in [`reference-java`](reference-java) 
 
 ## Benchmarks
 
-Collected with the in-client bench tools (automatic boot-to-login-screen CSV, and F9 for a 50-frame in-game capture - see `AGENTS.md`). Averages below are from one run each; Rust numbers are TBD until the port reaches the same milestones.
+Collected with the in-client bench tools (automatic boot-to-login-screen CSV, and F9 for a 50-frame in-game capture - see `AGENTS.md`). Boot numbers are from a release build (`cargo build --release`); in-game numbers are still TBD since the Rust port hasn't reached in-game rendering yet.
 
 | Metric | Java (reference client) | Rust |
 |---|---|---|
-| Boot time to login screen | 2070 ms (2.07 s) | TBD |
-| Boot peak heap | 62.1 MB | TBD |
+| Boot time to login screen | 2070 ms (2.07 s) | 143 ms (0.143 s) |
+| Boot peak heap | 62.1 MB | 64.2 MB |
 | In-game avg frame time | 20.1 ms (0.0201 s) | TBD |
 | In-game avg FPS | 50 | TBD |
 | In-game avg memory | 39.9 MB | TBD |
