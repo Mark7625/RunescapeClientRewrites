@@ -297,9 +297,11 @@ impl GameObjectDefinition {
     }
 
     // Stub - the real getModelAt() calls getAnimatedModel() then adjusts vertex heights to the
-    // surrounding terrain; always None while get_animated_model is stubbed.
+    // surrounding terrain; always None while get_animated_model is stubbed. Parameter order
+    // matches Java's getModelAt(type, face, heightBottomLeft, heightBottomRight, heightTopRight,
+    // heightTopLeft, animationId) exactly.
     #[allow(clippy::too_many_arguments)]
-    pub fn get_model_at(&self, _model_type: i32, _animation_id: i32, _face: i32, _height_nw: i32, _height_ne: i32, _height_se: i32, _height_sw: i32) -> Option<Model> {
+    pub fn get_model_at(&self, _model_type: i32, _face: i32, _height_bottom_left: i32, _height_bottom_right: i32, _height_top_right: i32, _height_top_left: i32, _animation_id: i32) -> Option<Model> {
         None
     }
 
