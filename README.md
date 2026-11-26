@@ -17,25 +17,25 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | Class | Lines | Rust file | Status | Notes |
 |---|---:|---|---|---|
 | `Skills.java` | 13 | `skills.rs` | ✅ Ported | |
-| `VertexNormal.java` | 13 | - | ⬜ Not started | Pure Model-internal vertex data; no standalone meaning until `Model` itself is ported |
-| `OnDemandData.java` | 17 | - | ⬜ Not started | Live on-demand fetch result holder; needs `OnDemandFetcher` |
-| `collection/Cacheable.java` | 18 | - | ⬜ Not started | Intrusive-linked-list internals; superseded by `collection.rs`'s `Cache<T>` |
-| `collection/Linkable.java` | 19 | - | ⬜ Not started | Same as above |
+| `VertexNormal.java` | 13 | `model.rs` | ✅ Ported | |
+| `OnDemandData.java` | 17 | `ondemand_data.rs` | ✅ Ported | Only meaningful alongside `OnDemandFetcher`'s live protocol (documented scope boundary), but complete on its own |
+| `collection/Cacheable.java` | 18 | `collection.rs` (as `CacheableQueue`) | ✅ Ported | Arena-of-indices instead of raw intrusive pointers (see file comment); unit-tested |
+| `collection/Linkable.java` | 19 | `collection.rs` (as `LinkableHashMap`) | ✅ Ported | Same arena approach; unit-tested |
 | `scene/object/GroundItemTile.java` | 19 | `scene_object.rs` | ✅ Ported | |
 | `scene/object/WallDecoration.java` | 19 | `scene_object.rs` | ✅ Ported | |
 | `scene/object/Wall.java` | 20 | `scene_object.rs` | ✅ Ported | |
 | `scene/object/GroundDecoration.java` | 17 | `scene_object.rs` | ✅ Ported | |
 | `Item.java` | 22 | `item.rs` | ✅ Ported | |
-| `Animable.java` | 23 | - | ⬜ Not started | Abstract base class; its one real method (`getRotatedModel`) is distributed into each concrete subclass instead |
+| `Animable.java` | 23 | `model.rs` | ✅ Ported | Kept as its own type for its fields/`renderAtPoint` only; `getRotatedModel` stays distributed directly on each concrete subclass (not retrofitted as a shared trait - no behavioral upside) |
 | `InteractiveObject.java` | 23 | `scene_object.rs` | ✅ Ported | |
-| `CullingCluster.java` | 24 | - | ⬜ Not started | Pure viewport-culling bounding-box fields, no methods |
+| `CullingCluster.java` | 24 | `culling_cluster.rs` | ✅ Ported | |
 | `GameObjectSpawnRequest.java` | 24 | `game_object.rs` | ✅ Ported | |
 | `scene/tile/PlainTile.java` | 24 | `scene_tile.rs` | ✅ Ported | |
-| `ModelHeader.java` | 26 | - | ⬜ Not started | Model-internal header data |
-| `Skins.java` | 26 | - | ⬜ Not started | Animation-frame archive decoder internal (only consumer is `Animation.java`, also not started) |
-| `RSFrame.java` | 35 | - | ⬜ Not started / superseded | AWT `Frame` subclass; `main.rs`'s winit window setup is the architectural equivalent, not a literal port |
-| `MouseDetection.java` | 38 | - | ⬜ Not started | Background mouse-position-sample thread for anti-cheat telemetry; no packet in this port consumes it |
-| `collection/LinkableHashMap.java` | 44 | - | ⬜ Not started | Superseded by `collection.rs` |
+| `ModelHeader.java` | 26 | - | ⬜ Not started | Model-internal header data; no standalone meaning until `Model` itself is ported |
+| `Skins.java` | 26 | `skins.rs` | ✅ Ported | Only consumer is `Animation.java` (still not started - skeletal-animation pipeline internals) |
+| `RSFrame.java` | 35 | - | ✅ Verified superseded | Re-checked against `main.rs`'s winit setup: title/fixed-size/non-resizable match, and winit's `with_inner_size` already excludes window chrome natively (no need for AWT's `+8/+28` padding + `graphics.translate(4,24)` hack) - no residual gap |
+| `MouseDetection.java` | 38 | `mouse_detection.rs` | ✅ Ported | Real 500-slot sampling logic, ported as a plain method a caller invokes on its own cadence instead of spawning a dedicated thread (nothing drives a timer for it - no packet sends this buffer anywhere) |
+| `collection/LinkableHashMap.java` | 44 | `collection.rs` | ✅ Ported | |
 | `scene/tile/Tile.java` | 44 | `scene_tile.rs` | ✅ Ported | |
 | `definition/VarBit.java` | 57 | `definition/var_bit.rs` | ✅ Ported | |
 | `PacketInformation.java` | 58 | `net/packet_sizes.rs` | ✅ Ported | |
@@ -43,7 +43,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `TiledUtils.java` | 65 | `scene_tile.rs` | ✅ Ported | |
 | `definition/Varp.java` | 68 | `definition/varp.rs` | ✅ Ported | |
 | `audio/Envelope.java` | 69 | `audio/envelope.rs` | ✅ Ported | |
-| `collection/CacheableQueue.java` | 69 | - | ⬜ Not started | Superseded by `collection.rs` |
+| `collection/CacheableQueue.java` | 69 | `collection.rs` (as `CacheableQueue`) | ✅ Ported | `push`/`pop`/`peek`/`get_next`/`get_size` all present; unit-tested |
 | `NPC.java` (root) | 71 | `net/npc.rs` | ✅ Ported | Methods added directly onto `net::Npc` rather than a separate wrapper type, since it already holds the data they operate on |
 | `Archive.java` | 72 | `cache/archive.rs` | ✅ Ported | |
 | `StationaryGraphic.java` | 80 | `stationary_graphic.rs` | ✅ Ported | |

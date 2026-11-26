@@ -118,13 +118,16 @@ impl LinkableHashMap {
     }
 }
 
-// Port of Cacheable.java - adds a second, independent circular-list membership (the
-// most-recently-used queue Cache.java threads cached objects through) on top of Linkable's
-// hash-bucket membership above. Same arena-of-indices approach, kept as its own type/arena since
-// it's a logically separate list from LinkableHashMap's.
+// Port of collection/Cacheable.java + collection/CacheableQueue.java together - Cacheable is
+// just a Linkable with a second, independent pair of next/previous pointers (nextCacheable/
+// previousCacheable) for a second circular list (the most-recently-used queue Cache.java threads
+// cached objects through); CacheableQueue is the sentinel-headed queue built on that second
+// list. Same arena-of-indices approach as LinkableHashMap above, kept as its own arena since it's
+// a logically separate list.
 pub struct CacheableQueue {
     nodes: Vec<LinkableNode>,
     sentinel: usize,
+    current: Option<usize>,
 }
 
 impl Default for CacheableQueue {
@@ -135,10 +138,20 @@ impl Default for CacheableQueue {
 
 impl CacheableQueue {
     pub fn new() -> Self {
-        CacheableQueue { nodes: vec![LinkableNode { id: 0, next: 0, previous: 0 }], sentinel: 0 }
+        CacheableQueue { nodes: vec![LinkableNode { id: 0, next: 0, previous: 0 }], sentinel: 0, current: None }
     }
 
-    pub fn push_back(&mut self, id: i64) -> usize {
+    pub fn get_size(&self) -> usize {
+        let mut count = 0;
+        let mut next = self.nodes[self.sentinel].next;
+        while next != self.sentinel {
+            count += 1;
+            next = self.nodes[next].next;
+        }
+        count
+    }
+
+    pub fn push(&mut self, id: i64) -> usize {
         let index = self.nodes.len();
         self.nodes.push(LinkableNode { id, next: index, previous: index });
         let previous = self.nodes[self.sentinel].previous;
@@ -149,7 +162,7 @@ impl CacheableQueue {
         index
     }
 
-    pub fn pop_front(&mut self) -> Option<i64> {
+    pub fn pop(&mut self) -> Option<i64> {
         let front = self.nodes[self.sentinel].next;
         if front == self.sentinel {
             return None;
@@ -157,6 +170,28 @@ impl CacheableQueue {
         let id = self.nodes[front].id;
         self.unlink_cacheable(front);
         Some(id)
+    }
+
+    // peek()/get_next() iterate the queue without removing anything, matching Java's
+    // single-cursor (`this.current`) iteration pattern exactly - not reentrant, same as Java.
+    pub fn peek(&mut self) -> Option<i64> {
+        let next = self.nodes[self.sentinel].next;
+        if next == self.sentinel {
+            self.current = None;
+            return None;
+        }
+        self.current = Some(self.nodes[next].next);
+        Some(self.nodes[next].id)
+    }
+
+    pub fn get_next(&mut self) -> Option<i64> {
+        let current = self.current?;
+        if current == self.sentinel {
+            self.current = None;
+            return None;
+        }
+        self.current = Some(self.nodes[current].next);
+        Some(self.nodes[current].id)
     }
 
     pub fn unlink_cacheable(&mut self, index: usize) {
@@ -195,24 +230,38 @@ mod tests {
     #[test]
     fn cacheable_queue_is_fifo() {
         let mut queue = CacheableQueue::new();
-        queue.push_back(1);
-        queue.push_back(2);
-        queue.push_back(3);
-        assert_eq!(queue.pop_front(), Some(1));
-        assert_eq!(queue.pop_front(), Some(2));
-        assert_eq!(queue.pop_front(), Some(3));
-        assert_eq!(queue.pop_front(), None);
+        queue.push(1);
+        queue.push(2);
+        queue.push(3);
+        assert_eq!(queue.get_size(), 3);
+        assert_eq!(queue.pop(), Some(1));
+        assert_eq!(queue.pop(), Some(2));
+        assert_eq!(queue.pop(), Some(3));
+        assert_eq!(queue.pop(), None);
     }
 
     #[test]
     fn cacheable_queue_unlink_from_middle() {
         let mut queue = CacheableQueue::new();
-        queue.push_back(1);
-        let b = queue.push_back(2);
-        queue.push_back(3);
+        queue.push(1);
+        let b = queue.push(2);
+        queue.push(3);
         queue.unlink_cacheable(b);
-        assert_eq!(queue.pop_front(), Some(1));
-        assert_eq!(queue.pop_front(), Some(3));
-        assert_eq!(queue.pop_front(), None);
+        assert_eq!(queue.pop(), Some(1));
+        assert_eq!(queue.pop(), Some(3));
+        assert_eq!(queue.pop(), None);
+    }
+
+    #[test]
+    fn cacheable_queue_peek_and_get_next_do_not_remove() {
+        let mut queue = CacheableQueue::new();
+        queue.push(1);
+        queue.push(2);
+        queue.push(3);
+        assert_eq!(queue.peek(), Some(1));
+        assert_eq!(queue.get_next(), Some(2));
+        assert_eq!(queue.get_next(), Some(3));
+        assert_eq!(queue.get_next(), None);
+        assert_eq!(queue.get_size(), 3);
     }
 }
