@@ -1,7 +1,7 @@
 // Port of CullingCluster.java - a precomputed tile/world-space bounding box used by
 // Rasterizer's (unported) viewport-frustum culling to skip whole clusters of tiles at once.
 // Pure data, no methods of its own in Java either.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub struct CullingCluster {
     pub tile_start_x: i32,
     pub tile_end_x: i32,

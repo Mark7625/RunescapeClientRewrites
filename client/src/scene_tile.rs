@@ -1,6 +1,7 @@
 use crate::scene_object::{GroundDecoration, GroundItemTile, InteractiveObject, Wall, WallDecoration};
 
 // Port of scene::tile::PlainTile.java - a flat (unshaped) tile's render colours/texture.
+#[derive(Clone)]
 pub struct PlainTile {
     pub colour_a: i32,
     pub colour_b: i32,
@@ -54,6 +55,7 @@ const TILE_WIDTH: i32 = 128;
 // Port of scene::tile::ShapedTile.java - builds a shaped (non-flat) tile's triangle mesh from
 // its 4 corner heights/colours. Pure geometry math with no rendering call of its own (nothing
 // here touches Rasterizer/DrawingArea), so it's ported in full rather than stubbed.
+#[derive(Clone)]
 pub struct ShapedTile {
     pub vertex_x: Vec<i32>,
     pub vertex_y: Vec<i32>,
@@ -215,10 +217,17 @@ impl ShapedTile {
 // polymorphic Animable/Linkable base and the interactive-object slots are placeholders for the
 // same reason as scene_object.rs's own renderable fields - nothing populates a real scene graph
 // yet (WorldController/Region are out of scope, see AGENTS.md).
+#[derive(Clone)]
 pub struct Tile {
     pub z: i32,
     pub x: i32,
     pub y: i32,
+    // Java's anInt1310 - the plane this Tile was originally created at, set once in the
+    // constructor and never touched again, unlike `z` (which applyBridgeMode mutates in place
+    // when a tile moves down a plane). Needed because vertexHeights/renderTile's terrain
+    // dispatch are always indexed by the ORIGINAL plane, not wherever the Tile currently lives
+    // in tileArray.
+    pub logic_plane: i32,
     pub plain_tile: Option<PlainTile>,
     pub shaped_tile: Option<ShapedTile>,
     pub wall: Option<Wall>,
@@ -234,6 +243,10 @@ pub struct Tile {
     pub visible: bool,
     pub draw_entities: bool,
     pub wall_cull_direction: i32,
+    pub an_int_1326: i32,
+    pub an_int_1327: i32,
+    pub an_int_1328: i32,
+    pub tile_below: Option<Box<Tile>>,
 }
 
 impl Tile {
@@ -242,6 +255,7 @@ impl Tile {
             z,
             x,
             y,
+            logic_plane: z,
             plain_tile: None,
             shaped_tile: None,
             wall: None,
@@ -257,6 +271,10 @@ impl Tile {
             visible: false,
             draw_entities: false,
             wall_cull_direction: 0,
+            an_int_1326: 0,
+            an_int_1327: 0,
+            an_int_1328: 0,
+            tile_below: None,
         }
     }
 }

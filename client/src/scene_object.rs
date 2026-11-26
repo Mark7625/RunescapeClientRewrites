@@ -6,6 +6,7 @@
 // AGENTS.md), the renderable slot is `Option<()>` for now, matching the placeholder convention
 // scene.rs already uses for WorldController's own unpopulated arrays.
 
+#[derive(Clone)]
 pub struct GroundDecoration {
     pub x: i32,
     pub y: i32,
@@ -15,6 +16,7 @@ pub struct GroundDecoration {
     pub obj_conf: i8,
 }
 
+#[derive(Clone)]
 pub struct GroundItemTile {
     pub x: i32,
     pub y: i32,
@@ -23,8 +25,10 @@ pub struct GroundItemTile {
     pub second_ground_item: Option<()>,
     pub third_ground_item: Option<()>,
     pub uid: i32,
+    pub an_int_52: i32,
 }
 
+#[derive(Clone)]
 pub struct WallDecoration {
     pub x: i32,
     pub y: i32,
@@ -36,6 +40,7 @@ pub struct WallDecoration {
     pub obj_conf: i8,
 }
 
+#[derive(Clone)]
 pub struct Wall {
     pub x: i32,
     pub y: i32,
@@ -48,6 +53,7 @@ pub struct Wall {
     pub obj_conf: i8,
 }
 
+#[derive(Clone)]
 pub struct InteractiveObject {
     pub z: i32,
     pub world_z: i32,
