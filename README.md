@@ -46,7 +46,7 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `collection/CacheableQueue.java` | 69 | - | ⬜ Not started | Superseded by `collection.rs` |
 | `NPC.java` (root) | 71 | - | ⬜ Not started | Renderable wrapper (`getRotatedModel`/`getChildModel`/`isVisible`); `net::Npc` already covers the networked appearance data this wraps |
 | `Archive.java` | 72 | `cache/archive.rs` | ✅ Ported | |
-| `StationaryGraphic.java` | 80 | `stationary_graphic.rs` | 🟡 Partial | Fields + `animation_step` real; `get_rotated_model` still a plain stub (not yet upgraded the way `GameObjectDefinition`'s was) |
+| `StationaryGraphic.java` | 80 | `stationary_graphic.rs` | ✅ Ported | |
 | `RSImageProducer.java` | 86 | - | ⬜ Not started / superseded | AWT `ImageProducer`/`ImageConsumer` glue; `gfx/drawing_area.rs` is the architectural equivalent |
 | `TextClass.java` | 96 | `net/text_class.rs` | ✅ Ported | |
 | `definition/SpotAnimation.java` | 101 | `definition/spot_animation.rs` | ✅ Ported | |
@@ -54,31 +54,31 @@ Tracking every class in `reference-java/com/jagex/runescape/` against its Rust e
 | `bzip2/Bzip2DecompressionState.java` | 102 | `cache/bzip2.rs` | ✅ Ported | |
 | `GameObject.java` | 109 | `game_object.rs` | ✅ Ported | |
 | `collection/DoubleEndedQueue.java` | 109 | - | ⬜ Not started | Superseded by `collection.rs` |
-| `Projectile.java` | 116 | `projectile.rs` | 🟡 Partial | `move`/`track_target` real; `get_rotated_model` still a plain stub |
+| `Projectile.java` | 116 | `projectile.rs` | ✅ Ported | |
 | `screen/title/FlameColours.java` | 124 | `screen/flame_colours.rs` | 🟡 Needs re-audit | Believed complete from earlier work this session; not yet re-verified method-by-method under this pass |
-| `audio/SoundFilter.java` | 136 | `audio/sound_filter.rs` | 🟡 Partial | `decode` real; `compute`/`adaptMagnitude`/`adaptPhase`/`normalise` (the actual filter DSP math) missing |
-| `definition/IdentityKit.java` | 143 | `definition/identity_kit.rs` | 🟡 Partial | `get_head_model` still uses a simplified single-model-only shortcut, not yet upgraded to the real multi-model-merge logic (like `EntityDefinition::get_head_model` was) |
+| `audio/SoundFilter.java` | 136 | `audio/sound_filter.rs` | ✅ Ported | `coefficient`/`invUnity` are instance fields here instead of Java's shared statics (see file comment) - behaviorally identical for the single-threaded sequential compute-then-read usage |
+| `definition/IdentityKit.java` | 143 | `definition/identity_kit.rs` | ✅ Ported | |
 | `Animation.java` | 151 | - | ⬜ Not started | Animation-frame archive decoder - skeletal-animation pipeline internals |
 | `definition/AnimationSequence.java` | 152 | `definition/animation_sequence.rs` | ✅ Ported | |
-| `audio/Effect.java` | 166 | `audio/effect.rs` | 🟡 Partial | `load`/`decode`/`get_delay` real; `data`/`encode`/`mix` (the sample-synthesis math) missing |
+| `audio/Effect.java` | 166 | `audio/effect.rs` | ✅ Ported | |
 | `RSSocket.java` | 174 | - | ⬜ Not started / superseded | `net/session.rs` + `net/login.rs` are the architectural equivalent |
 | `definition/FloorDefinition.java` | 174 | `definition/floor_definition.rs` | ✅ Ported | |
 | `Entity.java` | 197 | `net/entity.rs` | ✅ Ported | |
-| `FileCache.java` | 208 | `cache/file_cache.rs` | 🟡 Partial | `decompress` (read) real; `put` (write-back for on-demand cache persistence) missing |
+| `FileCache.java` | 208 | `cache/file_cache.rs` | ✅ Ported | `put()` (write-back) is unreachable until something opens the `File` handles read-write (`boot.rs` opens them read-only today) and actually calls it - no behavioral difference from that, just noting why it's untested at runtime |
 | `isaac/ISAACRandomGenerator.java` | 240 | `net/isaac.rs` | ✅ Ported | Verified bit-exact against known reference values |
 | `IndexedImage.java` | 241 | `gfx/indexed_image.rs` | ✅ Ported | |
 | `scene/tile/ShapedTile.java` | 249 | `scene_tile.rs` | ✅ Ported | |
-| `DrawingArea.java` | 274 | `gfx/drawing_area.rs` | 🟡 Partial | Missing `drawFilledCircle`/`drawFilledCircleAlpha`/`drawHorizontalLineAlpha`/`drawUnfilledRectangleAlpha` and their private step helpers |
+| `DrawingArea.java` | 274 | `gfx/drawing_area.rs` | ✅ Ported | |
 | `sign/signlink.java` | 286 | - | ⬜ Not started / superseded | Java-applet cache-dir/socket/audio-thread glue; `boot.rs`/`login.rs` are the direct architectural equivalent |
 | `definition/EntityDefinition.java` | 328 | `definition/entity_definition.rs` | ✅ Ported | |
-| `audio/Instrument.java` | 329 | `audio/instrument.rs` | 🟡 Needs re-audit | Not yet compared method-by-method under this pass |
+| `audio/Instrument.java` | 329 | `audio/instrument.rs` | ✅ Ported | `output`/`phases`/`delays`/etc are call-local instead of Java's shared statics (see file comment) - same reasoning as SoundFilter above |
 | `Buffer.java` | 343 | `cache/buffer.rs` + `net/out_buffer.rs` | ✅ Ported | Split into read/write halves (Rust can't alias one buffer both ways as easily as Java); every method from both present |
 | `Player.java` (root) | 380 | - | ⬜ Not started | Renderable wrapper (`getAnimatedModel`/`getHeadModel`/`getRotatedModel`/`isVisible`); `net::Player` already covers the networked appearance data (`updatePlayerAppearance`) this wraps |
 | `RSInterface.java` | 390 | `rs_interface.rs` | ✅ Ported | |
 | `definition/GameObjectDefinition.java` | 502 | `definition/game_object_definition.rs` | ✅ Ported | |
 | `screen/title/TitleScreen.java` | 503 | `screen/title_screen.rs` | 🟡 Needs re-audit | Login-screen states + flame animation believed ported; AWT image-producer lifecycle methods superseded, not re-verified line-by-line |
-| `Sprite.java` | 515 | `gfx/sprite.rs` | 🟡 Partial | Missing the simple `rotate(x, y, rotation)` overload, `method354`, `method355` |
-| `screen/game/Minimap.java` | 556 | `gfx/minimap.rs` | 🟡 Partial | `load`/`draw`/`update_image_producer` real; `drawMinimapScene`/`render`/`offsetMinimapIcons` need real `WorldController` scene data (stub only - see over-900 list); `drawTarget`/`drawSprite` helpers not separately ported |
+| `Sprite.java` | 515 | `gfx/sprite.rs` | ✅ Ported | |
+| `screen/game/Minimap.java` | 556 | `gfx/minimap.rs` | 🟡 Partial | `load`/`draw`/`update_image_producer`/`draw_sprite_clone` (incl. the masked-draw branch via `Sprite::draw_masked`) real; `drawMinimapScene`/`render`/`offsetMinimapIcons` need real `WorldController` scene data (stub only - see over-900 list); `drawTarget` (the off-screen-target arrow, `Sprite::rotate_simple`) not yet wired in |
 | `CollisionMap.java` | 558 | `scene.rs` | ✅ Ported | |
 | `RSApplet.java` | 607 | - | ⬜ Not started / superseded | Java Applet lifecycle; `main.rs`'s winit event loop is the architectural equivalent, not a literal port |
 | `definition/ItemDefinition.java` | 610 | `definition/item_definition.rs` | ✅ Ported | |
