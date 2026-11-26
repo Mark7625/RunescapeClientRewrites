@@ -2,7 +2,9 @@ use crate::cache::buffer::Buffer;
 use super::instrument::{self, Instrument};
 
 pub struct Effect {
-    instruments: [Option<Instrument>; 10],
+    // Boxed for the same reason as Instrument's envelope fields - Java's Effect holds Instrument
+    // references, not inline objects.
+    instruments: [Option<Box<Instrument>>; 10],
     loop_start: i32,
     loop_end: i32,
 }
@@ -14,7 +16,10 @@ impl Default for Effect {
 }
 
 pub struct EffectTable {
-    pub effects: Vec<Option<Effect>>,
+    // Boxed because Java's Effect[] array holds references, not inline objects - without
+    // boxing, the mostly-empty 5000-slot Vec below would reserve space for every slot instead
+    // of just the ~500 that are actually filled in.
+    pub effects: Vec<Option<Box<Effect>>>,
     pub effect_delays: Vec<i32>,
     _output: Vec<u8>,
     _noise: Vec<i32>,
@@ -26,7 +31,7 @@ impl EffectTable {
         let (noise, sine) = instrument::initialise();
         let output = vec![0u8; 0x6baa8];
 
-        let mut effects: Vec<Option<Effect>> = Vec::with_capacity(5000);
+        let mut effects: Vec<Option<Box<Effect>>> = Vec::with_capacity(5000);
         effects.resize_with(5000, || None);
         let mut effect_delays = vec![0i32; 5000];
 
@@ -36,7 +41,7 @@ impl EffectTable {
             if effect_id == 65535 {
                 break;
             }
-            let mut effect = Effect::default();
+            let mut effect = Box::new(Effect::default());
             effect.decode(&mut stream);
             effect_delays[effect_id as usize] = effect.get_delay();
             effects[effect_id as usize] = Some(effect);
@@ -52,7 +57,7 @@ impl Effect {
             let active = stream.get_unsigned_byte();
             if active != 0 {
                 stream.position -= 1;
-                let mut value = Instrument::default();
+                let mut value = Box::new(Instrument::default());
                 value.decode(stream);
                 *instrument = Some(value);
             }

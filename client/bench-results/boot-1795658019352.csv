@@ -1,0 +1,23 @@
+stage_percent,stage_label,elapsed_ms,memory_kb
+0,Loading...,0,14944
+5,Title archive loaded,1,15180
+8,Fonts loaded,4,15476
+12,Title screen sprites loaded,87,19236
+15,Config archive loaded,140,20752
+20,Config unpacked,170,22824
+25,Interface archive loaded,177,25168
+30,Media archive loaded,183,25168
+35,Textures archive loaded,187,25168
+40,Textures unpacked,216,27416
+45,Wordenc archive loaded,221,27416
+47,Word filter unpacked,224,27880
+50,Sounds archive loaded,255,28280
+53,Sound effects unpacked,264,31816
+56,Scene arrays allocated,271,32056
+80,Media and interfaces unpacked (parallel),423,43972
+83,Versionlist parsed,428,42836
+88,Models fetched,439,42844
+92,Animations fetched,469,42848
+96,Maps fetched,476,42848
+100,Midi fetched,481,42848
+100,Login screen shown,485,42848

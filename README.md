@@ -18,8 +18,8 @@ Collected with the in-client bench tools (automatic boot-to-login-screen CSV, an
 
 | Metric | Java (reference client) | Rust |
 |---|---|---|
-| Boot time to login screen | 2070 ms (2.07 s) | 143 ms (0.143 s) |
-| Boot peak heap | 62.1 MB | 64.2 MB |
+| Boot time to login screen | 2070 ms (2.07 s) | 125 ms (0.125 s) |
+| Boot peak heap | 62.1 MB | 42.9 MB |
 | In-game avg frame time | 20.1 ms (0.0201 s) | TBD |
 | In-game avg FPS | 50 | TBD |
 | In-game avg memory | 39.9 MB | TBD |
