@@ -17,6 +17,7 @@ mod rasterizer;
 mod rs_interface;
 mod scene;
 mod scene_object;
+mod scene_tile;
 mod screen;
 mod skills;
 mod stationary_graphic;

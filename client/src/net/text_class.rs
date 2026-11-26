@@ -36,6 +36,23 @@ pub fn long_to_name(mut long_name: i64) -> String {
     name[12 - i..12].iter().collect()
 }
 
+pub fn asterisks_for_string(string: &str) -> String {
+    "*".repeat(string.chars().count())
+}
+
+pub fn decode_dns(address: i32) -> String {
+    format!("{}.{}.{}.{}", (address >> 24) & 0xff, (address >> 16) & 0xff, (address >> 8) & 0xff, address & 0xff)
+}
+
+pub fn sprite_name_to_hash(sprite_name: &str) -> i64 {
+    let mut hash: i64 = 0;
+    for c in sprite_name.to_uppercase().chars() {
+        hash = hash.wrapping_mul(61).wrapping_add(c as i64) - 32;
+        hash = (hash.wrapping_add(hash >> 56)) & 0xffffffffffffff;
+    }
+    hash
+}
+
 pub fn format_name(name: &str) -> String {
     if name.is_empty() {
         return name.to_string();
