@@ -75,8 +75,24 @@ fn response_message(code: i32) -> Option<LoginOutcome> {
     }
 }
 
+// `reconnect` matches Java's Client.login(username, password, recoveredConnection) - the only
+// wire-level difference it makes is the login block's leading opcode byte (18 instead of 16, see
+// login_inner below); dropClient() is the one real Java call site that passes true, re-attempting
+// a dropped session with the same credentials. This port has no such auto-reconnect-on-drop
+// trigger yet (see main.rs's update_login, which just falls back to the title screen on
+// disconnect) - callers pass false today, but the wire format itself is faithful either way.
 pub fn login(host: &str, port: u16, username: &str, password: &str) -> LoginOutcome {
-    match login_inner(host, port, username, password) {
+    login_with_mode(host, port, username, password, false)
+}
+
+pub fn login_with_mode(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    reconnect: bool,
+) -> LoginOutcome {
+    match login_inner(host, port, username, password, reconnect) {
         Ok(outcome) => outcome,
         Err(_) => failed("", "Error connecting to server."),
     }
@@ -87,6 +103,7 @@ fn login_inner(
     port: u16,
     username: &str,
     password: &str,
+    reconnect: bool,
 ) -> std::io::Result<LoginOutcome> {
     let mut initial_response_failures = 0;
 
@@ -126,7 +143,7 @@ fn login_inner(
             inner.generate_keys();
 
             let mut login_packet = OutBuffer::new();
-            login_packet.put(16);
+            login_packet.put(if reconnect { 18 } else { 16 });
             login_packet.put(inner.position as i32 + 40);
             login_packet.put(255);
             login_packet.put_short(317);

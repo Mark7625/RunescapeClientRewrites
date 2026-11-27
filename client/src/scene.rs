@@ -1739,6 +1739,58 @@ impl WorldController {
         self.tile_at(z, x, y).as_ref()?.ground_decoration.clone()
     }
 
+    // In-place renderable setters for opcode 160's animate-object swap (Client.java mutates
+    // wallObject.primary/secondary/wallDecoration.renderable/groundDecoration.renderable
+    // directly on the live object it looked up - these do the same thing from GameScreen, which
+    // can't reach tile_array directly). No-op if nothing of that kind occupies the tile.
+    pub fn set_wall_primary(&mut self, x: i32, y: i32, z: i32, renderable: Option<Animable>) {
+        let idx = self.idx(z, x, y);
+        if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
+            if let Some(wall) = tile.wall.as_mut() {
+                wall.primary = renderable;
+            }
+        }
+    }
+
+    pub fn set_wall_secondary(&mut self, x: i32, y: i32, z: i32, renderable: Option<Animable>) {
+        let idx = self.idx(z, x, y);
+        if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
+            if let Some(wall) = tile.wall.as_mut() {
+                wall.secondary = renderable;
+            }
+        }
+    }
+
+    pub fn set_wall_decoration_renderable(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        renderable: Option<Animable>,
+    ) {
+        let idx = self.idx(z, x, y);
+        if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
+            if let Some(wall_decoration) = tile.wall_decoration.as_mut() {
+                wall_decoration.renderable = renderable;
+            }
+        }
+    }
+
+    pub fn set_ground_decoration_renderable(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        renderable: Option<Animable>,
+    ) {
+        let idx = self.idx(z, x, y);
+        if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
+            if let Some(ground_decoration) = tile.ground_decoration.as_mut() {
+                ground_decoration.renderable = renderable;
+            }
+        }
+    }
+
     pub fn get_interactive_object(&self, x: i32, y: i32, z: i32) -> Option<SharedEntity> {
         let tile = self.tile_at(z, x, y).as_ref()?;
         for e in 0..tile.entity_count as usize {

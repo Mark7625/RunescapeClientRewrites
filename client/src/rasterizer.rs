@@ -756,6 +756,14 @@ impl Rasterizer {
         if l >= i1 {
             return;
         }
+        // Rust-only safety net, same reasoning as the l/i1 clamp above but for `row`: an extreme
+        // projected y (same unclipped-near-plane scenario) can walk `row` itself past the
+        // buffer's bounds well before l/i1 would ever catch it, since row accumulates by `width`
+        // once per scanline independently of l/i1. Java would silently corrupt memory here; skip
+        // the scanline instead of panicking.
+        if row < 0 || row + i1 > drawing_area.pixels.len() as i32 {
+            return;
+        }
         let mut pointer = row + l;
         let count = (i1 - l) >> 2;
 
@@ -1890,6 +1898,13 @@ impl Rasterizer {
         i3: i32,
         opaque: bool,
     ) {
+        // Rust-only safety net - see fill_flat_span's own comment. Unlike the flat/shaded fills,
+        // this textured path never clamps l/i1 to drawing_area.width at all, so an extreme
+        // projected coordinate (same unclipped-near-plane scenario) can walk `row + l`/`row + i1`
+        // straight out of the pixel buffer's bounds. Skip the span rather than crash.
+        if row + l < 0 || row + i1 > drawing_area.pixels.len() as i32 {
+            return;
+        }
         let mut k = row + l;
         let mut k3 = (i1 - l) >> 3;
         let mut i = 0;
@@ -2710,6 +2725,11 @@ impl Rasterizer {
             if l >= i1 {
                 return;
             }
+            // Rust-only safety net - see fill_flat_span's own comment on why `row` itself (not
+            // just l/i1) needs checking against the buffer's real bounds.
+            if row < 0 || row + i1 > drawing_area.pixels.len() as i32 {
+                return;
+            }
             pointer = row + l;
             count = (i1 - l) >> 2;
             l1 <<= 2;
@@ -2717,6 +2737,9 @@ impl Rasterizer {
             l = l.clamp(0, drawing_area.width);
             i1 = i1.clamp(0, drawing_area.width);
             if l >= i1 {
+                return;
+            }
+            if row < 0 || row + i1 > drawing_area.pixels.len() as i32 {
                 return;
             }
             pointer = row + l;

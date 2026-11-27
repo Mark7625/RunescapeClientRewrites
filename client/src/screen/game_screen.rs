@@ -8,6 +8,7 @@ use crate::boot::GameAssets;
 use crate::cache::{Archive, FileCache};
 use crate::camera::Camera;
 use crate::definition::item_definition;
+use crate::game_object::GameObject;
 use crate::gfx::{DrawingArea, GameFont, IndexedImage};
 use crate::item::Item;
 use crate::model::Animable;
@@ -97,6 +98,11 @@ pub struct GameScreen {
     // Last-seen World::current_tab_id, used purely to detect when the SERVER changes tabs
     // (opcode 106) without stomping on a tab the user just clicked locally - see tick().
     last_world_current_tab_id: i32,
+    // Same "diff against the last-seen World value, not self's own copy" pattern, for opcode
+    // 206's server-pushed chat-privacy-setting echo - see tick().
+    last_world_public_chat_mode: i32,
+    last_world_private_chat_mode: i32,
+    last_world_trade_mode: i32,
     // tabInterfaceIDs in Java - which interface id each tab shows, set by opcode 71
     // (World::set_tab_interface) and mirrored from World each frame in tick(). -1 means "no
     // interface assigned", same sentinel Java uses, and gates both icon visibility and tab
@@ -175,6 +181,9 @@ impl GameScreen {
             tick: 0,
             current_tab_id: 3,
             last_world_current_tab_id: 3,
+            last_world_public_chat_mode: 0,
+            last_world_private_chat_mode: 0,
+            last_world_trade_mode: 0,
             tab_interface_ids: [-1; 14],
             flashing_sidebar: -1,
             chrome_drawn: false,
@@ -299,6 +308,19 @@ impl GameScreen {
             );
         }
 
+        // Resolves opcode 64's respawn-un-stall half (see World::clear_region_ground_items's own
+        // comment) - zeroes delayUntilRespawn for any pending spawn request inside the box.
+        for (x0, y0, plane) in std::mem::take(&mut world.pending_region_clears) {
+            for request in self.spawn_object_list.iter_mut() {
+                if request.z == plane
+                    && (x0..x0 + 8).contains(&request.x)
+                    && (y0..y0 + 8).contains(&request.y)
+                {
+                    request.delay_until_respawn = 0;
+                }
+            }
+        }
+
         // Resolves opcode 147's pending_modified_appearances (see its own comment) - only takes
         // effect once the forced object's model actually resolves, matching Java's
         // `if (model != null)` gate.
@@ -383,6 +405,247 @@ impl GameScreen {
 
         self.spawn_game_objects(world.plane);
 
+        // Resolves opcode 160's pending_animate_objects (see PendingAnimateObject's own comment)
+        // - an in-place model/animation swap on whatever already occupies the tile, a no-op if
+        // nothing of the right kind is there.
+        if let Some(region) = &self.region {
+            for p in std::mem::take(&mut world.pending_animate_objects) {
+                let height_x0y0 =
+                    region.vertex_heights[p.plane as usize][p.x as usize][p.y as usize];
+                let height_x1y0 =
+                    region.vertex_heights[p.plane as usize][(p.x + 1) as usize][p.y as usize];
+                let height_x1y1 =
+                    region.vertex_heights[p.plane as usize][(p.x + 1) as usize][(p.y + 1) as usize];
+                let height_x0y1 =
+                    region.vertex_heights[p.plane as usize][p.x as usize][(p.y + 1) as usize];
+                let wc = &mut self.assets.world_controller;
+                match p.type_ {
+                    0 => {
+                        if let Some(wall) = wc.get_wall_object(p.x, p.y, p.plane) {
+                            let uid = (wall.uid >> 14) & 0x7fff;
+                            if p.object_type == 2 {
+                                let primary = GameObject::new(
+                                    &self.assets.game_object_definition_index,
+                                    uid,
+                                    4 + p.orientation,
+                                    2,
+                                    height_x1y0,
+                                    height_x1y1,
+                                    height_x0y0,
+                                    height_x0y1,
+                                    p.animation_id,
+                                    false,
+                                    world.tick,
+                                    &self.assets.animation_sequences,
+                                );
+                                let secondary = GameObject::new(
+                                    &self.assets.game_object_definition_index,
+                                    uid,
+                                    (p.orientation + 1) & 3,
+                                    2,
+                                    height_x1y0,
+                                    height_x1y1,
+                                    height_x0y0,
+                                    height_x0y1,
+                                    p.animation_id,
+                                    false,
+                                    world.tick,
+                                    &self.assets.animation_sequences,
+                                );
+                                wc.set_wall_primary(
+                                    p.x,
+                                    p.y,
+                                    p.plane,
+                                    Some(Animable::from_game_object(primary)),
+                                );
+                                wc.set_wall_secondary(
+                                    p.x,
+                                    p.y,
+                                    p.plane,
+                                    Some(Animable::from_game_object(secondary)),
+                                );
+                            } else {
+                                let primary = GameObject::new(
+                                    &self.assets.game_object_definition_index,
+                                    uid,
+                                    p.orientation,
+                                    p.object_type,
+                                    height_x1y0,
+                                    height_x1y1,
+                                    height_x0y0,
+                                    height_x0y1,
+                                    p.animation_id,
+                                    false,
+                                    world.tick,
+                                    &self.assets.animation_sequences,
+                                );
+                                wc.set_wall_primary(
+                                    p.x,
+                                    p.y,
+                                    p.plane,
+                                    Some(Animable::from_game_object(primary)),
+                                );
+                            }
+                        }
+                    }
+                    1 => {
+                        if let Some(wall_decoration) = wc.get_wall_decoration(p.x, p.y, p.plane) {
+                            let uid = (wall_decoration.uid >> 14) & 0x7fff;
+                            let renderable = GameObject::new(
+                                &self.assets.game_object_definition_index,
+                                uid,
+                                0,
+                                4,
+                                height_x1y0,
+                                height_x1y1,
+                                height_x0y0,
+                                height_x0y1,
+                                p.animation_id,
+                                false,
+                                world.tick,
+                                &self.assets.animation_sequences,
+                            );
+                            wc.set_wall_decoration_renderable(
+                                p.x,
+                                p.y,
+                                p.plane,
+                                Some(Animable::from_game_object(renderable)),
+                            );
+                        }
+                    }
+                    2 => {
+                        let object_type = if p.object_type == 11 {
+                            10
+                        } else {
+                            p.object_type
+                        };
+                        if let Some(interactive_object) =
+                            wc.get_interactive_object(p.x, p.y, p.plane)
+                        {
+                            let uid = (interactive_object.borrow().uid >> 14) & 0x7fff;
+                            let renderable = GameObject::new(
+                                &self.assets.game_object_definition_index,
+                                uid,
+                                p.orientation,
+                                object_type,
+                                height_x1y0,
+                                height_x1y1,
+                                height_x0y0,
+                                height_x0y1,
+                                p.animation_id,
+                                false,
+                                world.tick,
+                                &self.assets.animation_sequences,
+                            );
+                            interactive_object.borrow_mut().renderable =
+                                Some(Animable::from_game_object(renderable));
+                        }
+                    }
+                    3 => {
+                        if let Some(ground_decoration) = wc.get_ground_decoration(p.x, p.y, p.plane)
+                        {
+                            let uid = (ground_decoration.uid >> 14) & 0x7fff;
+                            let renderable = GameObject::new(
+                                &self.assets.game_object_definition_index,
+                                uid,
+                                p.orientation,
+                                22,
+                                height_x1y0,
+                                height_x1y1,
+                                height_x0y0,
+                                height_x0y1,
+                                p.animation_id,
+                                false,
+                                world.tick,
+                                &self.assets.animation_sequences,
+                            );
+                            wc.set_ground_decoration_renderable(
+                                p.x,
+                                p.y,
+                                p.plane,
+                                Some(Animable::from_game_object(renderable)),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Resolves opcode 166/177's deferred cutscene-camera-position/rotation snap (see
+        // World::set_cutscene_camera_position/set_cutscene_camera_rotation's own comments on why
+        // the floor-height lookup needs to happen here instead).
+        if world.cutscene_position_snap_pending {
+            world.cutscene_position_snap_pending = false;
+            if let Some(region) = &self.region {
+                let camera_x = world.cutscene_position_tile_x * 128 + 64;
+                let camera_y = world.cutscene_position_tile_y * 128 + 64;
+                let camera_z = crate::camera::get_floor_draw_height(
+                    world.plane,
+                    camera_y,
+                    camera_x,
+                    &region.render_rule_flags,
+                    &region.vertex_heights,
+                ) - world.cutscene_position_height_offset;
+                world.camera_position_x = camera_x;
+                world.camera_position_y = camera_y;
+                world.camera_position_z = camera_z;
+            }
+        }
+        if world.cutscene_rotation_snap_pending {
+            world.cutscene_rotation_snap_pending = false;
+            if let Some(region) = &self.region {
+                let target_x = world.cutscene_rotation_tile_x * 128 + 64;
+                let target_y = world.cutscene_rotation_tile_y * 128 + 64;
+                let target_z = crate::camera::get_floor_draw_height(
+                    world.plane,
+                    target_y,
+                    target_x,
+                    &region.render_rule_flags,
+                    &region.vertex_heights,
+                ) - world.camera_offset_z;
+                let distance_x = target_x - world.camera_position_x;
+                let distance_z = target_z - world.camera_position_z;
+                let distance_y = target_y - world.camera_position_y;
+                let distance_scalar =
+                    ((distance_x * distance_x + distance_y * distance_y) as f64).sqrt();
+                let mut vertical =
+                    ((distance_z as f64).atan2(distance_scalar) * 325.949) as i32 & 0x7ff;
+                let horizontal =
+                    ((distance_x as f64).atan2(distance_y as f64) * -325.949) as i32 & 0x7ff;
+                if vertical < 128 {
+                    vertical = 128;
+                }
+                if vertical > 383 {
+                    vertical = 383;
+                }
+                world.camera_vertical_rotation = vertical;
+                world.camera_horizontal_rotation = horizontal;
+            }
+        }
+
+        // Resolves opcodes 196/253's pending_chat_messages (see PendingChatMessage's own comment).
+        for message in std::mem::take(&mut world.pending_chat_messages) {
+            self.push_message(message.text, message.type_, message.name);
+        }
+
+        // Opcode 206's server-pushed chat-privacy echo - diffed against the last-seen World
+        // value (not self's own copies) so it doesn't stomp a setting the user just clicked
+        // locally, same reasoning as last_world_current_tab_id below.
+        if world.public_chat_mode != self.last_world_public_chat_mode
+            || world.private_chat_mode != self.last_world_private_chat_mode
+            || world.trade_mode != self.last_world_trade_mode
+        {
+            self.last_world_public_chat_mode = world.public_chat_mode;
+            self.last_world_private_chat_mode = world.private_chat_mode;
+            self.last_world_trade_mode = world.trade_mode;
+            self.public_chat_mode = world.public_chat_mode;
+            self.private_chat_mode = world.private_chat_mode;
+            self.trade_mode = world.trade_mode;
+            self.update_chat_settings = true;
+            self.redraw_chatbox = true;
+        }
+
         if self.tab_interface_ids != world.tab_interface_ids {
             self.tab_interface_ids = world.tab_interface_ids;
             self.redraw_tab = true;
@@ -430,6 +693,115 @@ impl GameScreen {
         }
 
         self.assets.minimap.state = world.minimap_state;
+
+        // Port of the per-tick `if (loadingStage==2 && cutsceneActive) setCutsceneCamera();` -
+        // see update_cutscene_camera's own comment.
+        if world.cutscene_active {
+            self.update_cutscene_camera(world);
+        }
+
+        // Port of the per-tick `for (camera=0;camera<5;camera++) unknownCameraVariable[camera]++`
+        // - runs unconditionally (not gated on any channel being active), feeding opcode 35's
+        // per-channel jitter sine wave in GameScreen::draw().
+        for v in world.unknown_camera_variable.iter_mut() {
+            *v += 1;
+        }
+    }
+
+    // Port of Client.setCutsceneCamera() - glides camera_position_x/y/z and
+    // camera_vertical_rotation/camera_horizontal_rotation toward opcode 166/177's targets at the
+    // ease speed/progress those packets carried, re-deriving the target's floor height every
+    // tick (the target tile is fixed between packets, but easing happens continuously, not just
+    // once on arrival - see cutscene_position_snap_pending's own comment for the one-shot
+    // immediate-cut fast path this complements). GameScreen::draw()'s render-camera setup reads
+    // camera_position_x/y/z/camera_vertical_rotation/camera_horizontal_rotation straight off
+    // World once cutscene_active, instead of the normal player-follow computation.
+    fn update_cutscene_camera(&mut self, world: &mut World) {
+        let Some(region) = &self.region else { return };
+        let position_target_x = world.cutscene_position_tile_x * 128 + 64;
+        let position_target_y = world.cutscene_position_tile_y * 128 + 64;
+        let position_target_z = crate::camera::get_floor_draw_height(
+            world.plane,
+            position_target_y,
+            position_target_x,
+            &region.render_rule_flags,
+            &region.vertex_heights,
+        ) - world.cutscene_position_height_offset;
+        let speed = world.cutscene_position_speed;
+        let progress = world.cutscene_position_progress;
+        ease_toward(
+            &mut world.camera_position_x,
+            position_target_x,
+            speed,
+            progress,
+        );
+        ease_toward(
+            &mut world.camera_position_z,
+            position_target_z,
+            speed,
+            progress,
+        );
+        ease_toward(
+            &mut world.camera_position_y,
+            position_target_y,
+            speed,
+            progress,
+        );
+
+        let rotation_target_x = world.cutscene_rotation_tile_x * 128 + 64;
+        let rotation_target_y = world.cutscene_rotation_tile_y * 128 + 64;
+        let rotation_target_z = crate::camera::get_floor_draw_height(
+            world.plane,
+            rotation_target_y,
+            rotation_target_x,
+            &region.render_rule_flags,
+            &region.vertex_heights,
+        ) - world.camera_offset_z;
+        let distance_x = rotation_target_x - world.camera_position_x;
+        let distance_z = rotation_target_z - world.camera_position_z;
+        let distance_y = rotation_target_y - world.camera_position_y;
+        let distance_scalar = ((distance_x * distance_x + distance_y * distance_y) as f64).sqrt();
+        let curve_horizontal =
+            (((distance_z as f64).atan2(distance_scalar) * 325.949) as i32 & 0x7ff).clamp(128, 383);
+        let curve_vertical =
+            ((distance_x as f64).atan2(distance_y as f64) * -325.949) as i32 & 0x7ff;
+
+        let rot_speed = world.cutscene_rotation_speed;
+        let rot_progress = world.cutscene_rotation_progress;
+        ease_toward(
+            &mut world.camera_vertical_rotation,
+            curve_horizontal,
+            rot_speed,
+            rot_progress,
+        );
+
+        let mut vertical1 = curve_vertical - world.camera_horizontal_rotation;
+        if vertical1 > 1024 {
+            vertical1 -= 2048;
+        }
+        if vertical1 < -1024 {
+            vertical1 += 2048;
+        }
+        if vertical1 > 0 {
+            world.camera_horizontal_rotation =
+                (world.camera_horizontal_rotation + rot_speed + (vertical1 * rot_progress) / 1000)
+                    & 0x7ff;
+        }
+        if vertical1 < 0 {
+            world.camera_horizontal_rotation =
+                (world.camera_horizontal_rotation - rot_speed - (-vertical1 * rot_progress) / 1000)
+                    & 0x7ff;
+        }
+        let mut vertical2 = curve_vertical - world.camera_horizontal_rotation;
+        if vertical2 > 1024 {
+            vertical2 -= 2048;
+        }
+        if vertical2 < -1024 {
+            vertical2 += 2048;
+        }
+        if (vertical2 < 0 && vertical1 > 0) || (vertical2 > 0 && vertical1 < 0) {
+            world.camera_horizontal_rotation = curve_vertical;
+        }
     }
 
     pub fn push_message(&mut self, text: String, type_: i32, name: Option<String>) {
@@ -1391,7 +1763,11 @@ impl GameScreen {
                     .entity_definition_index
                     .get_definition(n.npc_definition?);
                 let definition = if definition.children_ids.is_some() {
-                    definition.get_child_definition(&self.assets.entity_definition_index, &self.assets.var_bits, &[])?
+                    definition.get_child_definition(
+                        &self.assets.entity_definition_index,
+                        &self.assets.var_bits,
+                        &[],
+                    )?
                 } else {
                     definition
                 };
@@ -1437,13 +1813,56 @@ impl GameScreen {
                 key_up,
                 key_down,
             );
-            self.camera.update_eye_position(
-                &sine,
-                &cosine,
-                world.plane,
-                &self.region.as_ref().unwrap().render_rule_flags,
-                &self.region.as_ref().unwrap().vertex_heights,
-            );
+            // Port of renderGameView()'s `if (!cutsceneActive) setCameraPosition(...)` gate -
+            // during a cutscene the eye position/rotation come straight from opcode 166/177's
+            // World fields instead of the player-follow computation, matching Java's own
+            // `x=cameraPositionX; y=cameraPositionZ; z=cameraPositionY` axis remap into the
+            // same x/y/z convention Camera's own fields already use (see Camera's doc comment).
+            if world.cutscene_active {
+                self.camera.camera_position_x = world.camera_position_x;
+                self.camera.camera_position_y = world.camera_position_z;
+                self.camera.camera_position_z = world.camera_position_y;
+                self.camera.camera_vertical_rotation = world.camera_vertical_rotation;
+                self.camera.camera_horizontal_rotation = world.camera_horizontal_rotation;
+            } else {
+                self.camera.update_eye_position(
+                    &sine,
+                    &cosine,
+                    world.plane,
+                    &self.region.as_ref().unwrap().render_rule_flags,
+                    &self.region.as_ref().unwrap().vertex_heights,
+                );
+            }
+
+            // Port of renderGameView()'s unconditional `for (i=0;i<5;i++) if
+            // (customCameraActive[i]) {...}` jitter loop (opcode 35) - applied after either
+            // branch above, on top of whatever position/rotation was just computed.
+            for i in 0..5 {
+                if !world.custom_camera_active[i] {
+                    continue;
+                }
+                let jitter = world.camera_jitter[i];
+                let randomisation =
+                    (crate::rand_util::rand_f64() * (jitter * 2 + 1) as f64 - jitter as f64
+                        + (world.unknown_camera_variable[i] as f64
+                            * (world.camera_frequency[i] as f64 / 100.0))
+                            .sin()
+                            * world.camera_amplitude[i] as f64) as i32;
+                match i {
+                    0 => self.camera.camera_position_x += randomisation,
+                    1 => self.camera.camera_position_z += randomisation,
+                    2 => self.camera.camera_position_y += randomisation,
+                    3 => {
+                        self.camera.camera_horizontal_rotation =
+                            (self.camera.camera_horizontal_rotation + randomisation) & 0x7ff;
+                    }
+                    4 => {
+                        self.camera.camera_vertical_rotation =
+                            (self.camera.camera_vertical_rotation + randomisation).clamp(128, 383);
+                    }
+                    _ => {}
+                }
+            }
             self.assets
                 .rasterizer
                 .set_bounds(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
@@ -1526,6 +1945,8 @@ impl GameScreen {
                 &self.assets.animation_sequences,
                 self.animation_time_passed,
                 id,
+                &self.assets.var_bits,
+                &self.assets.item_definition_index,
             ) {
                 self.redraw_tab = true;
             }
@@ -1546,6 +1967,8 @@ impl GameScreen {
                 &self.assets.animation_sequences,
                 self.animation_time_passed,
                 id,
+                &self.assets.var_bits,
+                &self.assets.item_definition_index,
             ) {
                 self.redraw_chatbox = true;
             }
@@ -1656,8 +2079,14 @@ impl GameScreen {
                 &self.assets.animation_sequences,
                 self.animation_time_passed,
                 id,
+                &self.assets.var_bits,
+                &self.assets.item_definition_index,
             );
             if let Some(root) = world.rs_interfaces.get(id) {
+                let ctx = InterfaceScriptContext {
+                    world: &*world,
+                    var_bits: &self.assets.var_bits,
+                };
                 draw_interface(
                     screen,
                     &world.rs_interfaces,
@@ -1672,6 +2101,7 @@ impl GameScreen {
                     &self.assets.scroll_bar_up,
                     &self.assets.scroll_bar_down,
                     local_player_head_model.as_ref(),
+                    &ctx,
                     root,
                     0,
                     4,
@@ -1685,8 +2115,14 @@ impl GameScreen {
                 &self.assets.animation_sequences,
                 self.animation_time_passed,
                 id,
+                &self.assets.var_bits,
+                &self.assets.item_definition_index,
             );
             if let Some(root) = world.rs_interfaces.get(id) {
+                let ctx = InterfaceScriptContext {
+                    world: &*world,
+                    var_bits: &self.assets.var_bits,
+                };
                 draw_interface(
                     screen,
                     &world.rs_interfaces,
@@ -1701,6 +2137,7 @@ impl GameScreen {
                     &self.assets.scroll_bar_up,
                     &self.assets.scroll_bar_down,
                     local_player_head_model.as_ref(),
+                    &ctx,
                     root,
                     0,
                     4,
@@ -1730,6 +2167,10 @@ impl GameScreen {
                     &self.assets.var_bits,
                     &[],
                 );
+                let ctx = InterfaceScriptContext {
+                    world,
+                    var_bits: &self.assets.var_bits,
+                };
                 draw_interface(
                     &mut self.tab_image_producer,
                     &world.rs_interfaces,
@@ -1744,6 +2185,7 @@ impl GameScreen {
                     &self.assets.scroll_bar_up,
                     &self.assets.scroll_bar_down,
                     local_player_head_model.as_ref(),
+                    &ctx,
                     root,
                     0,
                     0,
@@ -1758,6 +2200,45 @@ impl GameScreen {
             .chat_background_image
             .draw(&mut self.chatbox_image_producer, 0, 0);
 
+        // Port of drawChatArea()'s inputDialogState branches (opcodes 27/187 - see
+        // World::handle_dialog_character for the matching keyboard-input side). messagePromptRaised
+        // and clickToContinueString aren't ported (nothing in this port's opcode handling ever
+        // sets them), so those two higher-priority Java branches are skipped.
+        if world.input_dialog_state == 1 {
+            self.font_bold.draw_centred_text(
+                &mut self.chatbox_image_producer,
+                "Enter amount:",
+                239,
+                40,
+                0,
+            );
+            self.font_bold.draw_centred_text(
+                &mut self.chatbox_image_producer,
+                &format!("{}*", world.amount_or_name_input),
+                239,
+                60,
+                128,
+            );
+            return;
+        }
+        if world.input_dialog_state == 2 {
+            self.font_bold.draw_centred_text(
+                &mut self.chatbox_image_producer,
+                "Enter name:",
+                239,
+                40,
+                0,
+            );
+            self.font_bold.draw_centred_text(
+                &mut self.chatbox_image_producer,
+                &format!("{}*", world.amount_or_name_input),
+                239,
+                60,
+                128,
+            );
+            return;
+        }
+
         let interface_id = self.chatbox_interface_id.or(self.dialog_id);
         if let Some(interface_id) = interface_id {
             if let Some(root) = world.rs_interfaces.get(interface_id) {
@@ -1768,6 +2249,10 @@ impl GameScreen {
                     &self.assets.var_bits,
                     &[],
                 );
+                let ctx = InterfaceScriptContext {
+                    world,
+                    var_bits: &self.assets.var_bits,
+                };
                 draw_interface(
                     &mut self.chatbox_image_producer,
                     &world.rs_interfaces,
@@ -1782,6 +2267,7 @@ impl GameScreen {
                     &self.assets.scroll_bar_up,
                     &self.assets.scroll_bar_down,
                     local_player_head_model.as_ref(),
+                    &ctx,
                     root,
                     0,
                     0,
@@ -2143,7 +2629,23 @@ impl GameScreen {
     // player's own chat log. The real outgoing chat packet encodes the message through
     // TextInput.writeToStream (a Huffman-style text compressor) which is its own subsystem and
     // isn't ported yet - see AGENTS.md.
-    pub fn handle_character(&mut self, character: i32) {
+    pub fn handle_character(&mut self, character: i32, world: &mut World, session: &Session) {
+        // Port of manageTextInput()'s priority order: the amount/name dialogs (opcodes 27/187)
+        // take over keyboard input entirely while open, ahead of normal chat typing below.
+        if world.input_dialog_state != 0 {
+            if let Some(action) = world.handle_dialog_character(character) {
+                match action {
+                    crate::net::world::DialogAction::SendBankAmount(amount) => {
+                        session.send_bank_amount(amount)
+                    }
+                    crate::net::world::DialogAction::SendNameInput(name_as_long) => {
+                        session.send_name_input(name_as_long)
+                    }
+                }
+            }
+            self.redraw_chatbox = true;
+            return;
+        }
         if character == 8 {
             self.entered_chat_text.pop();
         } else if character == 10 {
@@ -2157,6 +2659,24 @@ impl GameScreen {
             }
         }
         self.redraw_chatbox = true;
+    }
+}
+
+// Shared symmetric ease-toward-target pattern `setCutsceneCamera()` applies three/one times over
+// (cameraPositionX/Y/Z, then cameraVerticalRotation) - step by `speed`, scaled up the closer
+// `progress` is to 1000 (Java's own percentage-like convention), clamped so it never overshoots.
+fn ease_toward(current: &mut i32, target: i32, speed: i32, progress: i32) {
+    if *current < target {
+        *current += speed + ((target - *current) * progress) / 1000;
+        if *current > target {
+            *current = target;
+        }
+    }
+    if *current > target {
+        *current -= speed + ((*current - target) * progress) / 1000;
+        if *current < target {
+            *current = target;
+        }
     }
 }
 
@@ -2218,6 +2738,8 @@ fn animate_interface(
     animations: &[crate::definition::AnimationSequence],
     time_passed: i32,
     interface_id: usize,
+    var_bits: &[crate::definition::VarBit],
+    items: &crate::definition::ItemDefinitionIndex,
 ) -> bool {
     let mut animated = false;
     let Some(target) = world.rs_interfaces.get(interface_id) else {
@@ -2230,14 +2752,19 @@ fn animate_interface(
             continue;
         };
         if child.type_ == 1 {
-            animated |= animate_interface(world, animations, time_passed, child_index);
+            animated |=
+                animate_interface(world, animations, time_passed, child_index, var_bits, items);
             continue;
         }
         if child.type_ != 6 || (child.animation_id_default == -1 && child.animation_id_active == -1)
         {
             continue;
         }
-        let active = interface_is_active(child);
+        let ctx = InterfaceScriptContext {
+            world: &*world,
+            var_bits,
+        };
+        let active = interface_is_active(child, &ctx, items);
         let animation_id = if active {
             child.animation_id_active
         } else {
@@ -2296,6 +2823,7 @@ fn draw_interface(
     scroll_bar_up: &IndexedImage,
     scroll_bar_down: &IndexedImage,
     local_player_head_model: Option<&crate::model::Model>,
+    ctx: &InterfaceScriptContext,
     rs_interface: &RSInterface,
     scroll: i32,
     x: i32,
@@ -2342,6 +2870,7 @@ fn draw_interface(
                 scroll_bar_up,
                 scroll_bar_down,
                 local_player_head_model,
+                ctx,
                 child,
                 scroll_position,
                 child_x,
@@ -2365,7 +2894,7 @@ fn draw_interface(
             draw_inventory_grid(target, items, font_small, child, child_x, child_y);
         } else if child.type_ == 3 {
             let hover = false;
-            let active = interface_is_active(child);
+            let active = interface_is_active(child, ctx, items);
             let mut colour = if active {
                 child.colour_active
             } else {
@@ -2418,9 +2947,9 @@ fn draw_interface(
             }
         } else if child.type_ == 4 {
             let font = select_font(font_small, font_plain, font_bold, font_fancy, child.font);
-            draw_interface_text(target, font, child, child_x, child_y);
+            draw_interface_text(target, font, child, child_x, child_y, ctx, items);
         } else if child.type_ == 5 {
-            let active = interface_is_active(child);
+            let active = interface_is_active(child, ctx, items);
             let sprite = if active {
                 &child.sprite_active
             } else {
@@ -2436,7 +2965,7 @@ fn draw_interface(
             let model_cosine = (rasterizer.cosine[child.model_rotation_x as usize] as i64
                 * child.model_zoom as i64
                 >> 16) as i32;
-            let active = interface_is_active(child);
+            let active = interface_is_active(child, ctx, items);
             let anim = if active {
                 child.animation_id_active
             } else {
@@ -2522,12 +3051,14 @@ fn draw_interface_text(
     child: &RSInterface,
     x: i32,
     y: i32,
+    ctx: &InterfaceScriptContext,
+    items: &crate::definition::ItemDefinitionIndex,
 ) {
     let Some(default_text) = &child.text_default else {
         return;
     };
     let hover = false;
-    let active = interface_is_active(child);
+    let active = interface_is_active(child, ctx, items);
     let mut text = if active && child.text_active.as_ref().is_some_and(|t| !t.is_empty()) {
         child.text_active.clone().unwrap()
     } else {
@@ -2548,11 +3079,11 @@ fn draw_interface_text(
     }
 
     // %1-%5 placeholders substitute server-tracked values (skills, varps, settings) via
-    // parseInterfaceOpcode - stubbed (see its own comment), so they always resolve to "0".
+    // parseInterfaceOpcode - see its own comment, now a real interpreter.
     for n in 1..=5 {
         let placeholder = format!("%{n}");
         while let Some(pos) = text.find(&placeholder) {
-            let value = interface_int_to_string(parse_interface_opcode(child, n - 1));
+            let value = interface_int_to_string(parse_interface_opcode(child, n - 1, ctx, items));
             text = format!(
                 "{}{}{}",
                 &text[..pos],
@@ -2757,19 +3288,232 @@ fn render_chat_interface(
 // AGENTS.md). Takes `&RSInterface` rather than Java's `&mut` since it's a no-op either way.
 fn draw_friends_list_or_welcome_screen(_rs_interface: &RSInterface) {}
 
-// Stub - the real implementation resolves skill levels/varps/varbits/settings into the
-// condition-check value (e.g. "is this skill >= N") - none of that game state is tracked yet
-// (see AGENTS.md), so conditions always compare against 0.
-fn parse_interface_opcode(_rs_interface: &RSInterface, _condition_index: i32) -> i32 {
-    0
+// Bundles exactly what Client.parseInterfaceOpcode() reads from World/GameAssets, so
+// draw_interface/draw_interface_text/animate_interface (already sizeable argument lists) only
+// gain one extra parameter apiece instead of half a dozen. `world`/`var_bits` are plain shared
+// borrows - fine to pass alongside `cache: &[RSInterface]` (itself `&world.rs_interfaces`) since
+// Rust allows any number of simultaneous immutable borrows.
+struct InterfaceScriptContext<'a> {
+    world: &'a World,
+    var_bits: &'a [crate::definition::VarBit],
 }
 
-fn interface_is_active(rs_interface: &RSInterface) -> bool {
+// Port of Client.BITFIELD_MAX_VALUE's static initialiser (`totalExp=2; for k in 0..32 {
+// BITFIELD_MAX_VALUE[k]=totalExp-1; totalExp+=totalExp; }`) - a mask covering `index+1` bits.
+// Recomputed per call since it's only ever reached from opcode 14's varbit resolution (fine,
+// `index` is always a tiny bit-range difference in practice); uses wrapping ops to match Java's
+// int overflow behaviour at the (unreachable in practice) high end.
+fn bitfield_max_value(index: usize) -> i32 {
+    let mut total_exp: i32 = 2;
+    for _ in 0..index {
+        total_exp = total_exp.wrapping_add(total_exp);
+    }
+    total_exp.wrapping_sub(1)
+}
+
+// Port of Client.parseInterfaceOpcode() - interprets the small per-condition/per-%N-placeholder
+// bytecode program RSInterface::unpack already parses into `opcodes` (one program per index,
+// shared between interfaceIsActive's condition checks and draw_interface_text's %1-%5
+// substitution). Java wraps the whole interpreter in try/catch and returns -1 on any exception
+// (e.g. an out-of-range array index) - mirrored here as bounds-checked accesses that bail out to
+// -1 the same way, rather than silently defaulting to 0.
+fn parse_interface_opcode(
+    rs_interface: &RSInterface,
+    condition_index: i32,
+    ctx: &InterfaceScriptContext,
+    items: &crate::definition::ItemDefinitionIndex,
+) -> i32 {
+    let Some(program) = rs_interface.opcodes.get(condition_index as usize) else {
+        return -2;
+    };
+    let base_x = (ctx.world.region_x - 6) * 8;
+    let base_y = (ctx.world.region_y - 6) * 8;
+    let mut result: i32 = 0;
+    let mut counter = 0usize;
+    let mut type_ = 0i32;
+    loop {
+        macro_rules! next {
+            () => {
+                match program.get(counter) {
+                    Some(&v) => {
+                        counter += 1;
+                        v
+                    }
+                    None => return -1,
+                }
+            };
+        }
+        let opcode = next!();
+        let mut value = 0i32;
+        let mut temp_type = 0i32;
+        match opcode {
+            0 => return result,
+            1 => {
+                let skill = next!();
+                let Some(&v) = ctx.world.skill_level.get(skill as usize) else {
+                    return -1;
+                };
+                value = v;
+            }
+            2 => {
+                let skill = next!();
+                let Some(&v) = ctx.world.skill_max_level.get(skill as usize) else {
+                    return -1;
+                };
+                value = v;
+            }
+            3 => {
+                let skill = next!();
+                let Some(&v) = ctx.world.skill_experience.get(skill as usize) else {
+                    return -1;
+                };
+                value = v;
+            }
+            4 => {
+                let interface_id = next!();
+                let item_id = next!();
+                let Some(item_interface) = ctx.world.rs_interfaces.get(interface_id as usize)
+                else {
+                    return -1;
+                };
+                if item_id >= 0
+                    && item_id < items.item_count
+                    && (!items.get_definition(item_id).members_object || items.members_world)
+                {
+                    for slot in 0..item_interface.inventory_item_id.len() {
+                        if item_interface.inventory_item_id[slot] == item_id + 1 {
+                            value += item_interface.inventory_stack_size[slot];
+                        }
+                    }
+                }
+            }
+            5 => {
+                let setting = next!();
+                let Some(&v) = ctx.world.interface_settings.get(setting as usize) else {
+                    return -1;
+                };
+                value = v;
+            }
+            6 => {
+                let skill = next!();
+                let Some(&max_level) = ctx.world.skill_max_level.get(skill as usize) else {
+                    return -1;
+                };
+                let table = crate::skills::experience_table();
+                let Some(&v) = table.get((max_level - 1) as usize) else {
+                    return -1;
+                };
+                value = v;
+            }
+            7 => {
+                let setting = next!();
+                let Some(&v) = ctx.world.interface_settings.get(setting as usize) else {
+                    return -1;
+                };
+                value = (v * 100) / 46875;
+            }
+            8 => {
+                value = ctx.world.local_player().combat_level;
+            }
+            9 => {
+                for skill in 0..crate::skills::SKILLS_COUNT {
+                    if crate::skills::SKILL_ENABLED[skill] {
+                        value += ctx.world.skill_max_level[skill];
+                    }
+                }
+            }
+            10 => {
+                let interface_id = next!();
+                let item_id = next!() + 1;
+                let Some(item_interface) = ctx.world.rs_interfaces.get(interface_id as usize)
+                else {
+                    return -1;
+                };
+                if item_id >= 0
+                    && item_id < items.item_count
+                    && (!items.get_definition(item_id).members_object || items.members_world)
+                    && item_interface.inventory_item_id.contains(&item_id)
+                {
+                    value = 999999999;
+                }
+            }
+            11 => {
+                value = ctx.world.player_energy;
+            }
+            12 => {
+                value = ctx.world.player_weight;
+            }
+            13 => {
+                let setting = next!();
+                let info = next!();
+                let Some(&setting_value) = ctx.world.interface_settings.get(setting as usize)
+                else {
+                    return -1;
+                };
+                value = if setting_value & (1 << info) == 0 {
+                    0
+                } else {
+                    1
+                };
+            }
+            14 => {
+                let var_bit_id = next!();
+                let Some(var_bit) = ctx.var_bits.get(var_bit_id as usize) else {
+                    return -1;
+                };
+                let lsb = var_bit.least_significant_bit;
+                let msb = var_bit.most_significant_bit;
+                let bit = bitfield_max_value((msb - lsb) as usize);
+                let Some(&setting_value) =
+                    ctx.world.interface_settings.get(var_bit.config_id as usize)
+                else {
+                    return -1;
+                };
+                value = (setting_value >> lsb) & bit;
+            }
+            15 => temp_type = 1,
+            16 => temp_type = 2,
+            17 => temp_type = 3,
+            18 => {
+                value = (ctx.world.local_player().x >> 7) + base_x;
+            }
+            19 => {
+                value = (ctx.world.local_player().y >> 7) + base_y;
+            }
+            20 => {
+                value = next!();
+            }
+            _ => {}
+        }
+        if temp_type == 0 {
+            match type_ {
+                0 => result += value,
+                1 => result -= value,
+                2 => {
+                    if value != 0 {
+                        result /= value;
+                    }
+                }
+                3 => result *= value,
+                _ => {}
+            }
+            type_ = 0;
+        } else {
+            type_ = temp_type;
+        }
+    }
+}
+
+fn interface_is_active(
+    rs_interface: &RSInterface,
+    ctx: &InterfaceScriptContext,
+    items: &crate::definition::ItemDefinitionIndex,
+) -> bool {
     if rs_interface.condition_type.is_empty() {
         return false;
     }
     for c in 0..rs_interface.condition_type.len() {
-        let opcode = parse_interface_opcode(rs_interface, c as i32);
+        let opcode = parse_interface_opcode(rs_interface, c as i32, ctx, items);
         let value = rs_interface.condition_value[c];
         let keep_active = match rs_interface.condition_type[c] {
             2 => opcode < value,

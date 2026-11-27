@@ -431,8 +431,12 @@ impl ApplicationHandler for App {
                         if let Some(state) = &self.state {
                             let mut state = state.borrow_mut();
                             state.idle_ticks = 0;
+                            let state = &mut *state;
                             if let Some(game_screen) = &mut state.game_screen {
-                                game_screen.handle_character(character);
+                                if let Some(session) = &state.session {
+                                    let mut world = session.world.lock().unwrap();
+                                    game_screen.handle_character(character, &mut world, session);
+                                }
                             } else if let Some(title_screen) = &mut state.title_screen {
                                 title_screen.handle_character(character);
                             }

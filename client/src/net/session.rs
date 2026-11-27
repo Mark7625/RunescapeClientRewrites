@@ -76,6 +76,33 @@ impl Session {
         self.ticks_since_packet.store(0, Ordering::Relaxed);
     }
 
+    // Opcode 208: the "enter amount" dialog's result (a single 4-byte int), sent on Enter -
+    // matches the `this.stream.putOpcode(208); this.stream.putInt(bankAmount);` branch of
+    // Client.java's manageTextInput() for inputDialogState==1. Driven by
+    // World::handle_dialog_character (see its own comment).
+    pub fn send_bank_amount(&self, amount: i32) {
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, 208);
+        out.put_int(amount);
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
+    // Opcode 60: the "enter name" dialog's result (an 8-byte encoded name), sent on Enter -
+    // matches the `this.stream.putOpcode(60); this.stream.putLong(TextClass.nameToLong(...));`
+    // branch of Client.java's manageTextInput() for inputDialogState==2.
+    pub fn send_name_input(&self, name_as_long: i64) {
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, 60);
+        out.put_long(name_as_long);
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
     pub fn send_idle_keepalive(&self) {
         let mut guard = self.writer.lock().unwrap();
         let (stream, cipher) = &mut *guard;
@@ -191,6 +218,45 @@ fn read_loop(
             34 => world.update_interface_items(&mut buffer, length),
             73 => world.set_region(&mut buffer),
             241 => world.set_construct_map(&mut buffer),
+            1 => world.reset_animations(),
+            27 => world.open_amount_input_dialog(),
+            35 => world.set_camera_shake(&mut buffer),
+            36 => world.set_interface_config_byte(&mut buffer),
+            60 => world.parse_batch_packet(&mut buffer, length),
+            61 => world.set_multicombat_zone(&mut buffer),
+            64 => world.clear_region_ground_items(&mut buffer),
+            68 => world.reset_interface_defaults(),
+            70 => world.reposition_interface(&mut buffer),
+            72 => world.clear_interface_inventory_slots(&mut buffer),
+            74 => world.change_music_track(&mut buffer),
+            78 => world.cancel_walk_destination(),
+            85 => world.set_player_local_position(&mut buffer),
+            87 => world.set_interface_config_int(&mut buffer),
+            104 => world.set_player_action_text(&mut buffer),
+            105 => world.add_track_effect(&mut buffer),
+            107 => world.end_cutscene(),
+            // Opcode 109: server-forced logout - Java's handler returns false to stop the
+            // incoming-data read loop for that tick; the direct equivalent here is ending this
+            // thread's own read loop so the connection tears down.
+            109 => break,
+            110 => world.update_run_energy(&mut buffer),
+            114 => world.set_system_update_timer(&mut buffer),
+            121 => world.queue_music_track(&mut buffer),
+            134 => world.update_skill(&mut buffer),
+            160 => world.animate_object(&mut buffer),
+            166 => world.set_cutscene_camera_position(&mut buffer),
+            174 => world.add_sound_effect(&mut buffer),
+            176 => world.set_recovery_status(&mut buffer),
+            177 => world.set_cutscene_camera_rotation(&mut buffer),
+            185 => world.set_self_appearance_model(&mut buffer),
+            187 => world.open_name_input_dialog(),
+            196 => world.add_private_chat_message(&mut buffer, length),
+            206 => world.set_chat_privacy_settings(&mut buffer),
+            214 => world.load_ignore_list(&mut buffer, length),
+            221 => world.set_friend_list_status(&mut buffer),
+            240 => world.update_weight(&mut buffer),
+            249 => world.set_membership_status(&mut buffer),
+            253 => world.add_public_chat_message(&mut buffer),
             _ => {}
         }
     }
