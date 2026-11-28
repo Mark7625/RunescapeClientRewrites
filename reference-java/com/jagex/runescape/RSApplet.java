@@ -177,6 +177,32 @@ public class RSApplet extends Applet
         this.benchBootWritten = true;
         this.benchRecordBootStage(100, "Login screen shown");
         this.benchWriteBootCsv();
+        System.out.println("[bench] real OS working set: " + benchWorkingSetKb() + "KB");
+    }
+
+    // JVM heap (Runtime.totalMemory()-freeMemory()) only covers managed-heap bytes, not the JVM
+    // itself/native libs/thread stacks - shells out to tasklist for a number actually comparable
+    // to the Rust port's GetProcessMemoryInfo working-set reading.
+    static long benchWorkingSetKb() {
+        try {
+            final long pid = ProcessHandle.current().pid();
+            final Process p = new ProcessBuilder("tasklist", "/fi", "PID eq " + pid, "/fo", "csv", "/nh")
+                .redirectErrorStream(true)
+                .start();
+            final String output;
+            try (final java.io.InputStream in = p.getInputStream()) {
+                output = new String(in.readAllBytes());
+            }
+            p.waitFor();
+            final java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("\"([\\d,]+)\\s*K\"").matcher(output);
+            String mem = null;
+            while (matcher.find()) {
+                mem = matcher.group(1);
+            }
+            return mem == null ? -1 : Long.parseLong(mem.replace(",", ""));
+        } catch (final Exception e) {
+            return -1;
+        }
     }
 
     private void exit() {
@@ -397,7 +423,7 @@ public class RSApplet extends Applet
         this.eventClickX = x;
         this.eventClickY = y;
         this.eventClickTime = System.currentTimeMillis();
-        if (mouseEvent.isMetaDown()) {
+        if (mouseEvent.getButton() == MouseEvent.BUTTON3) {
             this.eventMouseButton = 2;
             this.mouseButton = 2;
         } else {

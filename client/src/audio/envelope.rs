@@ -41,10 +41,7 @@ impl Envelope {
         self.ticks = 0;
     }
 
-    // A zero-phase envelope (phase_count == 0) would index its own empty phase_peak/
-    // phase_duration arrays here and crash in Java too (ArrayIndexOutOfBoundsException) - rather
-    // than replicate that crash, this degrades to silence, consistent with this port's general
-    // "don't panic on bad/edge-case data" convention (see e.g. World's packet handlers).
+    // Java would throw ArrayIndexOutOfBoundsException on phase_count == 0; this returns silence instead.
     pub fn step(&mut self, period: i32) -> i32 {
         if self.phase_count == 0 {
             return 0;
@@ -58,12 +55,13 @@ impl Envelope {
             self.critical = ((self.phase_duration[self.phase_id as usize] as f64 / 65536.0)
                 * period as f64) as i32;
             if self.critical > self.ticks {
-                self.step = ((self.phase_peak[self.phase_id as usize] << 15) - self.amplitude)
+                self.step = (self.phase_peak[self.phase_id as usize] << 15)
+                    .wrapping_sub(self.amplitude)
                     / (self.critical - self.ticks);
             }
         }
-        self.amplitude += self.step;
+        self.amplitude = self.amplitude.wrapping_add(self.step);
         self.ticks += 1;
-        (self.amplitude - self.step) >> 15
+        self.amplitude.wrapping_sub(self.step) >> 15
     }
 }

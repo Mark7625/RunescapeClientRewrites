@@ -1,8 +1,3 @@
-// Ports of the scene::object package's tiny scene-placement records. `renderable` holds the real
-// Animable (Model or GameObject - see model.rs's AnimableKind) built at placement time in
-// region.rs. GroundItemTile's three ground-item slots stay untyped-but-real `Option<Animable>`
-// too, even though nothing constructs one yet - dynamic ground items are a separate, later
-// wiring (World's own opcode-driven ground_items list, not Region's static object placement).
 use crate::model::Animable;
 
 #[derive(Clone)]
@@ -52,13 +47,7 @@ pub struct Wall {
     pub obj_conf: i8,
 }
 
-// Unlike Wall/WallDecoration/GroundDecoration (each always owned by exactly one tile slot),
-// one InteractiveObject can be registered on up to several tiles at once (any object wider than
-// 1x1 - see WorldController::add_entity_c's placement loop). Java shares one object reference
-// across every tile slot it occupies; Tile/WorldController store `Rc<RefCell<InteractiveObject>>`
-// instead of a bare value for the same reason - so that stepping its animation or stamping its
-// per-frame dedup generation (an_int_528) through any one slot is visible through every other
-// slot the same object is registered under, instead of silently diverging per-tile copies.
+// Stored as `Rc<RefCell<InteractiveObject>>` since one can span several tiles at once.
 pub struct InteractiveObject {
     pub z: i32,
     pub world_z: i32,

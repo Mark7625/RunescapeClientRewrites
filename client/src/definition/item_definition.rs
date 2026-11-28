@@ -1,15 +1,15 @@
 use crate::cache::Archive;
 use crate::cache::buffer::Buffer;
+use crate::gfx::{DrawingArea, Sprite};
 use crate::model::Model;
+use crate::rasterizer::Rasterizer;
 
+#[derive(Clone)]
 pub struct ItemDefinitionIndex {
     pub stream: Vec<u8>,
     pub stream_offsets: Vec<i32>,
     pub item_count: i32,
-    // membersWorld in Java - whether this is a members-only game world, which swaps a
-    // members-only item's name/description/actions for a generic placeholder. Not wired up to a
-    // real server flag yet (see AGENTS.md - only boot-time config loading is in scope so far),
-    // so this just keeps Java's own default of "members world".
+    // Not wired to a real server flag yet; keeps Java's own default of "members world".
     pub members_world: bool,
 }
 
@@ -35,9 +35,7 @@ impl ItemDefinitionIndex {
         }
     }
 
-    // Port of ItemDefinition.getDefinition(). Java reuses 10 scratch ItemDefinition instances in
-    // a round-robin ring as a tiny cache - skipped since it's a pure allocation optimization with
-    // no behavioral effect (every call here just reparses the record fresh).
+    // Java's 10-slot scratch-instance ring buffer (an allocation optimization) is skipped; every call reparses fresh.
     pub fn get_definition(&self, id: i32) -> ItemDefinition {
         let Some(&offset) = (id >= 0)
             .then(|| id as usize)
@@ -249,7 +247,6 @@ impl ItemDefinition {
         }
     }
 
-    // Port of ItemDefinition.toNote().
     fn apply_note_template(&mut self, index: &ItemDefinitionIndex) {
         let template = index.get_definition(self.note_template_id);
         self.model_id = template.model_id;
@@ -281,21 +278,119 @@ impl ItemDefinition {
     }
 }
 
-// Stub - the real ItemDefinition.getSprite() renders the item's 3D model into an icon via
-// Rasterizer/Model (not ported - see AGENTS.md). Kept as a real function with the real signature
-// so drawInterface's item-icon lookup stays structurally identical to Java.
 pub fn get_sprite(
-    _index: &ItemDefinitionIndex,
-    _item_id: i32,
-    _item_amount: i32,
-    _outline_colour: i32,
-) -> Option<crate::gfx::Sprite> {
-    None
+    index: &ItemDefinitionIndex,
+    rasterizer: &mut Rasterizer,
+    item_id: i32,
+    mut item_amount: i32,
+    outline_colour: i32,
+) -> Option<Sprite> {
+    let mut definition = index.get_definition(item_id);
+    if definition.stackable_ids.is_none() {
+        item_amount = -1;
+    }
+    if item_amount > 1 {
+        let mut stacked_id = -1;
+        if let (Some(ids), Some(amounts)) =
+            (&definition.stackable_ids, &definition.stackable_amounts)
+        {
+            for i in 0..10 {
+                if item_amount >= amounts[i] && amounts[i] != 0 {
+                    stacked_id = ids[i];
+                }
+            }
+        }
+        if stacked_id != -1 {
+            definition = index.get_definition(stacked_id);
+        }
+    }
+    let model = get_amount_model(index, &definition, 1)?;
+    let note_sprite = if definition.note_template_id != -1 {
+        Some(get_sprite(index, rasterizer, definition.note_id, 10, -1)?)
+    } else {
+        None
+    };
+
+    let mut item_sprite = Sprite::blank(32, 32);
+    let mut drawing_area = DrawingArea::from_pixels(32, 32, std::mem::take(&mut item_sprite.pixels));
+    drawing_area.draw_filled_rectangle(0, 0, 32, 32, 0);
+    rasterizer.set_default_bounds(&drawing_area);
+    let mut zoom = definition.model_zoom;
+    if outline_colour == -1 {
+        zoom = (zoom as f64 * 1.5) as i32;
+    }
+    if outline_colour > 0 {
+        zoom = (zoom as f64 * 1.04) as i32;
+    }
+    let sine_offset = (rasterizer.sine[definition.model_rotation_x as usize] * zoom) >> 16;
+    let cosine_offset = (rasterizer.cosine[definition.model_rotation_x as usize] * zoom) >> 16;
+    rasterizer.textured = false;
+    model.render_single(
+        rasterizer,
+        &mut drawing_area,
+        definition.model_rotation_y,
+        definition.model_rotation_z,
+        definition.model_rotation_x,
+        definition.model_offset_1,
+        sine_offset + model.model_height / 2 + definition.model_offset_2,
+        cosine_offset + definition.model_offset_2,
+    );
+    rasterizer.textured = true;
+
+    let pixels = &mut drawing_area.pixels;
+    for x in (0..32i32).rev() {
+        for y in (0..32i32).rev() {
+            let idx = (x + y * 32) as usize;
+            if pixels[idx] == 0
+                && ((x > 0 && pixels[idx - 1] > 1)
+                    || (y > 0 && pixels[idx - 32] > 1)
+                    || (x < 31 && pixels[idx + 1] > 1)
+                    || (y < 31 && pixels[idx + 32] > 1))
+            {
+                pixels[idx] = 1;
+            }
+        }
+    }
+    if outline_colour > 0 {
+        for x in (0..32i32).rev() {
+            for y in (0..32i32).rev() {
+                let idx = (x + y * 32) as usize;
+                if pixels[idx] == 0
+                    && ((x > 0 && pixels[idx - 1] == 1)
+                        || (y > 0 && pixels[idx - 32] == 1)
+                        || (x < 31 && pixels[idx + 1] == 1)
+                        || (y < 31 && pixels[idx + 32] == 1))
+                {
+                    pixels[idx] = outline_colour;
+                }
+            }
+        }
+    } else if outline_colour == 0 {
+        for x in (0..32i32).rev() {
+            for y in (0..32i32).rev() {
+                let idx = (x + y * 32) as usize;
+                if pixels[idx] == 0 && x > 0 && y > 0 && pixels[idx - 1 - 32] > 0 {
+                    pixels[idx] = 0x302020;
+                }
+            }
+        }
+    }
+
+    if let Some(mut note_sprite) = note_sprite {
+        let (saved_width, saved_height) = (note_sprite.max_width, note_sprite.max_height);
+        note_sprite.max_width = 32;
+        note_sprite.max_height = 32;
+        note_sprite.draw_image(&mut drawing_area, 0, 0);
+        note_sprite.max_width = saved_width;
+        note_sprite.max_height = saved_height;
+    }
+
+    item_sprite.pixels = drawing_area.pixels;
+    item_sprite.max_width = if definition.stackable { 33 } else { 32 };
+    item_sprite.max_height = item_amount;
+    Some(item_sprite)
 }
 
-// Port of ItemDefinition.getAmountModel(). Model-merging for stacked-item substitution still
-// recurses through getDefinition like Java; the actual model fetch/recolour/scale/lighting
-// chain bottoms out at the Model stub (model.rs).
 pub fn get_amount_model(
     index: &ItemDefinitionIndex,
     def: &ItemDefinition,
@@ -333,10 +428,10 @@ pub fn get_amount_model(
         -50,
         true,
     );
+    model.single_tile = true;
     Some(model)
 }
 
-// Port of ItemDefinition.getInventoryModel().
 pub fn get_inventory_model(
     index: &ItemDefinitionIndex,
     def: &ItemDefinition,
@@ -366,19 +461,35 @@ pub fn get_inventory_model(
     Some(model)
 }
 
-// Port of ItemDefinition.getEquippedModel(). The equip-secondary/emblem multi-part composite
-// (Java's `new Model(count, models)`) is skipped since Model's merge constructor isn't ported -
-// unreachable anyway while Model::get_model always returns None.
 pub fn get_equipped_model(def: &ItemDefinition, gender: i32) -> Option<Model> {
-    let equip_primary = if gender == 1 {
-        def.female_equip_model_id_primary
+    let (equip_primary, equip_secondary, equip_emblem) = if gender == 1 {
+        (
+            def.female_equip_model_id_primary,
+            def.female_equip_model_id_secondary,
+            def.female_equip_model_id_emblem,
+        )
     } else {
-        def.male_equip_model_id_primary
+        (
+            def.male_equip_model_id_primary,
+            def.male_equip_model_id_secondary,
+            def.male_equip_model_id_emblem,
+        )
     };
     if equip_primary == -1 {
         return None;
     }
-    let mut model = Model::get_model(equip_primary)?;
+    let primary = Model::get_model(equip_primary)?;
+    let mut model = if equip_secondary == -1 {
+        primary
+    } else if equip_emblem == -1 {
+        Model::new_merged(&[Some(primary), Model::get_model(equip_secondary)])
+    } else {
+        Model::new_merged(&[
+            Some(primary),
+            Model::get_model(equip_secondary),
+            Model::get_model(equip_emblem),
+        ])
+    };
     if gender == 0 && def.equip_model_translation_male != 0 {
         model.translate(0, def.equip_model_translation_male as i32, 0);
     }
@@ -395,18 +506,24 @@ pub fn get_equipped_model(def: &ItemDefinition, gender: i32) -> Option<Model> {
     Some(model)
 }
 
-// Port of ItemDefinition.getDialogueModel(). The dialogue-hat multi-part composite is skipped
-// for the same reason as get_equipped_model.
 pub fn get_dialogue_model(def: &ItemDefinition, gender: i32) -> Option<Model> {
-    let dialogue_model_id = if gender == 1 {
-        def.female_dialogue_model_id
+    let (dialogue_model_id, dialogue_hat_model_id) = if gender == 1 {
+        (
+            def.female_dialogue_model_id,
+            def.female_dialogue_hat_model_id,
+        )
     } else {
-        def.male_dialogue_model_id
+        (def.male_dialogue_model_id, def.male_dialogue_hat_model_id)
     };
     if dialogue_model_id == -1 {
         return None;
     }
-    let mut model = Model::get_model(dialogue_model_id)?;
+    let primary = Model::get_model(dialogue_model_id)?;
+    let mut model = if dialogue_hat_model_id == -1 {
+        primary
+    } else {
+        Model::new_merged(&[Some(primary), Model::get_model(dialogue_hat_model_id)])
+    };
     if let (Some(modified), Some(original)) =
         (&def.modified_model_colours, &def.original_model_colours)
     {

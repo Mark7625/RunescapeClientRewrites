@@ -10,14 +10,8 @@ use crate::model::Model;
 pub struct GameObjectDefinitionIndex {
     pub stream: Vec<u8>,
     pub stream_offsets: Vec<i32>,
-    // lowMemory in Java - whether repeated per-model opcode data is reparsed every occurrence
-    // (low memory, re-read each time) or skipped after the first (high memory, cached). Matches
-    // the low_memory flag Rasterizer::new() is already called with in boot.rs.
     pub low_memory: bool,
-    // animatedModelCache/modelCache in Java - shared across all GameObjectDefinitions (static
-    // fields there), so they live on the index rather than per-instance. RefCell since
-    // get_animated_model() is a logically read-only lookup that happens to populate the cache as
-    // a side effect, matching Java's own "get() mutates the LRU" Cache semantics.
+    // Java's animatedModelCache/modelCache are static (shared); they live on the index instead.
     pub animated_model_cache: RefCell<Cache<Model>>,
     pub model_cache: RefCell<Cache<Model>>,
 }
@@ -45,9 +39,7 @@ impl GameObjectDefinitionIndex {
         }
     }
 
-    // Port of GameObjectDefinition.getDefinition(). Java reuses 20 scratch instances in a
-    // round-robin ring as a tiny cache - skipped since it's a pure allocation optimization with
-    // no behavioral effect (every call here just reparses the record fresh).
+    // Java's 20-slot scratch-instance ring buffer (an allocation optimization) is skipped; every call reparses fresh.
     pub fn get_definition(&self, id: i32) -> GameObjectDefinition {
         let Some(&offset) = (id >= 0)
             .then(|| id as usize)
@@ -155,10 +147,7 @@ impl Default for GameObjectDefinition {
 }
 
 impl GameObjectDefinition {
-    // Port of GameObjectDefinition.loadDefinition(). Java writes the opcode-77 branch as a goto
-    // out of an inner do-while(opcode != 77) loop that falls through into the outer loop again -
-    // restructured here as a single loop+match with the same case doing the same extra reads,
-    // which is behaviorally identical without the goto.
+    // Java's goto out of the opcode-77 branch is restructured here as a plain loop+match.
     fn load_definition(&mut self, stream: &mut Buffer, low_memory: bool) {
         let mut explicit_actions: i32 = -1;
         loop {
@@ -322,8 +311,6 @@ impl GameObjectDefinition {
         }
     }
 
-    // Port of GameObjectDefinition.getAnimatedModel() - the mirror-hash cache keying, the
-    // model-type resolution, the recolour/scale/translate/lighting chain, all real.
     pub fn get_animated_model(
         &self,
         index: &GameObjectDefinitionIndex,
@@ -461,9 +448,6 @@ impl GameObjectDefinition {
         Some(animated_model)
     }
 
-    // Port of GameObjectDefinition.getModelAt(). Parameter order matches Java's
-    // getModelAt(type, face, heightBottomLeft, heightBottomRight, heightTopRight, heightTopLeft,
-    // animationId) exactly.
     #[allow(clippy::too_many_arguments)]
     pub fn get_model_at(
         &self,
@@ -503,10 +487,6 @@ impl GameObjectDefinition {
         Some(model)
     }
 
-    // Port of GameObjectDefinition.getChildDefinition(). Real VarBit/varp bit-extraction logic;
-    // the caller currently has no live interface-settings array to pass in (no varp tracking is
-    // wired up yet - see AGENTS.md), so every real caller today would pass an empty slice and
-    // get None back, same observable result as the old stub.
     pub fn get_child_definition(
         &self,
         index: &GameObjectDefinitionIndex,
@@ -539,9 +519,6 @@ impl GameObjectDefinition {
         }
     }
 
-    // Stub - the real passivelyRequestModels() asks the on-demand network fetcher to prefetch
-    // this object's model ids in the background. Only the bulk boot-time on-demand fetch is
-    // ported (boot.rs); there's no live post-boot fetcher to hand ids to (see AGENTS.md), so
-    // this is a no-op.
+    // Stub: no live post-boot on-demand fetcher exists to prefetch models into, so this is a no-op.
     pub fn passively_request_models(&self) {}
 }

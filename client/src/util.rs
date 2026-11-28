@@ -1,7 +1,5 @@
-// The panic hook is process-global, so setting/restoring it concurrently from multiple threads
-// would race and could permanently clobber it (e.g. leaving later, real panics silently
-// swallowed). Callers doing concurrent catch_unwind-based work must wrap all of it in a single
-// call to this.
+// The panic hook is process-global, so concurrent catch_unwind-based work must be wrapped in a
+// single call to this rather than each thread setting/restoring its own hook.
 pub fn with_silent_panics<R>(f: impl FnOnce() -> R) -> R {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -10,9 +8,7 @@ pub fn with_silent_panics<R>(f: impl FnOnce() -> R) -> R {
     result
 }
 
-// Parallel version of load_until_failure: computes every index concurrently (caller must
-// already be inside with_silent_panics), then truncates at the first failure in index order so
-// the kept entries match what the sequential, stop-at-first-failure version would have kept.
+// Computes concurrently, then truncates at the first failure in index order (call inside with_silent_panics).
 pub fn parallel_load_until_failure<T: Send>(
     count: i32,
     f: impl Fn(i32) -> T + Sync,
@@ -28,9 +24,7 @@ pub fn parallel_load_until_failure<T: Send>(
     results
 }
 
-// Below this many items per thread, the cost of spawning a thread (especially when this is
-// called from a thread that's itself one of several already running in parallel, e.g. boot's
-// per-archive loading threads) outweighs what parallelizing the work saves.
+// Below this many items per thread, spawning a thread costs more than it saves.
 const MIN_ITEMS_PER_THREAD: usize = 4;
 
 pub fn parallel_for<R: Send>(count: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {

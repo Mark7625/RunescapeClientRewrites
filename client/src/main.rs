@@ -13,6 +13,7 @@ mod definition;
 mod game_object;
 mod gfx;
 mod item;
+mod menu;
 mod model;
 mod mouse_detection;
 mod net;
@@ -24,7 +25,6 @@ mod rasterizer;
 mod region;
 mod rs_image_producer;
 mod rs_interface;
-mod rs_socket;
 mod scene;
 mod scene_object;
 mod scene_tile;
@@ -60,7 +60,6 @@ use screen::{GameScreen, TitleScreen};
 const WIDTH: i32 = 765;
 const HEIGHT: i32 = 503;
 
-// Matches RSApplet's default delayTime of 20ms (50 ticks/sec).
 const FRAME_INTERVAL: Duration = Duration::from_millis(20);
 
 const LOGIN_HOST: &str = "127.0.0.1";
@@ -69,6 +68,7 @@ const LOGIN_PORT: u16 = 43594;
 struct RenderState {
     cache_dir: std::path::PathBuf,
     config: ClientConfig,
+    low_memory: bool,
     surface: Surface<Rc<Window>, Rc<Window>>,
     drawing_area: DrawingArea,
     boot: Option<BootSequence>,
@@ -79,23 +79,43 @@ struct RenderState {
     pending_username: Option<String>,
     session: Option<Session>,
     idle_ticks: i32,
+    last_click_time: Instant,
+    // Currently inert (no reconnect-on-drop support yet).
+    idle_logout: i32,
+    fps: i32,
+    last_render_instant: Instant,
     last_player_count: usize,
     last_npc_count: usize,
-    // Held-state for the 4 camera-rotate arrow keys (RSApplet.java's keyStatus[1..4]).
+    // Held-state for the 4 camera-rotate arrow keys, tracked individually instead of Java's
+    // full 128-entry keyStatus array.
     arrow_left: bool,
     arrow_right: bool,
     arrow_up: bool,
     arrow_down: bool,
-    // Mirrors App's own cursor_x/cursor_y - kept here too since RenderState::render() (called
-    // both from the normal redraw path and the Windows drag-timer closure) has no other way to
-    // reach the current mouse position each frame (see WorldController::update_cursor_position's
-    // own doc comment on why this needs to be live every frame, not just on click).
+    // Mirrors App's own cursor_x/cursor_y, kept here for render() to read each frame.
     cursor_x: i32,
     cursor_y: i32,
+    // Armed by F9 while in-game; see bench::InGameBench.
+    bench_capture: Option<crate::bench::InGameBench>,
 }
 
 impl RenderState {
     fn render(&mut self) {
+        let now = Instant::now();
+        let elapsed_ms = now
+            .duration_since(self.last_render_instant)
+            .as_millis()
+            .max(1);
+        self.fps = (1000 / elapsed_ms) as i32;
+        self.last_render_instant = now;
+
+        if let Some(capture) = &mut self.bench_capture {
+            if let Some(summary) = capture.record(elapsed_ms) {
+                println!("{summary}");
+                self.bench_capture = None;
+            }
+        }
+
         if let Some(boot) = &mut self.boot {
             match boot.step() {
                 StepOutcome::InProgress { percent, label } => {
@@ -124,12 +144,17 @@ impl RenderState {
             self.update_login();
 
             if let Some(game_screen) = &mut self.game_screen {
-                // Unlike the title screen, the game screen matches Java's persistent-canvas
-                // model: panels only redraw (and get reblitted) when something dirties them, so
-                // the buffer is deliberately never cleared here - see GameScreen::draw.
                 if let Some(session) = &self.session {
                     let mut world = session.world.lock().unwrap();
-                    game_screen.tick(&mut world);
+                    game_screen.sample_mouse(self.cursor_x, self.cursor_y);
+                    game_screen.tick(&mut world, session, self.cursor_x, self.cursor_y);
+                    game_screen.update_camera_moved_packet(
+                        self.arrow_left,
+                        self.arrow_right,
+                        self.arrow_up,
+                        self.arrow_down,
+                        session,
+                    );
                     game_screen.draw(
                         &mut self.drawing_area,
                         &mut world,
@@ -139,9 +164,10 @@ impl RenderState {
                         self.arrow_down,
                         self.cursor_x,
                         self.cursor_y,
+                        session.rights,
+                        self.fps,
+                        session,
                     );
-                    // (cursor_x/cursor_y above are RenderState's own fields, kept in sync with
-                    // App's by window_event's CursorMoved handler.)
                 }
             } else if let Some(title_screen) = &mut self.title_screen {
                 self.drawing_area.clear();
@@ -166,11 +192,44 @@ impl RenderState {
     fn start_login(&mut self, username: String, password: String) {
         self.pending_username = Some(username.clone());
         let (sender, receiver) = mpsc::channel();
+        let low_memory = self.low_memory;
+        let game_assets = self
+            .game_assets
+            .as_mut()
+            .expect("game assets must be loaded before login starts");
+        let censor_data = game_assets.censor_data.clone();
+        let animation_sequences = game_assets.animation_sequences.clone();
+        let uid = game_assets.uid;
+        let item_definition_index = game_assets.item_definition_index.clone();
+        // Taken (not cloned) before the login thread starts, so World is constructed with the
+        // interface tree already in place instead of racing the reader thread to populate it.
+        let rs_interfaces = std::mem::take(&mut game_assets.rs_interfaces);
         std::thread::spawn(move || {
-            let outcome = net::login(LOGIN_HOST, LOGIN_PORT, &username, &password);
+            let outcome = net::login_with_mode(
+                LOGIN_HOST,
+                LOGIN_PORT,
+                &username,
+                &password,
+                false,
+                low_memory,
+                censor_data,
+                animation_sequences,
+                uid,
+                item_definition_index,
+                rs_interfaces,
+            );
             let _ = sender.send(outcome);
         });
         self.login_receiver = Some(receiver);
+    }
+
+    // Sent directly from the click event instead of polled once per tick.
+    fn send_click_packet(&mut self, x: i32, y: i32, right_click: bool) {
+        let Some(session) = &self.session else { return };
+        let now = Instant::now();
+        let time_difference = ((now - self.last_click_time).as_millis() / 50).min(4095) as i32;
+        self.last_click_time = now;
+        session.send_click(time_difference, right_click, x, y);
     }
 
     fn update_login(&mut self) {
@@ -190,19 +249,15 @@ impl RenderState {
                             session.rights, session.flagged
                         );
                         self.idle_ticks = 0;
-                        if let Some(assets) = self.game_assets.as_mut() {
-                            // Moves the already-parsed interface tree into the shared World so
-                            // the network thread's widget-mutating packet handlers (SendString,
-                            // set items, etc.) and GameScreen's draw/animate code operate on the
-                            // same RSInterface tree - see World::rs_interfaces.
-                            let mut world = session.world.lock().unwrap();
-                            world.rs_interfaces = std::mem::take(&mut assets.rs_interfaces);
-                        }
                         self.session = Some(session);
                         if let Some(assets) = self.game_assets.take() {
                             let player_name = self.pending_username.take().unwrap_or_default();
-                            self.game_screen =
-                                Some(GameScreen::new(&self.cache_dir, assets, player_name));
+                            self.game_screen = Some(GameScreen::new(
+                                &self.cache_dir,
+                                assets,
+                                player_name,
+                                self.config.hide_roofs,
+                            ));
                         }
                     }
                     LoginOutcome::Failed { message1, message2 } => {
@@ -218,23 +273,37 @@ impl RenderState {
         let Some(session) = &self.session else { return };
         if !session.is_connected() {
             println!("[net] disconnected");
+            // Reclaim the interface tree before World is dropped - it was moved out of
+            // GameAssets on login, so without this a relogin would start with none at all.
+            let rs_interfaces = std::mem::take(&mut session.world.lock().unwrap().rs_interfaces);
             self.session = None;
-            self.game_screen = None;
+            // The OS MIDI player is alias-keyed, not tied to GameScreen's lifetime, so dropping
+            // it alone wouldn't silence it.
+            if let Some(game_screen) = self.game_screen.take() {
+                game_screen.stop_midi();
+                // GameScreen owns the loaded caches outright, so reclaim them instead of
+                // dropping them - otherwise the next login panics with none left to reuse.
+                let mut assets = game_screen.assets;
+                assets.rs_interfaces = rs_interfaces;
+                self.game_assets = Some(assets);
+            }
             if let Some(title_screen) = &mut self.title_screen {
                 title_screen.login_message_1.clear();
                 title_screen.login_message_2 = "Disconnected from server.".to_string();
                 title_screen.login_screen_state = 0;
+                title_screen.welcome_screen_raised = true;
             }
             return;
         }
 
-        // Matches Client.java: super.idleTime++ ; if > 4500 fire the opcode-202 keepalive and
-        // subtract 500 (not reset to 0) so it can fire again after another ~500 frames of
-        // continued idling.
         self.idle_ticks += 1;
         if self.idle_ticks > 4500 {
             self.idle_ticks -= 500;
+            self.idle_logout = 250;
             session.send_idle_keepalive();
+        }
+        if self.idle_logout > 0 {
+            self.idle_logout -= 1;
         }
         session.tick_keepalive();
 
@@ -275,22 +344,13 @@ impl App {
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attributes = Window::default_attributes()
-            .with_title("Jagex")
-            // Physical, not logical - everything else (softbuffer surface size, cursor hit-test
-            // coordinates, all the fixed pixel rects in title_screen.rs/game_screen.rs) assumes
-            // 1 window pixel == 1 drawing_area pixel. A logical size here would leave the window
-            // larger than our buffer under DPI scaling (e.g. 125%/150%), desyncing clicks from
-            // what's actually drawn.
+            .with_title("317 Runescape")
+            // Physical, not logical - everything else assumes 1 window pixel == 1 drawing_area
+            // pixel, which a logical size would desync under DPI scaling.
             .with_inner_size(winit::dpi::PhysicalSize::new(WIDTH as u32, HEIGHT as u32))
             .with_resizable(false)
-            // `with_resizable(false)` alone only disables edge-dragging (removes WS_THICKFRAME) -
-            // the title bar's maximize button stays clickable, and maximizing changes the actual
-            // window/client size regardless of the fixed WIDTH/HEIGHT buffer this whole renderer
-            // assumes. Nothing here handles WindowEvent::Resized (there's nothing to resize to -
-            // every pixel rect in title_screen.rs/game_screen.rs is hardcoded against WIDTH/HEIGHT,
-            // matching the real Java applet's own fixed-size browser canvas), so disable the
-            // maximize button entirely instead of trying to support a size this port was never
-            // built to handle.
+            // `with_resizable(false)` alone leaves the maximize button clickable, which would
+            // change the window size this fixed-size renderer assumes - disable it too.
             .with_enabled_buttons(WindowButtons::MINIMIZE | WindowButtons::CLOSE)
             .with_window_icon(load_icon());
         let window = Rc::new(event_loop.create_window(attributes).unwrap());
@@ -299,12 +359,20 @@ impl ApplicationHandler for App {
         let surface = Surface::new(&context, window.clone()).unwrap();
         let cache_dir = Path::new("cache").to_path_buf();
         let bench_enabled = std::env::args().any(|arg| arg == "--bench");
-        let boot = BootSequence::new(&cache_dir, bench_enabled);
+        let low_memory = std::env::args().any(|arg| arg == "--lowmem");
         let config = ClientConfig::load(Path::new("config.txt"));
+        let boot = BootSequence::new(
+            &cache_dir,
+            bench_enabled,
+            low_memory,
+            LOGIN_HOST,
+            config.on_demand,
+        );
 
         let state = Rc::new(RefCell::new(RenderState {
             cache_dir,
             config,
+            low_memory,
             surface,
             drawing_area: DrawingArea::new(WIDTH, HEIGHT),
             boot: Some(boot),
@@ -315,6 +383,10 @@ impl ApplicationHandler for App {
             pending_username: None,
             session: None,
             idle_ticks: 0,
+            idle_logout: 0,
+            fps: 0,
+            last_render_instant: Instant::now(),
+            last_click_time: Instant::now(),
             last_player_count: 0,
             last_npc_count: 0,
             arrow_left: false,
@@ -323,6 +395,7 @@ impl ApplicationHandler for App {
             arrow_down: false,
             cursor_x: 0,
             cursor_y: 0,
+            bench_capture: None,
         }));
 
         let render_state = state.clone();
@@ -339,6 +412,25 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            // winit's Focused event is already edge-triggered, unlike Java's awtFocus/
+            // windowFocused polling, so no extra state is needed.
+            WindowEvent::Focused(focused) => {
+                if let Some(state) = &self.state {
+                    let mut state = state.borrow_mut();
+                    if let Some(session) = &state.session {
+                        session.send_window_focus(focused);
+                    }
+                    if !focused {
+                        state.arrow_left = false;
+                        state.arrow_right = false;
+                        state.arrow_up = false;
+                        state.arrow_down = false;
+                        if let Some(game_screen) = &mut state.game_screen {
+                            game_screen.ctrl_held = false;
+                        }
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_x = position.x as i32;
                 self.cursor_y = position.y as i32;
@@ -346,6 +438,18 @@ impl ApplicationHandler for App {
                     let mut state = state.borrow_mut();
                     state.cursor_x = self.cursor_x;
                     state.cursor_y = self.cursor_y;
+                    // winit reports move and drag through the same event.
+                    state.idle_ticks = 0;
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor_x = -1;
+                self.cursor_y = -1;
+                if let Some(state) = &self.state {
+                    let mut state = state.borrow_mut();
+                    state.cursor_x = -1;
+                    state.cursor_y = -1;
+                    state.idle_ticks = 0;
                 }
             }
             WindowEvent::MouseInput {
@@ -357,12 +461,41 @@ impl ApplicationHandler for App {
                     let mut state_ref = state.borrow_mut();
                     let state = &mut *state_ref;
                     state.idle_ticks = 0;
+                    if state.game_screen.is_some() {
+                        state.send_click_packet(self.cursor_x, self.cursor_y, false);
+                    }
                     if let (Some(game_screen), Some(session)) =
                         (&mut state.game_screen, &state.session)
                     {
-                        game_screen.handle_click(self.cursor_x, self.cursor_y, session);
+                        game_screen.left_mouse_held = true;
+                        let mut world = session.world.lock().unwrap();
+                        game_screen.handle_click(self.cursor_x, self.cursor_y, &mut world, session);
                     } else if let Some(title_screen) = &mut state.title_screen {
                         title_screen.handle_click(self.cursor_x, self.cursor_y);
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(state) = &self.state {
+                    let mut state_ref = state.borrow_mut();
+                    let state = &mut *state_ref;
+                    state.idle_ticks = 0;
+                    if let (Some(game_screen), Some(session)) =
+                        (&mut state.game_screen, &state.session)
+                    {
+                        game_screen.left_mouse_held = false;
+                        let mut world = session.world.lock().unwrap();
+                        game_screen.handle_drag_release(
+                            self.cursor_x,
+                            self.cursor_y,
+                            &mut world,
+                            session,
+                            session.rights,
+                        );
                     }
                 }
             }
@@ -373,6 +506,10 @@ impl ApplicationHandler for App {
             } => {
                 if let Some(state) = &self.state {
                     let mut state = state.borrow_mut();
+                    state.idle_ticks = 0;
+                    if state.game_screen.is_some() {
+                        state.send_click_packet(self.cursor_x, self.cursor_y, true);
+                    }
                     if let Some(game_screen) = &mut state.game_screen {
                         game_screen.handle_right_click(self.cursor_x, self.cursor_y);
                     }
@@ -404,6 +541,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
+                if let Some(state) = &self.state {
+                    state.borrow_mut().idle_ticks = 0;
+                }
                 if let Key::Named(named) = &event.logical_key {
                     if matches!(
                         named,
@@ -422,6 +562,21 @@ impl ApplicationHandler for App {
                                 _ => {}
                             }
                         }
+                    } else if *named == NamedKey::F9 && pressed {
+                        if let Some(state) = &self.state {
+                            let mut state = state.borrow_mut();
+                            if state.game_screen.is_some() && state.bench_capture.is_none() {
+                                println!("[bench] capturing 50 in-game frames...");
+                                state.bench_capture = Some(crate::bench::InGameBench::new(50));
+                            }
+                        }
+                    } else if *named == NamedKey::Control {
+                        if let Some(state) = &self.state {
+                            let mut state = state.borrow_mut();
+                            if let Some(game_screen) = &mut state.game_screen {
+                                game_screen.ctrl_held = pressed;
+                            }
+                        }
                     }
                 }
                 if pressed {
@@ -430,7 +585,6 @@ impl ApplicationHandler for App {
                     {
                         if let Some(state) = &self.state {
                             let mut state = state.borrow_mut();
-                            state.idle_ticks = 0;
                             let state = &mut *state;
                             if let Some(game_screen) = &mut state.game_screen {
                                 if let Some(session) = &state.session {
@@ -454,9 +608,7 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // boot.step() only does one stage of work per call, so while it's running there's no
-        // reason to wait out the normal UI frame interval between calls - drive it as fast as
-        // the stages themselves run, then drop back to paced redraws once it's done.
+        // Drive boot.step() as fast as its stages run rather than at the normal frame interval.
         let booting = self
             .state
             .as_ref()
@@ -490,9 +642,26 @@ fn load_icon() -> Option<Icon> {
 fn key_to_character(key: &Key, text: Option<&str>) -> Option<i32> {
     match key {
         Key::Named(NamedKey::Backspace) => Some(8),
+        Key::Named(NamedKey::Delete) => Some(8),
         Key::Named(NamedKey::Tab) => Some(9),
         Key::Named(NamedKey::Enter) => Some(10),
         Key::Named(NamedKey::Space) => Some(32),
+        Key::Named(NamedKey::Home) => Some(1000),
+        Key::Named(NamedKey::End) => Some(1001),
+        Key::Named(NamedKey::PageUp) => Some(1002),
+        Key::Named(NamedKey::PageDown) => Some(1003),
+        Key::Named(NamedKey::F1) => Some(1008),
+        Key::Named(NamedKey::F2) => Some(1009),
+        Key::Named(NamedKey::F3) => Some(1010),
+        Key::Named(NamedKey::F4) => Some(1011),
+        Key::Named(NamedKey::F5) => Some(1012),
+        Key::Named(NamedKey::F6) => Some(1013),
+        Key::Named(NamedKey::F7) => Some(1014),
+        Key::Named(NamedKey::F8) => Some(1015),
+        Key::Named(NamedKey::F9) => Some(1016),
+        Key::Named(NamedKey::F10) => Some(1017),
+        Key::Named(NamedKey::F11) => Some(1018),
+        Key::Named(NamedKey::F12) => Some(1019),
         Key::Character(_) => text.and_then(|t| t.chars().next()).map(|c| c as i32),
         _ => None,
     }
@@ -526,18 +695,8 @@ mod platform {
         static ORIGINAL_WNDPROC: Cell<isize> = const { Cell::new(0) };
     }
 
-    // On Windows, dragging/resizing a window enters a modal loop inside DefWindowProc that
-    // blocks winit's normal event loop (and even its with_msg_hook, which only sees messages
-    // pumped by winit's own outer loop) until the drag ends. A WM_TIMER still reaches the
-    // window procedure inside that modal loop, so we subclass the window to render directly
-    // from WM_TIMER, forwarding everything else to winit's original procedure.
-    //
-    // The timer itself is only armed between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE (i.e. only
-    // for the duration of an actual drag/resize) - it used to be armed unconditionally for the
-    // window's entire lifetime, which left it running in parallel with winit's own ~20ms
-    // FRAME_INTERVAL pacing during ordinary (non-dragging) play. Both timers independently
-    // triggered `render()` (and so `GameScreen::tick()`), driving the game-logic rate at close
-    // to double the intended ~50Hz - the cause of animations/ticks running too fast.
+    // Windows blocks winit's event loop during a drag/resize modal loop, but a WM_TIMER still
+    // fires inside it - subclass the window to render from WM_TIMER during drag/resize only.
     pub fn install_drag_timer(window: &Window, redraw: Rc<RefCell<dyn FnMut()>>) {
         let Ok(handle) = window.window_handle() else {
             return;

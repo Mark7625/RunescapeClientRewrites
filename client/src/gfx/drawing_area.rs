@@ -29,10 +29,7 @@ impl DrawingArea {
         fb
     }
 
-    // Rust-only: wraps an already-allocated pixel buffer (e.g. a Sprite's own `pixels`) as a
-    // DrawingArea so IndexedImage::draw() etc. can target it, matching Java's
-    // Sprite.initDrawingArea() making the Sprite itself the active raster - without copying the
-    // buffer like `new()` would.
+    // Rust-only: wraps an existing pixel buffer as a DrawingArea instead of allocating a new one.
     pub fn from_pixels(width: i32, height: i32, pixels: Vec<i32>) -> Self {
         let mut fb = DrawingArea {
             pixels,
@@ -252,8 +249,6 @@ impl DrawingArea {
         }
     }
 
-    // Port of RSImageProducer.drawGraphics - a raw pixel blit of this (smaller) DrawingArea onto
-    // a destination DrawingArea at a fixed offset, standing in for AWT's Graphics.drawImage.
     pub fn blit_onto(&self, target: &mut DrawingArea, dest_x: i32, dest_y: i32) {
         for y in 0..self.height {
             let ty = dest_y + y;
@@ -295,11 +290,6 @@ impl DrawingArea {
         }
     }
 
-    // Java's method340 - an alpha-blended horizontal border segment, functionally the same blend
-    // as draw_horizontal_line_alpha but with its own parameter order (colour first) and a
-    // y-bounds check against top_y/bottom_y instead of top_x/bottom_x on the row argument -
-    // ported as its own method rather than unified, matching the two genuinely-separate methods
-    // Java has here.
     fn draw_horizontal_border_segment_alpha(
         &mut self,
         colour: i32,
@@ -335,7 +325,6 @@ impl DrawingArea {
         }
     }
 
-    // Java's method342 - the vertical counterpart to draw_horizontal_border_segment_alpha above.
     fn draw_vertical_border_segment_alpha(
         &mut self,
         colour: i32,

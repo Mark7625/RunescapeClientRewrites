@@ -75,10 +75,6 @@ impl IdentityKit {
         }
     }
 
-    // Port of IdentityKit.getBodyModel(), including the real multi-model merge via
-    // Model::new_merged (Java's `new Model(count, models)`). The `?` on the single-model
-    // shortcut avoids replicating the NPE Java's own unchecked `models[0]` access would hit if
-    // Model::getModel() returned null there.
     pub fn get_body_model(&self) -> Option<Model> {
         let ids = self.model_ids.as_ref()?;
         let models: Vec<Option<Model>> = ids.iter().map(|&id| Model::get_model(id)).collect();
@@ -102,10 +98,6 @@ impl IdentityKit {
             .all(|&id| id == -1 || Model::is_cached(id))
     }
 
-    // Port of IdentityKit.getHeadModel(). Java only resolves the headModelIds slots that aren't
-    // -1 (modelCount shrinks to skip them), then always merges via Model's multi-model
-    // constructor regardless of how many that leaves - no single-model shortcut, unlike
-    // get_body_model() above.
     pub fn get_head_model(&self) -> Option<Model> {
         let models: Vec<Option<Model>> = self
             .head_model_ids

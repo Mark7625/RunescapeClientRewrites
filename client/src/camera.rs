@@ -1,10 +1,5 @@
-// Port of Client.java's real in-game camera: setCameraPosition/setStandardCameraPosition.
-// Not ported: idle-wobble randomisation, CS2 camera shake/cutscenes. Scroll-wheel zoom (`zoom`
-// below) doesn't exist in the original either - it's a Rust-only QoL addition, see `zoom`'s doc.
 pub struct Camera {
     pub camera_position_x: i32,
-    // Despite the names, cameraPositionY holds map-plane position and cameraPositionZ holds
-    // altitude - the reverse of what they suggest (see WorldController::render_plain_tile).
     pub camera_position_y: i32,
     pub camera_position_z: i32,
     pub camera_vertical_rotation: i32,
@@ -18,9 +13,15 @@ pub struct Camera {
     current_camera_position_v: i32,
     secondary_camera_vertical: i32,
 
-    // Rust-only QoL addition (see GameScreen::handle_mouse_wheel and client/config.txt's
-    // world_scroll_zoom) - added straight onto the pitch-based camera distance set_camera_position
-    // already computes, since this client has no separate zoom input of its own.
+    camera_randomisation_h: i32,
+    camera_randomisation_v: i32,
+    camera_randomisation_a: i32,
+    next_camera_randomisation_h: i32,
+    next_camera_randomisation_v: i32,
+    next_camera_randomisation_a: i32,
+    camera_randomisation_counter: i32,
+
+    // Rust-only QoL addition, not part of the original client (see GameScreen::handle_mouse_wheel).
     pub zoom: i32,
 }
 
@@ -39,6 +40,13 @@ impl Default for Camera {
             current_camera_position_h: 0,
             current_camera_position_v: 0,
             secondary_camera_vertical: 0,
+            camera_randomisation_h: 0,
+            camera_randomisation_v: 0,
+            camera_randomisation_a: 0,
+            next_camera_randomisation_h: 2,
+            next_camera_randomisation_v: 2,
+            next_camera_randomisation_a: 1,
+            camera_randomisation_counter: 0,
             zoom: 0,
         }
     }
@@ -49,10 +57,15 @@ impl Camera {
         Self::default()
     }
 
-    // Port of Client.setCameraPosition(x,y,z,horizontal,vertical) - orbits the eye around pivot
-    // (x,y,z) at yaw `horizontal`/pitch `vertical`; distance from the pivot grows linearly with
-    // pitch (600 + vertical*3), plus `zoom` (see its doc comment - not part of the original
-    // formula).
+    pub fn camera_vertical(&self) -> i32 {
+        self.camera_vertical
+    }
+
+    pub fn camera_horizontal(&self) -> i32 {
+        self.camera_horizontal
+    }
+
+    // `zoom` is added to the distance here - not part of the original formula.
     #[allow(clippy::too_many_arguments)]
     pub fn set_camera_position(
         &mut self,
@@ -90,9 +103,6 @@ impl Camera {
         self.camera_horizontal_rotation = horizontal;
     }
 
-    // Port of Client.setStandardCameraPosition() - eases the camera's pivot toward the local
-    // player's position and its yaw/pitch toward whatever the arrow keys are pushing, then
-    // computes a terrain-height-based minimum pitch so the camera doesn't dip into hills.
     #[allow(clippy::too_many_arguments)]
     pub fn set_standard_camera_position(
         &mut self,
@@ -106,8 +116,8 @@ impl Camera {
         key_up: bool,
         key_down: bool,
     ) {
-        let x = player_x;
-        let y = player_y;
+        let x = player_x + self.camera_randomisation_h;
+        let y = player_y + self.camera_randomisation_v;
         if self.current_camera_position_h - x < -500
             || self.current_camera_position_h - x > 500
             || self.current_camera_position_v - y < -500
@@ -187,9 +197,41 @@ impl Camera {
         }
     }
 
-    // Port of the camera-eye-position recompute inside Client.renderGameView() (the
-    // setCameraPosition call site), minus the scripted per-channel jitter (customCameraActive) -
-    // out of scope, no CS2 camera scripting exists in this port.
+    pub fn update_afk_wobble(&mut self) {
+        self.camera_randomisation_counter += 1;
+        if self.camera_randomisation_counter > 500 {
+            self.camera_randomisation_counter = 0;
+            let kind = (crate::rand_util::rand_f64() * 8.0) as i32;
+            if kind & 1 == 1 {
+                self.camera_randomisation_h += self.next_camera_randomisation_h;
+            }
+            if kind & 2 == 2 {
+                self.camera_randomisation_v += self.next_camera_randomisation_v;
+            }
+            if kind & 4 == 4 {
+                self.camera_randomisation_a += self.next_camera_randomisation_a;
+            }
+        }
+        if self.camera_randomisation_h < -50 {
+            self.next_camera_randomisation_h = 2;
+        }
+        if self.camera_randomisation_h > 50 {
+            self.next_camera_randomisation_h = -2;
+        }
+        if self.camera_randomisation_v < -55 {
+            self.next_camera_randomisation_v = 2;
+        }
+        if self.camera_randomisation_v > 55 {
+            self.next_camera_randomisation_v = -2;
+        }
+        if self.camera_randomisation_a < -40 {
+            self.next_camera_randomisation_a = 1;
+        }
+        if self.camera_randomisation_a > 40 {
+            self.next_camera_randomisation_a = -1;
+        }
+    }
+
     pub fn update_eye_position(
         &mut self,
         sine: &[i32],
@@ -197,12 +239,17 @@ impl Camera {
         plane: i32,
         render_rule_flags: &[Vec<Vec<i32>>],
         vertex_heights: &[Vec<Vec<i32>>],
+        custom_camera_active_4: bool,
+        camera_amplitude_4: i32,
     ) {
         let mut vertical = self.camera_vertical;
         if self.secondary_camera_vertical / 256 > vertical {
             vertical = self.secondary_camera_vertical / 256;
         }
-        let horizontal = self.camera_horizontal;
+        if custom_camera_active_4 && camera_amplitude_4 + 128 > vertical {
+            vertical = camera_amplitude_4 + 128;
+        }
+        let horizontal = (self.camera_horizontal + self.camera_randomisation_a) & 0x7ff;
         let pivot_z = get_floor_draw_height(
             plane,
             self.current_camera_position_v,
@@ -222,8 +269,163 @@ impl Camera {
     }
 }
 
-// Port of Client.getFloorDrawHeight(z,y,x) - bilinear interpolation of the 4 surrounding
-// vertex heights at a sub-tile-precision world point.
+pub(crate) fn get_camera_plane_cutscene(
+    plane: i32,
+    camera_position_x: i32,
+    camera_position_y: i32,
+    camera_position_z: i32,
+    render_rule_flags: &[Vec<Vec<i32>>],
+    vertex_heights: &[Vec<Vec<i32>>],
+) -> i32 {
+    let terrain_draw_height = get_floor_draw_height(
+        plane,
+        camera_position_y,
+        camera_position_x,
+        render_rule_flags,
+        vertex_heights,
+    );
+    let camera_tile_x = camera_position_x >> 7;
+    let camera_tile_y = camera_position_y >> 7;
+    // See get_world_draw_plane's own comment on why this needs a bounds guard Java's never did.
+    let roof_visible = (0..104).contains(&camera_tile_x)
+        && (0..104).contains(&camera_tile_y)
+        && (render_rule_flags[plane as usize][camera_tile_x as usize][camera_tile_y as usize] & 4)
+            != 0;
+    if terrain_draw_height - camera_position_z < 800 && roof_visible {
+        plane
+    } else {
+        3
+    }
+}
+
+pub(crate) fn get_world_draw_plane(
+    plane: i32,
+    camera_position_x: i32,
+    camera_position_y: i32,
+    camera_vertical_rotation: i32,
+    player_x: i32,
+    player_y: i32,
+    render_rule_flags: &[Vec<Vec<i32>>],
+) -> i32 {
+    // Java's tileFlags lookup here has no bounds guard; this port's scroll-wheel zoom can push
+    // the camera tile out of range, so add one.
+    let visible = |x: i32, y: i32| {
+        (0..104).contains(&x)
+            && (0..104).contains(&y)
+            && render_rule_flags[plane as usize][x as usize][y as usize] & 4 != 0
+    };
+    let mut world_draw_plane = 3;
+    if camera_vertical_rotation < 310 {
+        let mut camera_x = camera_position_x >> 7;
+        let mut camera_y = camera_position_y >> 7;
+        let player_tile_x = player_x >> 7;
+        let player_tile_y = player_y >> 7;
+        if visible(camera_x, camera_y) {
+            world_draw_plane = plane;
+        }
+        let dx = (player_tile_x - camera_x).abs();
+        let dy = (player_tile_y - camera_y).abs();
+        if dx > dy {
+            let unknown1 = (dy * 65536) / dx.max(1);
+            let mut unknown2 = 32768;
+            while camera_x != player_tile_x {
+                if camera_x < player_tile_x {
+                    camera_x += 1;
+                } else if camera_x > player_tile_x {
+                    camera_x -= 1;
+                }
+                if visible(camera_x, camera_y) {
+                    world_draw_plane = plane;
+                }
+                unknown2 += unknown1;
+                if unknown2 >= 65536 {
+                    unknown2 -= 65536;
+                    if camera_y < player_tile_y {
+                        camera_y += 1;
+                    } else if camera_y > player_tile_y {
+                        camera_y -= 1;
+                    }
+                    if visible(camera_x, camera_y) {
+                        world_draw_plane = plane;
+                    }
+                }
+            }
+        } else {
+            let unknown1 = (dx * 65536) / dy.max(1);
+            let mut unknown2 = 32768;
+            while camera_y != player_tile_y {
+                if camera_y < player_tile_y {
+                    camera_y += 1;
+                } else if camera_y > player_tile_y {
+                    camera_y -= 1;
+                }
+                if visible(camera_x, camera_y) {
+                    world_draw_plane = plane;
+                }
+                unknown2 += unknown1;
+                if unknown2 >= 65536 {
+                    unknown2 -= 65536;
+                    if camera_x < player_tile_x {
+                        camera_x += 1;
+                    } else if camera_x > player_tile_x {
+                        camera_x -= 1;
+                    }
+                    if visible(camera_x, camera_y) {
+                        world_draw_plane = plane;
+                    }
+                }
+            }
+        }
+    }
+    if visible(player_x >> 7, player_y >> 7) {
+        world_draw_plane = plane;
+    }
+    world_draw_plane
+}
+
+// Returns None everywhere Java would leave spriteDrawX/Y at their -1 sentinel.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn calculate_screen_position(
+    plane: i32,
+    mut x: i32,
+    height: i32,
+    mut y: i32,
+    camera_position_x: i32,
+    camera_position_y: i32,
+    camera_position_z: i32,
+    camera_vertical_rotation: i32,
+    camera_horizontal_rotation: i32,
+    centre_x: i32,
+    centre_y: i32,
+    sine: &[i32],
+    cosine: &[i32],
+    render_rule_flags: &[Vec<Vec<i32>>],
+    vertex_heights: &[Vec<Vec<i32>>],
+) -> Option<(i32, i32)> {
+    if x < 128 || y < 128 || x > 13056 || y > 13056 {
+        return None;
+    }
+    let mut z = get_floor_draw_height(plane, y, x, render_rule_flags, vertex_heights) - height;
+    x -= camera_position_x;
+    z -= camera_position_z;
+    y -= camera_position_y;
+    let sine_horizontal = sine[camera_vertical_rotation as usize];
+    let cosine_horizontal = cosine[camera_vertical_rotation as usize];
+    let sine_vertical = sine[camera_horizontal_rotation as usize];
+    let cosine_vertical = cosine[camera_horizontal_rotation as usize];
+    let mut temp = (y * sine_vertical + x * cosine_vertical) >> 16;
+    y = (y * cosine_vertical - x * sine_vertical) >> 16;
+    x = temp;
+    temp = (z * cosine_horizontal - y * sine_horizontal) >> 16;
+    y = (z * sine_horizontal + y * cosine_horizontal) >> 16;
+    z = temp;
+    if y >= 50 {
+        Some((centre_x + (x << 9) / y, centre_y + (z << 9) / y))
+    } else {
+        None
+    }
+}
+
 pub(crate) fn get_floor_draw_height(
     z: i32,
     y: i32,

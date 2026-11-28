@@ -1,4 +1,5 @@
 use crate::cache::buffer::Buffer;
+use crate::censor::CensorData;
 use crate::projectile::Projectile;
 use crate::rs_interface::RSInterface;
 use crate::stationary_graphic::StationaryGraphic;
@@ -10,11 +11,7 @@ const MAX_ENTITY_COUNT: usize = 2048;
 pub(crate) const LOCAL_PLAYER_ID: usize = 2047;
 const MAX_NPC_COUNT: usize = 16384;
 
-// Opcode 117's raw fields, pre-floor-height-resolution - Java constructs the real Projectile
-// synchronously inside the packet handler (Client.getFloorDrawHeight just reads Client's own
-// fields there), but this port's floor-height lookup needs Region data (render_rule_flags/
-// vertex_heights) that only GameScreen holds, not World/the packet-reader thread. GameScreen's
-// tick() drains these each cycle and does the real construction + trackTarget call.
+// Raw fields; floor-height resolution deferred to GameScreen::tick (needs Region data).
 pub struct PendingProjectile {
     pub x: i32,
     pub y: i32,
@@ -31,7 +28,7 @@ pub struct PendingProjectile {
     pub plane: i32,
 }
 
-// Opcode 4's raw fields, pre-floor-height-resolution - same reasoning as PendingProjectile above.
+// Raw fields, pre-floor-height-resolution (see PendingProjectile above).
 pub struct PendingStationaryGraphic {
     pub x: i32,
     pub y: i32,
@@ -41,11 +38,7 @@ pub struct PendingStationaryGraphic {
     pub plane: i32,
 }
 
-// Opcodes 151 (add)/101 (remove)'s raw `createObjectSpawnRequest` args - Java calls that
-// synchronously from the packet handler (it only touches WorldController hash/config getters,
-// no floor-height lookup), but this port's GameObjectSpawnRequest queue lives on GameScreen (it
-// needs WorldController/CollisionMap/Region together to actually spawn/despawn an object later -
-// see GameScreen::spawn_game_objects), which World/the packet-reader thread can't reach either.
+// Raw spawn/remove args; resolved later by GameScreen::spawn_game_objects (needs CollisionMap/Region).
 pub struct PendingObjectSpawn {
     pub delay_until_respawn: i32,
     pub id2: i32,
@@ -58,10 +51,7 @@ pub struct PendingObjectSpawn {
     pub delay_until_spawn: i32,
 }
 
-// Opcode 147's raw fields, pre-GameObjectDefinition-model-resolution - the "model != null" gate
-// in Java's handler needs GameObjectDefinition::getModelAt (tile vertex heights), which needs
-// Region data only GameScreen holds, so the whole handler (both the object-spawn-request half and
-// the player-field-write half, which only take effect together when model != null) is deferred.
+// Raw fields; deferred to GameScreen (needs GameObjectDefinition model resolution).
 pub struct PendingModifiedAppearance {
     pub x: i32,
     pub y: i32,
@@ -79,10 +69,8 @@ pub struct PendingModifiedAppearance {
     pub plane: i32,
 }
 
-// Opcode 160's raw fields (standalone and via parseGroupPacket) - resolving the in-place
-// model/animation swap onto an existing Wall/WallDecoration/InteractiveObject/GroundDecoration
-// needs Region's vertex heights plus GameObjectDefinitionIndex/AnimationSequence data, same
-// "World/the packet-reader thread can't reach Region" reasoning as every other Pending* struct.
+// Raw fields; deferred to GameScreen (needs Region vertex heights plus
+// GameObjectDefinitionIndex/AnimationSequence data).
 pub struct PendingAnimateObject {
     pub x: i32,
     pub y: i32,
@@ -93,24 +81,35 @@ pub struct PendingAnimateObject {
     pub animation_id: i32,
 }
 
-// Opcodes 196/253's resolved chat line, pre-filtered against the ignore list/dedupe ring buffer
-// (both pure World-local state) - still deferred since pushing it into the visible chat log is
-// GameScreen::push_message's job (see GameScreen::tick()).
 pub struct PendingChatMessage {
     pub text: String,
     pub type_: i32,
     pub name: Option<String>,
 }
 
-// Returned by World::handle_dialog_character when Enter closes the amount/name dialog with real
-// input - the caller sends the matching outgoing packet (see Session::send_bank_amount/
-// send_name_input).
 pub enum DialogAction {
     SendBankAmount(i32),
     SendNameInput(i64),
 }
 
+pub enum FriendsListAction {
+    AddFriend(i64),
+    DeleteFriend(i64),
+    SendPrivateMessage(i64, String),
+    AddIgnore(i64),
+    DeleteIgnore(i64),
+}
+
 pub struct World {
+    // Needed here, not just GameScreen - opcode 196's chat text is censored at decode time.
+    censor_data: CensorData,
+
+    // Needed here, not just GameScreen - move_()/set_pos() clear animations at decode time.
+    animation_sequences: Vec<crate::definition::AnimationSequence>,
+
+    // Needed here, not just GameScreen - opcode 246 reads item model rotation/zoom at decode time.
+    item_definition_index: crate::definition::ItemDefinitionIndex,
+
     pub tick: i32,
     pub plane: i32,
 
@@ -128,9 +127,6 @@ pub struct World {
     actors_to_update_ids: Vec<i32>,
     actors_to_update_count: usize,
 
-    // Interface/UI state set by incoming packets (opcodes 71/99/142/164/208/218/248) - read and
-    // mirrored into GameScreen's own copies once per frame (see GameScreen::tick), the same way
-    // player/NPC positions are. -1 matches Java's "nothing assigned" sentinel for all of these.
     pub tab_interface_ids: [i32; 14],
     pub inventory_overlay_interface_id: i32,
     pub chatbox_interface_id: i32,
@@ -141,82 +137,57 @@ pub struct World {
     pub current_tab_id: i32,
     pub flashing_sidebar: i32,
 
-    // The same RSInterface tree GameAssets built at boot - moved here once login succeeds (see
-    // main.rs's update_login) so that widget-mutating packet handlers below (SendString, set
-    // items, scroll position, etc.) and GameScreen's draw/animate code both operate on the one
-    // shared tree, matching Java's single static RSInterface.cache array.
+    // Set when a text-only update touches a widget already showing, which the tab_interface_ids
+    // diff wouldn't otherwise catch.
+    pub tab_text_redraw_pending: bool,
+
+    // Passed in at construction (not moved in after) so the reader thread never sees it empty.
     pub rs_interfaces: Vec<RSInterface>,
 
-    // Opcode 73's regionX/regionY (8-tile-sector units). region_dirty is set only when the
-    // region actually changed, and cleared by whatever drives region loading (see GameScreen).
+    // region_dirty is cleared externally by whatever drives region loading.
     pub region_x: i32,
     pub region_y: i32,
     pub region_dirty: bool,
 
-    // Opcode 241's constructMapTiles[z][x][y] (-1 or a packed 26-bit source-tile reference) and
-    // the loadGeneratedMap flag it sets - read by GameScreen::load_region to pick the instanced
-    // (construct-map) region-build path instead of the normal one.
     pub construct_map_tiles: Vec<Vec<Vec<i32>>>,
     pub load_generated_map: bool,
 
-    // Java's groundArray[plane][x][y] (a DoubleEndedQueue of Item per tile) - a plain per-tile
-    // Vec<(item_id, item_count)> instead, in the same front-to-back order Java's queue would
-    // iterate. Feeds both the minimap's ground-item dot (presence only) and
-    // GameScreen::spawn_ground_item's real value-sorted top-3-items selection (the 3D
-    // GroundItemTile render - see scene.rs's add_ground_item_tile). Doesn't yet replicate
-    // Client.java's local-grid shift when the loaded region's base changes without a full reload
-    // (lines ~5026-5038) - items can go stale/misplaced across such a boundary cross, same class
-    // of simplification as elsewhere in this port.
+    // Doesn't replicate Java's local-grid shift when the region base changes without a full
+    // reload; items can go stale across that boundary.
     pub ground_items: Vec<Vec<Vec<Vec<(i32, i32)>>>>,
 
-    // Tiles (plane-relative x/y) whose ground_items changed since the last GameScreen::tick() -
-    // drained there to call spawn_ground_item once per affected tile, mirroring every opcode
-    // handler below calling Client.spawnGroundItem(x, y) directly (deferred since resolving a
-    // GroundItemTile needs Region's floor-height data, which only GameScreen holds - see
-    // PendingProjectile's own comment on the same split).
     pub ground_item_dirty: Vec<(i32, i32)>,
 
-    // Opcode 254's hintIconType/NpcId/PlayerId/X/Y - only the fields Minimap.drawTarget needs
-    // (the flashing quest/NPC/player marker). hintIconDrawTileX/Y/DrawHeight (the 3D in-world
-    // pointer graphic's nudge/height) aren't tracked since nothing renders that yet.
     pub hint_icon_type: i32,
     pub hint_icon_npc_id: i32,
     pub hint_icon_player_id: i32,
     pub hint_icon_x: i32,
     pub hint_icon_y: i32,
+    pub hint_icon_draw_tile_x: i32,
+    pub hint_icon_draw_tile_y: i32,
+    pub hint_icon_draw_height: i32,
 
-    // Java's friendsListAsLongs/friendsWorldIds (opcode 50), as name_hash/world_id pairs - only
-    // the minimap's friend-dot check (Minimap.updateImageProducer) needs these so far; the
-    // friends-list UI tab itself isn't ported.
     pub friends: Vec<(i64, i32)>,
 
-    // Java's projectileQueue/stationaryGraphicQueue (DoubleEndedQueue) - plain Vecs instead, same
-    // "Java's reused scratch/linked structure becomes a growable Vec" simplification used
-    // throughout this port. pending_* hold opcode 117/4's raw fields until GameScreen::tick() can
-    // resolve them with real Region floor-height data (see PendingProjectile's own comment).
     pub projectiles: Vec<Projectile>,
     pub stationary_graphics: Vec<StationaryGraphic>,
     pub pending_projectiles: Vec<PendingProjectile>,
     pub pending_stationary_graphics: Vec<PendingStationaryGraphic>,
 
-    // Opcodes 151/101/147's raw fields - see PendingObjectSpawn/PendingModifiedAppearance's own
-    // comments on why resolving these needs deferring to GameScreen.
     pub pending_object_spawns: Vec<PendingObjectSpawn>,
     pub pending_modified_appearances: Vec<PendingModifiedAppearance>,
 
-    // Opcodes 27/187 - Client.messagePromptRaised/inputDialogState/amountOrNameInput. No
-    // name/amount-input dialog exists to render these yet (see AGENTS.md), so these are real,
-    // faithfully-written fields with no consumer yet, same tier as hint_icon_type originally was.
+    // No name/amount-input dialog renders these yet, so they have no consumer.
     pub message_prompt_raised: bool,
     pub input_dialog_state: i32,
     pub amount_or_name_input: String,
 
-    // Opcodes 35/107 - Client.customCameraActive/cameraJitter/cameraAmplitude/cameraFrequency/
-    // cutsceneActive. Drives GameScreen::draw()'s per-channel jitter loop (renderGameView's
-    // unconditional `for (i=0;i<5;i++) if (customCameraActive[i])` block) and
-    // GameScreen::update_cutscene_camera's easing - unknown_camera_variable is incremented once
-    // per tick regardless of whether any channel is active, matching Java's own unconditional
-    // `unknownCameraVariable[camera]++` loop.
+    // menuAction 639's prompt; no consumer yet, same as above.
+    pub prompt_input: String,
+    pub friends_list_action: i32,
+    pub private_message_target: i64,
+    pub chatbox_input_needed_string: Option<String>,
+
     pub custom_camera_active: [bool; 5],
     pub camera_jitter: [i32; 5],
     pub camera_amplitude: [i32; 5],
@@ -224,78 +195,54 @@ pub struct World {
     pub unknown_camera_variable: [i32; 5],
     pub cutscene_active: bool,
 
-    // Opcodes 36/68/87 - Client.interfaceSettings/defaultSettings (sized 2000, matching Java).
-    // Real consumer: GameScreen::parse_interface_opcode's opcodes 5/7/13/14 (and opcode 14's
-    // VarBit bit-extraction), which drives both interface_is_active's conditional visibility and
-    // the %1-%5 interface text substitution.
     pub interface_settings: Vec<i32>,
     pub default_settings: Vec<i32>,
+    // bool is whether the triggering opcode also sets redrawTab/redrawChatbox.
+    pub changed_interface_settings: Vec<(usize, bool)>,
 
-    // Opcodes 60/64/85 - Client.playerPositionX/Y. Every group-sub-opcode above (44/84/101/105/
-    //117/147/151/156/160/215) already recomputes its own local position fresh from
-    // `local_player().x >> 7` instead of reading a cached field, so nothing in this port actually
-    // consumes these - kept only for Client.java field parity.
+    // Unused elsewhere in this port (every sub-opcode recomputes its own position fresh); kept
+    // only for Java field parity.
     pub player_position_x: i32,
     pub player_position_y: i32,
 
-    // Opcode 64's un-stall-pending-respawn half - needs GameScreen's spawn_object_list (see
-    // PendingObjectSpawn's own comment on why Region/GameScreen-dependent work is deferred).
-    // Holds (x0, y0, plane) origins of the local 8x8 box to clear.
+    // Holds (x0, y0, plane) origins of the local 8x8 box to clear; resolved later by
+    // GameScreen's spawn_object_list.
     pub pending_region_clears: Vec<(i32, i32, i32)>,
 
-    // Opcode 61
     pub multi_combat_zone: bool,
 
-    // Opcodes 74/121 - Client.currentSong/nextSong/prevSong/songChanging. Java's side effect past
-    // the field writes is an OnDemandFetcher.request(2, ...) call - this port's OnDemandFetcher
-    // has no live caller at all (boot.rs does a one-shot bulk fetch instead), so that part is
-    // skipped, matching the rest of this port's "no ongoing on-demand connection" status.
+    pub in_tutorial: i32,
+
+    pub display_fps_and_memory: bool,
+
     pub current_song: i32,
     pub next_song: i32,
     pub prev_song: i32,
     pub song_changing: bool,
+    pub music_enabled: bool,
+    pub effects_enabled: bool,
 
-    // Opcode 78 - Client.destinationX. Inert: no click-to-walk/doWalkTo pathfinding exists to read
-    // a destination from yet (see AGENTS.md).
     pub destination_x: i32,
+    pub destination_y: i32,
 
-    // Opcode 104 - Client.playerActionText/playerActionUnpinned (right-click menu labels 1-5). No
-    // right-click menu renderer exists yet to read these.
     pub player_action_text: [Option<String>; 5],
     pub player_action_unpinned: [bool; 5],
 
-    // Opcodes 105/174 - Client.trackIds/trackLoop/trackDelay/trackCount (queued sound-effect
-    // playback). No audio-output mixer consumes this queue yet (see AGENTS.md's audio scope note).
     pub track_ids: Vec<i32>,
     pub track_loop: Vec<i32>,
     pub track_delay: Vec<i32>,
     pub track_count: usize,
 
-    // Opcode 110 - Client.playerEnergy (run/special energy bar). Read by
-    // GameScreen::parse_interface_opcode's opcode 11 (any interface text with a `%N` placeholder
-    // scripted to show it - e.g. the run-energy tab - resolves to the real value).
     pub player_energy: i32,
 
-    // Opcode 114 - Client.systemUpdateTime (forced-disconnect countdown).
     pub system_update_time: i32,
 
-    // Opcode 134 - Client.skillExperience/skillLevel/skillMaxLevel, sized to Skills::SKILLS_COUNT.
-    // skillMaxLevel is recomputed from EXPERIENCE_TABLE every update, matching Java exactly (not
-    // just bumped on a level-up). Read by GameScreen::parse_interface_opcode's opcodes 1/2/3/6/9
-    // (skill level/max level/experience lookups feeding the stats tab's %N placeholders).
     pub skill_experience: [i32; crate::skills::SKILLS_COUNT],
     pub skill_level: [i32; crate::skills::SKILLS_COUNT],
     pub skill_max_level: [i32; crate::skills::SKILLS_COUNT],
 
-    // Opcode 160's raw fields - see PendingAnimateObject's own comment.
     pub pending_animate_objects: Vec<PendingAnimateObject>,
 
-    // Opcode 166 - Client.anInt1098/1099/1100/1101/1102: the cutscene camera's *position*
-    // target tile/height-offset, plus the ease speed/progress `setCutsceneCamera()` (ported as
-    // GameScreen::update_cutscene_camera, called every tick while cutscene_active) uses to glide
-    // camera_position_x/y/z toward it - paired with opcode 177's *rotation* target below.
-    // cutscene_position_snap_pending is Java's own "progress >= 100" immediate-cut fast path,
-    // applied once on packet arrival instead of waiting for the ease to catch up.
     pub cutscene_position_tile_x: i32,
     pub cutscene_position_tile_y: i32,
     pub cutscene_position_height_offset: i32,
@@ -306,25 +253,17 @@ pub struct World {
     pub camera_position_y: i32,
     pub camera_position_z: i32,
 
-    // Opcode 176 - Client.daysSinceRecoveryChange/unreadMessages/membership/lastAddress/
-    // daysSinceLogin. Java's side effect past the field writes (a signlink DNS lookup plus a
-    // linear RSInterface.cache scan to auto-open the report-abuse/recovery-nag screen) needs
-    // machinery this port doesn't have (no async DNS, no content-type-scan auto-open) - skipped,
-    // fields still written faithfully.
+    // signlink's DNS reverse-lookup side effect isn't ported (no async DNS here); fields still
+    // written faithfully.
     pub days_since_recovery_change: i32,
     pub unread_messages: i32,
     pub membership: i32,
     pub last_address: i32,
     pub days_since_login: i32,
-    // Client.reportAbuseInput/reportAbuseMute - reset by the recovery-popup auto-open above. No
-    // report-abuse dialog UI exists to read these yet.
     pub report_abuse_input: String,
     pub report_abuse_mute: bool,
+    pub report_abuse_interface_id: i32,
 
-    // Opcode 177 - Client.anInt995/996/anInt998/999/cameraOffsetZ: the cutscene camera's
-    // *rotation* target tile/height-offset, plus the ease speed/progress GameScreen's
-    // update_cutscene_camera recomputes every tick via atan2 and glides camera_vertical_rotation/
-    // camera_horizontal_rotation toward. Same snap-pending fast-path reasoning as opcode 166.
     pub cutscene_rotation_tile_x: i32,
     pub cutscene_rotation_tile_y: i32,
     pub camera_offset_z: i32,
@@ -334,46 +273,39 @@ pub struct World {
     pub camera_vertical_rotation: i32,
     pub camera_horizontal_rotation: i32,
 
-    // Opcodes 196/253 - resolved chat lines waiting on GameScreen::push_message (see
-    // PendingChatMessage's own comment), plus the dedupe/ignore-list state used to decide whether
-    // a private message (opcode 196) even gets queued.
     pub pending_chat_messages: Vec<PendingChatMessage>,
     pub private_messages: Vec<i32>,
     pub private_message_pointer: usize,
 
-    // Opcode 206 - Client.publicChatMode/privateChatMode/tradeMode, the server-pushed echo of chat
-    // privacy settings (as opposed to GameScreen's own copies, which track the user's own clicks -
-    // see GameScreen::send_chat_mode_packet). Diffed against GameScreen's copies in
-    // GameScreen::tick(), same pattern as tab_interface_ids etc.
     pub public_chat_mode: i32,
     pub private_chat_mode: i32,
     pub trade_mode: i32,
 
-    // Opcode 214 - Client.ignoreListAsLongs (a growable Vec replaces Java's fixed 100-long array +
-    // separate ignoreCount, same simplification used throughout this port). Also consulted by
-    // opcode 196's private-message handler.
     pub ignore_list: Vec<i64>,
 
-    // Opcode 221 - Client.friendListStatus.
     pub friend_list_status: i32,
+    pub friends_list_dirty: bool,
+    // Always 0 - this port only connects to one fixed server, so it never matches a friend's
+    // world id.
+    pub local_world_id: i32,
 
-    // Opcode 240 - Client.playerWeight.
     pub player_weight: i32,
 
-    // Opcode 249 - Client.membershipStatus/playerListId.
     pub membership_status: i32,
     pub player_list_id: i32,
 }
 
-// Java's Client.objectTypes - maps a raw per-tile object-type index (0-22, the `objectType` local
-// variable in every opcode handler below) to the coarse wall(0)/wallDecoration(1)/entity(2)/
-// groundDecoration(3) category GameObjectSpawnRequest.objectType actually stores.
 const OBJECT_TYPES: [i32; 23] = [
     0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3,
 ];
 
 impl World {
-    pub fn new() -> Self {
+    pub fn new(
+        censor_data: CensorData,
+        animation_sequences: Vec<crate::definition::AnimationSequence>,
+        item_definition_index: crate::definition::ItemDefinitionIndex,
+        rs_interfaces: Vec<RSInterface>,
+    ) -> Self {
         let mut players: Vec<Option<Player>> = Vec::with_capacity(MAX_ENTITY_COUNT);
         players.resize_with(MAX_ENTITY_COUNT, || None);
         players[LOCAL_PLAYER_ID] = Some(Player::new());
@@ -385,6 +317,9 @@ impl World {
         npcs.resize_with(MAX_NPC_COUNT, || None);
 
         World {
+            censor_data,
+            animation_sequences,
+            item_definition_index,
             tick: 0,
             plane: 0,
             players,
@@ -407,7 +342,8 @@ impl World {
             minimap_state: 0,
             current_tab_id: 3,
             flashing_sidebar: -1,
-            rs_interfaces: Vec::new(),
+            tab_text_redraw_pending: false,
+            rs_interfaces,
             region_x: 0,
             region_y: 0,
             region_dirty: false,
@@ -420,6 +356,9 @@ impl World {
             hint_icon_player_id: 0,
             hint_icon_x: 0,
             hint_icon_y: 0,
+            hint_icon_draw_tile_x: 0,
+            hint_icon_draw_tile_y: 0,
+            hint_icon_draw_height: 0,
             friends: Vec::new(),
             projectiles: Vec::new(),
             stationary_graphics: Vec::new(),
@@ -430,6 +369,10 @@ impl World {
             message_prompt_raised: false,
             input_dialog_state: 0,
             amount_or_name_input: String::new(),
+            prompt_input: String::new(),
+            friends_list_action: 0,
+            private_message_target: 0,
+            chatbox_input_needed_string: None,
             custom_camera_active: [false; 5],
             camera_jitter: [0; 5],
             camera_amplitude: [0; 5],
@@ -438,15 +381,21 @@ impl World {
             cutscene_active: false,
             interface_settings: vec![0; 2000],
             default_settings: vec![0; 2000],
+            changed_interface_settings: Vec::new(),
             player_position_x: 0,
             player_position_y: 0,
             pending_region_clears: Vec::new(),
             multi_combat_zone: false,
+            in_tutorial: 0,
+            display_fps_and_memory: false,
             current_song: 0,
             next_song: 0,
             prev_song: 0,
             song_changing: false,
+            music_enabled: true,
+            effects_enabled: true,
             destination_x: 0,
+            destination_y: 0,
             player_action_text: [None, None, None, None, None],
             player_action_unpinned: [false; 5],
             track_ids: vec![0; 50],
@@ -475,6 +424,7 @@ impl World {
             days_since_login: 0,
             report_abuse_input: String::new(),
             report_abuse_mute: false,
+            report_abuse_interface_id: -1,
             cutscene_rotation_tile_x: 0,
             cutscene_rotation_tile_y: 0,
             camera_offset_z: 0,
@@ -491,6 +441,8 @@ impl World {
             trade_mode: 0,
             ignore_list: Vec::new(),
             friend_list_status: 0,
+            friends_list_dirty: false,
+            local_world_id: 0,
             player_weight: 0,
             membership_status: 0,
             player_list_id: -1,
@@ -501,39 +453,179 @@ impl World {
         self.players[LOCAL_PLAYER_ID].as_ref().unwrap()
     }
 
-    // Port of Client.updateNPCInstances()/the per-tick player-movement loop - calls
-    // Entity::process_movement for the local player, every tracked other player, and every
-    // tracked NPC. Driven once per GameScreen::tick() call (Java's own free-running ~20ms
-    // processGameLoop() cadence, not the ~600ms server update-packet cadence) -
-    // Entity::process_walking_step's small per-call step size only adds up to a full tile over
-    // many calls at that faster rate.
+    pub fn local_player_mut(&mut self) -> &mut Player {
+        self.players[LOCAL_PLAYER_ID].as_mut().unwrap()
+    }
+
+    // Driven once per GameScreen::tick(), not Java's ~600ms server update-packet cadence.
     pub fn process_entity_movement(
         &mut self,
         animation_sequences: &[crate::definition::AnimationSequence],
+        spot_animations: &[crate::definition::SpotAnimation],
     ) {
         self.players[LOCAL_PLAYER_ID]
             .as_mut()
             .unwrap()
             .entity
             .process_movement(self.tick, true, animation_sequences);
+        self.append_focus_destination(true, LOCAL_PLAYER_ID);
+        self.players[LOCAL_PLAYER_ID]
+            .as_mut()
+            .unwrap()
+            .entity
+            .append_animation(self.tick, animation_sequences, spot_animations);
         for i in 0..self.local_player_count {
             let id = self.local_players[i] as usize;
-            if let Some(player) = self.players[id].as_mut() {
-                player
-                    .entity
-                    .process_movement(self.tick, false, animation_sequences);
+            if self.players[id].is_some() {
+                self.players[id].as_mut().unwrap().entity.process_movement(
+                    self.tick,
+                    false,
+                    animation_sequences,
+                );
+                self.append_focus_destination(true, id);
+                self.players[id].as_mut().unwrap().entity.append_animation(
+                    self.tick,
+                    animation_sequences,
+                    spot_animations,
+                );
             }
         }
         for i in 0..self.npc_count {
             let id = self.npc_ids[i] as usize;
-            if let Some(npc) = self.npcs[id].as_mut() {
-                npc.entity
-                    .process_movement(self.tick, false, animation_sequences);
+            if self.npcs[id].is_some() {
+                self.npcs[id].as_mut().unwrap().entity.process_movement(
+                    self.tick,
+                    false,
+                    animation_sequences,
+                );
+                self.append_focus_destination(false, id);
+                self.npcs[id].as_mut().unwrap().entity.append_animation(
+                    self.tick,
+                    animation_sequences,
+                    spot_animations,
+                );
             }
         }
     }
 
-    // Port of the opcode 73 handler's regionX/regionY half.
+    pub fn cycle_entity_spoken_text(&mut self) {
+        for p in -1..self.local_player_count as i32 {
+            let id = if p == -1 {
+                LOCAL_PLAYER_ID
+            } else {
+                self.local_players[p as usize] as usize
+            };
+            if let Some(player) = self.players[id].as_mut() {
+                if player.text_cycle > 0 {
+                    player.text_cycle -= 1;
+                    if player.text_cycle == 0 {
+                        player.overhead_text_message = None;
+                    }
+                }
+            }
+        }
+        for n in 0..self.npc_count {
+            let id = self.npc_ids[n] as usize;
+            if let Some(npc) = self.npcs[id].as_mut() {
+                if npc.text_cycle > 0 {
+                    npc.text_cycle -= 1;
+                    if npc.text_cycle == 0 {
+                        npc.overhead_text_message = None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn append_focus_destination(&mut self, is_player: bool, id: usize) {
+        let (degrees_to_turn, interacting_entity) = {
+            let entity = if is_player {
+                &self.players[id].as_ref().unwrap().entity
+            } else {
+                &self.npcs[id].as_ref().unwrap().entity
+            };
+            (entity.degrees_to_turn, entity.interacting_entity)
+        };
+        if degrees_to_turn == 0 {
+            return;
+        }
+        let target_position = self.resolve_focus_target(interacting_entity);
+        let region_x = self.region_x;
+        let region_y = self.region_y;
+
+        let entity = if is_player {
+            &mut self.players[id].as_mut().unwrap().entity
+        } else {
+            &mut self.npcs[id].as_mut().unwrap().entity
+        };
+
+        let mut turn_direction = entity.turn_direction;
+        if let Some((target_x, target_y)) = target_position {
+            let distance_x = entity.x - target_x;
+            let distance_y = entity.y - target_y;
+            if distance_x != 0 || distance_y != 0 {
+                turn_direction =
+                    ((distance_x as f64).atan2(distance_y as f64) * 325.949) as i32 & 0x7ff;
+            }
+        }
+        if (entity.face_toward_x != 0 || entity.face_toward_y != 0)
+            && (entity.waypoint_count == 0 || entity.steps_delayed > 0)
+        {
+            let base_x = (region_x - 6) * 8;
+            let base_y = (region_y - 6) * 8;
+            let distance_x = entity.x - (entity.face_toward_x - base_x - base_x) * 64;
+            let distance_y = entity.y - (entity.face_toward_y - base_y - base_y) * 64;
+            if distance_x != 0 || distance_y != 0 {
+                turn_direction =
+                    ((distance_x as f64).atan2(distance_y as f64) * 325.949) as i32 & 0x7ff;
+            }
+            entity.face_toward_x = 0;
+            entity.face_toward_y = 0;
+        }
+        entity.turn_direction = turn_direction;
+        let angle = (turn_direction - entity.current_rotation) & 0x7ff;
+        if angle != 0 {
+            if angle < degrees_to_turn || angle > 2048 - degrees_to_turn {
+                entity.current_rotation = turn_direction;
+            } else if angle > 1024 {
+                entity.current_rotation -= degrees_to_turn;
+            } else {
+                entity.current_rotation += degrees_to_turn;
+            }
+            entity.current_rotation &= 0x7ff;
+            if entity.queued_animation_id == entity.stand_animation_id
+                && entity.current_rotation != turn_direction
+            {
+                if entity.stand_turn_animation_id != -1 {
+                    entity.queued_animation_id = entity.stand_turn_animation_id;
+                    return;
+                }
+                entity.queued_animation_id = entity.walk_animation_id;
+            }
+        }
+    }
+
+    // Split out from append_focus_destination to avoid borrowing self twice.
+    fn resolve_focus_target(&self, interacting_entity: i32) -> Option<(i32, i32)> {
+        if interacting_entity != -1 && interacting_entity < 32768 {
+            self.npcs
+                .get(interacting_entity as usize)
+                .and_then(|n| n.as_ref())
+                .map(|n| (n.entity.x, n.entity.y))
+        } else if interacting_entity >= 32768 {
+            let mut target_id = interacting_entity - 32768;
+            if target_id == self.player_list_id {
+                target_id = LOCAL_PLAYER_ID as i32;
+            }
+            self.players
+                .get(target_id as usize)
+                .and_then(|p| p.as_ref())
+                .map(|p| (p.entity.x, p.entity.y))
+        } else {
+            None
+        }
+    }
+
     pub fn set_region(&mut self, buffer: &mut Buffer) {
         let region_x = buffer.get_unsigned_le_short_a();
         let region_y = buffer.get_unsigned_le_short();
@@ -546,11 +638,6 @@ impl World {
         self.region_dirty = true;
     }
 
-    // Port of the opcode 241 handler's construct-map half (instanced regions - dungeons, minigame
-    // instances, etc. where the server builds a custom region out of remapped 8x8 chunks from
-    // elsewhere in the normal map) - reads the 4x13x13 constructMapTiles bitfield (1 bit "exists"
-    // + 26-bit packed source-tile reference, else -1), then regionX, matching Java's own
-    // "playerRegionY first, playerRegionX last" read order exactly.
     pub fn set_construct_map(&mut self, buffer: &mut Buffer) {
         let region_y = buffer.get_unsigned_le_short_a();
         buffer.init_bit_access();
@@ -577,10 +664,6 @@ impl World {
         self.region_dirty = true;
     }
 
-    // Port of Client.updatePlayers(). `packet_size` is the decoded payload length (used only to
-    // sanity-check the parse consumed exactly that many bytes, matching the reference client's
-    // "size mismatch" check - logged rather than panicking, since a desynced test server
-    // shouldn't take down the whole client).
     pub fn update_players(&mut self, packet_size: i32, stream: &mut Buffer) {
         self.actors_to_update_count = 0;
         self.players_observed_count = 0;
@@ -633,7 +716,7 @@ impl World {
             self.players[LOCAL_PLAYER_ID]
                 .as_mut()
                 .unwrap()
-                .move_(false, direction);
+                .move_(false, direction, &self.animation_sequences);
             if stream.read_bits(1) == 1 {
                 self.observe(LOCAL_PLAYER_ID as i32);
             }
@@ -644,12 +727,12 @@ impl World {
             self.players[LOCAL_PLAYER_ID]
                 .as_mut()
                 .unwrap()
-                .move_(true, last_direction);
+                .move_(true, last_direction, &self.animation_sequences);
             let current_direction = stream.read_bits(3);
             self.players[LOCAL_PLAYER_ID]
                 .as_mut()
                 .unwrap()
-                .move_(true, current_direction);
+                .move_(true, current_direction, &self.animation_sequences);
             if stream.read_bits(1) == 1 {
                 self.observe(LOCAL_PLAYER_ID as i32);
             }
@@ -667,6 +750,7 @@ impl World {
                 y,
                 x,
                 clear_waypoint_queue == 1,
+                &self.animation_sequences,
             );
         }
     }
@@ -709,7 +793,7 @@ impl World {
                 let direction = stream.read_bits(3);
                 if let Some(player) = self.players[p_id as usize].as_mut() {
                     player.last_update_tick = self.tick;
-                    player.move_(false, direction);
+                    player.move_(false, direction, &self.animation_sequences);
                 }
                 if stream.read_bits(1) == 1 {
                     self.observe(p_id);
@@ -721,8 +805,8 @@ impl World {
                 let current_direction = stream.read_bits(3);
                 if let Some(player) = self.players[p_id as usize].as_mut() {
                     player.last_update_tick = self.tick;
-                    player.move_(true, last_direction);
-                    player.move_(true, current_direction);
+                    player.move_(true, last_direction, &self.animation_sequences);
+                    player.move_(true, current_direction, &self.animation_sequences);
                 }
                 if stream.read_bits(1) == 1 {
                     self.observe(p_id);
@@ -773,7 +857,7 @@ impl World {
             self.players[p_id]
                 .as_mut()
                 .unwrap()
-                .set_pos(local_x + y, local_y + x, teleported == 1);
+                .set_pos(local_x + y, local_y + x, teleported == 1, &self.animation_sequences);
         }
         stream.finish_bit_access();
     }
@@ -825,9 +909,8 @@ impl World {
                 animation_id = -1;
             }
             let animation_delay = stream.get_unsigned_byte_c();
-            // Java compares replay mode / animation priority via AnimationSequence lookups here
-            // before deciding whether to interrupt the current animation - skipped for the same
-            // reason as Entity::move_ (see its comment); this always applies the new animation.
+            // Java also checks replay mode/animation priority before interrupting - skipped,
+            // matching Entity::move_.
             player.animation = animation_id;
             player.current_animation_frame = 0;
             player.current_animation_duration = 0;
@@ -842,13 +925,42 @@ impl World {
             player.text_cycle = 150;
         }
         if (update_type & 0x080) != 0 {
-            let _colour_and_effect = stream.get_unsigned_short();
-            let _rights = stream.get_unsigned_byte();
+            let colour_and_effect = stream.get_unsigned_short();
+            let rights = stream.get_unsigned_byte();
             let message_length = stream.get_unsigned_byte_c();
-            // Java reads the (reversed-byte-order) chat text here, censors it, and pushes it to
-            // the chat log; that needs TextInput/Censor wiring the networking layer doesn't do
-            // yet, so this just skips over the bytes to stay in sync with the stream.
+            let start = stream.position;
             stream.position += message_length as usize;
+            if player.name.is_some() && player.visible {
+                let name_as_long =
+                    super::text_class::name_to_long(player.name.as_deref().unwrap());
+                let ignored =
+                    rights <= 1 && self.ignore_list.iter().any(|&n| n == name_as_long);
+                if !ignored && self.in_tutorial == 0 {
+                    let text_len = message_length as usize;
+                    let mut text = crate::text_input::read_from_stream(
+                        &stream.data[start..(start + text_len).min(stream.data.len())],
+                    );
+                    text = crate::censor::censor(&self.censor_data, &text);
+                    player.overhead_text_message = Some(text.clone());
+                    player.chat_colour = colour_and_effect >> 8;
+                    player.rights = rights;
+                    player.chat_effect = colour_and_effect & 0xff;
+                    player.text_cycle = 150;
+                    let name = super::text_class::format_name(&super::text_class::long_to_name(
+                        name_as_long,
+                    ));
+                    let (type_, display_name) = match rights {
+                        2 | 3 => (1, format!("@cr2@{name}")),
+                        1 => (1, format!("@cr1@{name}")),
+                        _ => (2, name),
+                    };
+                    self.pending_chat_messages.push(PendingChatMessage {
+                        text,
+                        type_,
+                        name: Some(display_name),
+                    });
+                }
+            }
         }
         if (update_type & 0x001) != 0 {
             player.interacting_entity = stream.get_unsigned_short();
@@ -889,7 +1001,6 @@ impl World {
         }
     }
 
-    // Port of Client.updateNPCs().
     pub fn update_npcs(&mut self, packet_size: i32, stream: &mut Buffer) {
         self.actors_to_update_count = 0;
         self.players_observed_count = 0;
@@ -964,7 +1075,7 @@ impl World {
                 let direction = stream.read_bits(3);
                 if let Some(npc) = self.npcs[npc_id as usize].as_mut() {
                     npc.last_update_tick = self.tick;
-                    npc.move_(false, direction);
+                    npc.move_(false, direction, &self.animation_sequences);
                 }
                 if stream.read_bits(1) == 1 {
                     self.observe(npc_id);
@@ -976,8 +1087,8 @@ impl World {
                 let current_direction = stream.read_bits(3);
                 if let Some(npc) = self.npcs[npc_id as usize].as_mut() {
                     npc.last_update_tick = self.tick;
-                    npc.move_(true, last_direction);
-                    npc.move_(true, current_direction);
+                    npc.move_(true, last_direction, &self.animation_sequences);
+                    npc.move_(true, current_direction, &self.animation_sequences);
                 }
                 if stream.read_bits(1) == 1 {
                     self.observe(npc_id);
@@ -1023,7 +1134,7 @@ impl World {
             let npc = self.npcs[npc_id].as_mut().unwrap();
             npc.npc_definition = Some(npc_definition);
             npc.last_update_tick = self.tick;
-            npc.set_pos(local_x + x, local_y + y, clear_waypoint_queue == 1);
+            npc.set_pos(local_x + x, local_y + y, clear_waypoint_queue == 1, &self.animation_sequences);
         }
         stream.finish_bit_access();
     }
@@ -1092,8 +1203,8 @@ impl World {
             }
             if (update_type & 2) != 0 {
                 npc.npc_definition = Some(stream.get_unsigned_short_a());
-                // Java also re-derives boundaryDimension/animation ids from the new
-                // EntityDefinition here - skipped, see npc.rs.
+                // Java also re-derives boundaryDimension/animation ids here; deferred to
+                // GameScreen::tick (needs EntityDefinitionIndex).
             }
             if (update_type & 4) != 0 {
                 npc.face_toward_x = stream.get_unsigned_short();
@@ -1107,7 +1218,6 @@ impl World {
         self.players_observed_count += 1;
     }
 
-    // Opcode 71: assigns which interface a sidebar tab shows.
     pub fn set_tab_interface(&mut self, stream: &mut Buffer) {
         let mut sidebar_id = stream.get_unsigned_le_short();
         let interface_id = stream.get_unsigned_byte_a();
@@ -1119,13 +1229,10 @@ impl World {
         }
     }
 
-    // Opcode 99: minimap overview-map mode toggle.
     pub fn set_minimap_state(&mut self, stream: &mut Buffer) {
         self.minimap_state = stream.get_unsigned_byte();
     }
 
-    // Opcode 44: adds a ground item, visible to everyone (no dropper-echo exclusion, unlike
-    // opcode 215 below).
     pub fn add_ground_item(&mut self, stream: &mut Buffer) {
         let item_id = stream.get_unsigned_short_a();
         let item_count = stream.get_unsigned_le_short();
@@ -1133,9 +1240,8 @@ impl World {
         self.push_ground_item(position_offset, item_id, item_count);
     }
 
-    // Opcode 215: adds a ground item dropped by another player. Java also excludes the case
-    // `playerId == this.playerListId` (you already see your own drop another way) - not ported,
-    // since nothing tracks a local playerListId; harmless double-add for a presence-only dot.
+    // Java also excludes your own drop via playerListId - not ported (harmless double-add
+    // for a presence-only dot).
     pub fn add_ground_item_dropped(&mut self, stream: &mut Buffer) {
         let item_id = stream.get_unsigned_le_short_a();
         let position_offset = stream.get_unsigned_byte_s();
@@ -1156,8 +1262,6 @@ impl World {
         }
     }
 
-    // Opcode 84: updates a ground item's stack count in place, matching by (id, old count) so a
-    // specific stack among several of the same item on one tile can be targeted.
     pub fn set_ground_item_count(&mut self, stream: &mut Buffer) {
         let position_offset = stream.get_unsigned_byte();
         let player_position_x = self.local_player().x >> 7;
@@ -1178,9 +1282,6 @@ impl World {
         }
     }
 
-    // Opcode 4: a stationary graphic (spot animation played at a fixed tile, e.g. a teleport
-    // sparkle) - queues the raw fields for GameScreen::tick() to resolve (see
-    // PendingStationaryGraphic's own comment).
     pub fn add_stationary_graphic(&mut self, stream: &mut Buffer) {
         let position_offset = stream.get_unsigned_byte();
         let player_position_x = self.local_player().x >> 7;
@@ -1203,9 +1304,6 @@ impl World {
         }
     }
 
-    // Opcode 151: a new dynamic object placed at a tile (e.g. a door opening, a tree stump
-    // appearing). Queues the raw `createObjectSpawnRequest` args for GameScreen::tick() to
-    // resolve (see PendingObjectSpawn's own comment).
     pub fn add_object(&mut self, stream: &mut Buffer) {
         let position_offset = stream.get_unsigned_byte_a();
         let player_position_x = self.local_player().x >> 7;
@@ -1232,8 +1330,6 @@ impl World {
         }
     }
 
-    // Opcode 101: removes a dynamic object from a tile. Same deferred-queue pattern as
-    // add_object above.
     pub fn remove_object(&mut self, stream: &mut Buffer) {
         let object_data = stream.get_unsigned_byte_c();
         let object_type = object_data >> 2;
@@ -1259,12 +1355,6 @@ impl World {
         }
     }
 
-    // Opcode 147: temporarily forces a specific object's model onto a player (e.g. a
-    // transformation effect) and replaces the object at that tile with a placeholder for the
-    // duration. Queues the raw fields for GameScreen::tick() to resolve (see
-    // PendingModifiedAppearance's own comment) - unlike add_object/remove_object above, Java's own
-    // bounds check here is just `x>=0 && y>=0 && x<104 && y<104` implicitly via the tile lookups
-    // downstream, so every parsed packet is queued unconditionally and validated when drained.
     pub fn set_modified_appearance(&mut self, stream: &mut Buffer) {
         let position_offset = stream.get_unsigned_byte_s();
         let player_position_x = self.local_player().x >> 7;
@@ -1302,9 +1392,6 @@ impl World {
             });
     }
 
-    // Opcode 117: a projectile (arrow, spell, etc.) fired from the local player's tile toward a
-    // target tile/entity - queues the raw fields for GameScreen::tick() to resolve (see
-    // PendingProjectile's own comment).
     pub fn add_projectile(&mut self, stream: &mut Buffer) {
         let angle = stream.get_unsigned_byte();
         let player_position_x = self.local_player().x >> 7;
@@ -1345,7 +1432,6 @@ impl World {
         }
     }
 
-    // Opcode 156: removes one ground item matching itemId from its tile.
     pub fn remove_ground_item(&mut self, stream: &mut Buffer) {
         let position_offset = stream.get_unsigned_byte_a();
         let item_id = stream.get_unsigned_le_short();
@@ -1362,69 +1448,99 @@ impl World {
         }
     }
 
-    // Opcode 254: hint-icon state (type 1 = NPC, type 2 = world tile - Java folds 5 position-
-    // nudge sub-variants 2..=6 into type 2 - type 10 = player).
     pub fn set_hint_icon(&mut self, stream: &mut Buffer) {
         self.hint_icon_type = stream.get_unsigned_byte();
         if self.hint_icon_type == 1 {
             self.hint_icon_npc_id = stream.get_unsigned_le_short();
         }
         if (2..=6).contains(&self.hint_icon_type) {
+            match self.hint_icon_type {
+                2 => {
+                    self.hint_icon_draw_tile_x = 64;
+                    self.hint_icon_draw_tile_y = 64;
+                }
+                3 => {
+                    self.hint_icon_draw_tile_x = 0;
+                    self.hint_icon_draw_tile_y = 64;
+                }
+                4 => {
+                    self.hint_icon_draw_tile_x = 128;
+                    self.hint_icon_draw_tile_y = 64;
+                }
+                5 => {
+                    self.hint_icon_draw_tile_x = 64;
+                    self.hint_icon_draw_tile_y = 0;
+                }
+                6 => {
+                    self.hint_icon_draw_tile_x = 64;
+                    self.hint_icon_draw_tile_y = 128;
+                }
+                _ => {}
+            }
             self.hint_icon_type = 2;
             self.hint_icon_x = stream.get_unsigned_le_short();
             self.hint_icon_y = stream.get_unsigned_le_short();
-            let _draw_height = stream.get_unsigned_byte();
+            self.hint_icon_draw_height = stream.get_unsigned_byte();
         }
         if self.hint_icon_type == 10 {
             self.hint_icon_player_id = stream.get_unsigned_le_short();
         }
     }
 
-    // Opcode 50: a friend's online-status update (also the first time we learn a name is on the
-    // friends list at all, since this port doesn't track the client-managed add/remove list
-    // itself - only what the server has pushed).
     pub fn update_friend(&mut self, stream: &mut Buffer) {
         let name_hash = stream.get_long();
         let world_id = stream.get_unsigned_byte();
         match self.friends.iter_mut().find(|(hash, _)| *hash == name_hash) {
-            Some(entry) => entry.1 = world_id,
-            None => self.friends.push((name_hash, world_id)),
+            Some(entry) => {
+                if entry.1 != world_id {
+                    entry.1 = world_id;
+                    self.friends_list_dirty = true;
+                    let name = super::text_class::format_name(&super::text_class::long_to_name(
+                        name_hash,
+                    ));
+                    if world_id > 0 {
+                        self.push_system_message(&format!("{name} has logged in."));
+                    } else {
+                        self.push_system_message(&format!("{name} has logged out."));
+                    }
+                }
+            }
+            None => {
+                self.friends.push((name_hash, world_id));
+                self.friends_list_dirty = true;
+            }
         }
     }
 
-    // Opcode 142: opens an interface in the inventory/sidebar overlay slot (e.g. a shop),
-    // closing any open chatbox interface/dialog.
     pub fn open_overlay_interface(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_short();
         self.chatbox_interface_id = -1;
         self.dialog_id = -1;
         self.inventory_overlay_interface_id = interface_id;
         self.open_interface_id = -1;
+        self.load_interface(interface_id);
     }
 
-    // Opcode 164: opens an interface in the chatbox slot (e.g. the bank), closing any open
-    // inventory overlay.
     pub fn open_chatbox_interface(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_short();
         self.inventory_overlay_interface_id = -1;
         self.chatbox_interface_id = interface_id;
         self.open_interface_id = -1;
+        self.load_interface(interface_id);
     }
 
-    // Opcode 208: opens an interface over the 3D viewport that the player can still walk/act
-    // through (e.g. the trade/duel confirmation overlay).
     pub fn set_walkable_interface(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_signed_le_short();
         self.walkable_interface_id = interface_id;
+        if interface_id >= 0 {
+            self.load_interface(interface_id);
+        }
     }
 
-    // Opcode 218: opens a dialogue box in the chatbox slot.
     pub fn set_dialog(&mut self, stream: &mut Buffer) {
         self.dialog_id = stream.get_signed_le_short();
     }
 
-    // Opcode 248: opens an interface over the 3D viewport together with an inventory overlay
-    // (e.g. a shop's trade screen with its own inventory panel).
     pub fn open_interface(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_le_short_a();
         let inventory_interface_id = stream.get_unsigned_le_short();
@@ -1433,19 +1549,36 @@ impl World {
         self.inventory_overlay_interface_id = inventory_interface_id;
     }
 
-    // Opcode 97: like set_walkable_interface, but also closes any open inventory
-    // overlay/chatbox/dialog first (used when the server opens a brand new modal over the
-    // viewport rather than a transient one).
     pub fn open_viewport_interface(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_le_short();
         self.inventory_overlay_interface_id = -1;
         self.chatbox_interface_id = -1;
         self.dialog_id = -1;
         self.open_interface_id = interface_id;
+        self.load_interface(interface_id);
     }
 
-    // Opcode 219: closes every open interface slot (inventory overlay, chatbox interface/dialog,
-    // viewport overlay) at once.
+    pub fn load_interface(&mut self, id: i32) {
+        let Some(children) = self.rs_interfaces.get(id as usize).map(|i| i.children.clone()) else {
+            return;
+        };
+        for child_id in children {
+            if child_id == -1 {
+                break;
+            }
+            let Some(child) = self.rs_interfaces.get(child_id as usize) else {
+                continue;
+            };
+            if child.type_ == 1 {
+                self.load_interface(child_id);
+            }
+            if let Some(child) = self.rs_interfaces.get_mut(child_id as usize) {
+                child.animation_frame = 0;
+                child.animation_duration = 0;
+            }
+        }
+    }
+
     pub fn close_all_interfaces(&mut self) {
         self.inventory_overlay_interface_id = -1;
         self.chatbox_interface_id = -1;
@@ -1453,29 +1586,33 @@ impl World {
         self.open_interface_id = -1;
     }
 
-    // Opcode 106: the server forcing a sidebar tab switch (e.g. after certain actions).
     pub fn set_current_tab(&mut self, stream: &mut Buffer) {
         self.current_tab_id = stream.get_unsigned_byte_c();
     }
 
-    // Opcode 24: sets which tab (if any) should visually flash. Java also bumps the client off
-    // the current tab if that's the one flashing (so the flash is visible) - skipped since it
-    // needs to pick a specific landing tab (combat/skills) that depends on real tab assignments.
+    // Java also force-switches off that tab if it's the active one - skipped (needs real tab
+    // assignments).
     pub fn set_flashing_sidebar(&mut self, stream: &mut Buffer) {
         self.flashing_sidebar = stream.get_unsigned_byte_s();
     }
 
-    // Opcode 126 ("SendString"): sets a text-widget's default text.
     pub fn set_interface_text(&mut self, stream: &mut Buffer) {
         let text = stream.get_string();
         let interface_id = stream.get_unsigned_le_short_a();
         if let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) {
             interface.text_default = Some(text);
+            let parent_id = interface.parent_id;
+            if let Some(&tab_interface) = self
+                .tab_interface_ids
+                .get(self.current_tab_id as usize)
+            {
+                if parent_id == tab_interface {
+                    self.tab_text_redraw_pending = true;
+                }
+            }
         }
     }
 
-    // Opcode 79: sets a container widget's scroll offset, clamped the same way the client clamps
-    // it when the user scrolls manually.
     pub fn set_interface_scroll(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_short();
         let mut scroll_position = stream.get_unsigned_le_short_a();
@@ -1492,7 +1629,6 @@ impl World {
         }
     }
 
-    // Opcode 171: sets a widget's "hidden until hovered" flag.
     pub fn set_interface_hover_only(&mut self, stream: &mut Buffer) {
         let hover_only = stream.get_unsigned_byte() == 1;
         let interface_id = stream.get_unsigned_le_short();
@@ -1501,7 +1637,6 @@ impl World {
         }
     }
 
-    // Opcode 122: sets a widget's default colour from a packed 5-5-5 RGB short.
     pub fn set_interface_colour(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_short_a();
         let rgb = stream.get_unsigned_short_a();
@@ -1513,7 +1648,6 @@ impl World {
         }
     }
 
-    // Opcode 8: sets a type-6 widget's model (modelTypeDefault=1 - a plain model reference).
     pub fn set_interface_model(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_short_a();
         let model_id = stream.get_unsigned_le_short();
@@ -1523,8 +1657,6 @@ impl World {
         }
     }
 
-    // Opcode 75: sets a type-6 widget's model (modelTypeDefault=2 - a second model-id slot Java
-    // keeps separate from opcode 8's).
     pub fn set_interface_secondary_model(&mut self, stream: &mut Buffer) {
         let model_id = stream.get_unsigned_short_a();
         let interface_id = stream.get_unsigned_short_a();
@@ -1534,7 +1666,6 @@ impl World {
         }
     }
 
-    // Opcode 230: sets a type-6 widget's model rotation/zoom.
     pub fn set_interface_model_transform(&mut self, stream: &mut Buffer) {
         let model_zoom = stream.get_unsigned_le_short_a();
         let interface_id = stream.get_unsigned_le_short();
@@ -1547,7 +1678,6 @@ impl World {
         }
     }
 
-    // Opcode 200: sets a type-6 widget's animation id.
     pub fn set_interface_animation(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_le_short();
         let animation_id = stream.get_short();
@@ -1560,12 +1690,9 @@ impl World {
         }
     }
 
-    // Opcode 246: sets a type-6 widget to show an item's model. Java re-derives the item's real
-    // rotation/zoom from ItemDefinition here - that part is skipped since ItemDefinition's own
-    // per-item fields are stubbed (see item_definition.rs), so the model shows at a default pose.
     pub fn set_interface_item_model(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_short();
-        let _item_model_zoom = stream.get_unsigned_le_short();
+        let item_model_zoom = stream.get_unsigned_le_short();
         let item_id = stream.get_unsigned_le_short();
         let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) else {
             return;
@@ -1573,13 +1700,15 @@ impl World {
         if item_id == 0xffff {
             interface.model_type_default = 0;
         } else {
+            let item_def = self.item_definition_index.get_definition(item_id);
             interface.model_type_default = 4;
             interface.model_id_default = item_id;
+            interface.model_rotation_x = item_def.model_rotation_x;
+            interface.model_rotation_y = item_def.model_rotation_y;
+            interface.model_zoom = (item_def.model_zoom * 100) / item_model_zoom;
         }
     }
 
-    // Opcode 53: replaces a container widget's whole inventory-item array (used for e.g. the
-    // full inventory/bank item list sync).
     pub fn set_interface_items(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_le_short();
         let item_count = stream.get_unsigned_le_short();
@@ -1606,8 +1735,6 @@ impl World {
         }
     }
 
-    // Opcode 34: sparsely updates individual slots of a container widget's inventory-item array
-    // (used for incremental updates instead of resending the whole array like opcode 53 does).
     pub fn update_interface_items(&mut self, stream: &mut Buffer, packet_size: i32) {
         let interface_id = stream.get_unsigned_le_short();
         let Some(interface) = self.rs_interfaces.get_mut(interface_id as usize) else {
@@ -1627,8 +1754,23 @@ impl World {
         }
     }
 
-    // Opcode 1: resets every live player's and NPC's animation to -1 (force-stops all playback
-    // client-wide). Zero payload.
+    pub fn check_tutorial_island(&mut self) {
+        self.in_tutorial = 0;
+        let base_x = (self.region_x - 6) * 8;
+        let base_y = (self.region_y - 6) * 8;
+        let x = (self.local_player().x >> 7) + base_x;
+        let y = (self.local_player().y >> 7) + base_y;
+        if (3053..=3156).contains(&x) && (3056..=3136).contains(&y) {
+            self.in_tutorial = 1;
+        }
+        if (3072..=3118).contains(&x) && (9492..=9535).contains(&y) {
+            self.in_tutorial = 1;
+        }
+        if self.in_tutorial == 1 && (3139..=3199).contains(&x) && (3008..=3062).contains(&y) {
+            self.in_tutorial = 0;
+        }
+    }
+
     pub fn reset_animations(&mut self) {
         for player in self.players.iter_mut().flatten() {
             player.animation = -1;
@@ -1638,29 +1780,18 @@ impl World {
         }
     }
 
-    // Opcode 27: opens the numeric "Enter amount:" dialog (inputDialogState==1 - confirmed
-    // against drawChatArea()'s own text and manageTextInput()'s digit-only filter, which sends
-    // outgoing opcode 208 on Enter). Zero payload.
     pub fn open_amount_input_dialog(&mut self) {
         self.message_prompt_raised = false;
         self.input_dialog_state = 1;
         self.amount_or_name_input = String::new();
     }
 
-    // Opcode 187: opens the general "Enter name:" dialog (inputDialogState==2 - sends outgoing
-    // opcode 60 on Enter). Zero payload. Same structure as opcode 27 above, just the other
-    // dialog state value.
     pub fn open_name_input_dialog(&mut self) {
         self.message_prompt_raised = false;
         self.input_dialog_state = 2;
         self.amount_or_name_input = String::new();
     }
 
-    // Port of the inputDialogState==1/==2 branches of Client.manageTextInput() - the keyboard
-    // handler for the two dialogs opcodes 27/187 open. Returns the outgoing packet to send once
-    // the user presses Enter (caller has the live Session this port's networking thread doesn't
-    // reach from here - see main.rs's KeyboardInput handler), clearing input_dialog_state either
-    // way (Enter with empty input sends nothing, matching Java's `if (...length() > 0)` guard).
     pub fn handle_dialog_character(&mut self, character: i32) -> Option<DialogAction> {
         match self.input_dialog_state {
             1 => {
@@ -1701,7 +1832,131 @@ impl World {
         None
     }
 
-    // Opcode 35: enables one of the 5 custom camera-shake channels.
+    pub fn handle_report_abuse_character(&mut self, character: i32) {
+        if character == 8 && !self.report_abuse_input.is_empty() {
+            self.report_abuse_input.pop();
+        } else if ((97..=122).contains(&character)
+            || (65..=90).contains(&character)
+            || (48..=57).contains(&character)
+            || character == 32)
+            && self.report_abuse_input.len() < 12
+        {
+            self.report_abuse_input.push(character as u8 as char);
+        }
+    }
+
+    pub fn handle_message_prompt_character(&mut self, character: i32) -> Option<FriendsListAction> {
+        if !self.message_prompt_raised {
+            return None;
+        }
+        if (32..=122).contains(&character) && self.prompt_input.len() < 80 {
+            self.prompt_input.push(character as u8 as char);
+        } else if character == 8 && !self.prompt_input.is_empty() {
+            self.prompt_input.pop();
+        } else if character == 13 || character == 10 {
+            self.message_prompt_raised = false;
+            let name_as_long = super::text_class::name_to_long(&self.prompt_input);
+            let action = match self.friends_list_action {
+                1 => self.add_friend(name_as_long),
+                2 => self.delete_friend(name_as_long),
+                3 if !self.prompt_input.is_empty() => Some(FriendsListAction::SendPrivateMessage(
+                    self.private_message_target,
+                    std::mem::take(&mut self.prompt_input),
+                )),
+                4 => self.add_ignore(name_as_long),
+                5 => self.delete_ignore(name_as_long),
+                _ => None,
+            };
+            self.prompt_input = String::new();
+            return action;
+        }
+        None
+    }
+
+    fn push_system_message(&mut self, text: &str) {
+        self.pending_chat_messages.push(PendingChatMessage {
+            text: text.to_string(),
+            type_: 0,
+            name: None,
+        });
+    }
+
+    fn add_friend(&mut self, target_hash: i64) -> Option<FriendsListAction> {
+        if target_hash == 0 {
+            return None;
+        }
+        let max = if self.membership_status == 1 { 200 } else { 100 };
+        if self.friends.len() >= max {
+            self.push_system_message(
+                "Your friendlist is full. Max of 100 for free users, and 200 for members",
+            );
+            return None;
+        }
+        let target_name = super::text_class::format_name(&super::text_class::long_to_name(target_hash));
+        if self.friends.iter().any(|&(hash, _)| hash == target_hash) {
+            self.push_system_message(&format!("{target_name} is already on your friend list"));
+            return None;
+        }
+        if self.ignore_list.contains(&target_hash) {
+            self.push_system_message(&format!(
+                "Please remove {target_name} from your ignore list first"
+            ));
+            return None;
+        }
+        if self.local_player().name.as_deref() == Some(target_name.as_str()) {
+            return None;
+        }
+        self.friends.push((target_hash, 0));
+        self.friends_list_dirty = true;
+        Some(FriendsListAction::AddFriend(target_hash))
+    }
+
+    fn add_ignore(&mut self, target: i64) -> Option<FriendsListAction> {
+        if target == 0 {
+            return None;
+        }
+        if self.ignore_list.len() >= 100 {
+            self.push_system_message("Your ignore list is full. Max of 100 hit");
+            return None;
+        }
+        let target_name = super::text_class::format_name(&super::text_class::long_to_name(target));
+        if self.ignore_list.contains(&target) {
+            self.push_system_message(&format!("{target_name} is already on your ignore list"));
+            return None;
+        }
+        if self.friends.iter().any(|&(hash, _)| hash == target) {
+            self.push_system_message(&format!(
+                "Please remove {target_name} from your friend list first"
+            ));
+            return None;
+        }
+        self.ignore_list.push(target);
+        self.friends_list_dirty = true;
+        Some(FriendsListAction::AddIgnore(target))
+    }
+
+    fn delete_friend(&mut self, target: i64) -> Option<FriendsListAction> {
+        if target == 0 {
+            return None;
+        }
+        let before = self.friends.len();
+        self.friends.retain(|&(hash, _)| hash != target);
+        let removed = self.friends.len() != before;
+        self.friends_list_dirty |= removed;
+        removed.then(|| FriendsListAction::DeleteFriend(target))
+    }
+
+    fn delete_ignore(&mut self, target: i64) -> Option<FriendsListAction> {
+        if target == 0 {
+            return None;
+        }
+        let before = self.ignore_list.len();
+        self.ignore_list.retain(|&hash| hash != target);
+        let removed = self.ignore_list.len() != before;
+        self.friends_list_dirty |= removed;
+        removed.then(|| FriendsListAction::DeleteIgnore(target))
+    }
+
     pub fn set_camera_shake(&mut self, stream: &mut Buffer) {
         let camera_id = stream.get_unsigned_byte() as usize;
         let jitter = stream.get_unsigned_byte();
@@ -1714,46 +1969,44 @@ impl World {
         self.unknown_camera_variable[camera_id] = 0;
     }
 
-    // Opcode 107: ends a cutscene, clearing all 5 custom camera-shake channels. Zero payload.
     pub fn end_cutscene(&mut self) {
         self.cutscene_active = false;
         self.custom_camera_active = [false; 5];
     }
 
-    // Opcode 36: sets an interface config value (1-byte variant - see opcode 87 for the 4-byte
-    // one). Java's handleInterfaceSetting/redrawTab/redrawChatbox side effects need an
-    // interface-condition-evaluation system this port doesn't have yet (parse_interface_opcode in
-    // game_screen.rs is a documented stub) - skipped, the settings arrays themselves are real.
     pub fn set_interface_config_byte(&mut self, stream: &mut Buffer) {
         let setting_id = stream.get_unsigned_short() as usize;
         let setting_value = stream.get() as i32;
         self.default_settings[setting_id] = setting_value;
-        self.interface_settings[setting_id] = setting_value;
+        if self.interface_settings[setting_id] != setting_value {
+            self.interface_settings[setting_id] = setting_value;
+            self.changed_interface_settings.push((setting_id, true));
+        }
     }
 
-    // Opcode 87: sets an interface config value (4-byte variant).
     pub fn set_interface_config_int(&mut self, stream: &mut Buffer) {
         let setting_id = stream.get_unsigned_short() as usize;
         let setting_value = stream.get_me_s_int();
         self.default_settings[setting_id] = setting_value;
-        self.interface_settings[setting_id] = setting_value;
-    }
-
-    // Opcode 68: snaps every drifted interface setting back to its stored default. Zero payload.
-    pub fn reset_interface_defaults(&mut self) {
-        for setting in 0..self.interface_settings.len() {
-            self.interface_settings[setting] = self.default_settings[setting];
+        if self.interface_settings[setting_id] != setting_value {
+            self.interface_settings[setting_id] = setting_value;
+            self.changed_interface_settings.push((setting_id, true));
         }
     }
 
-    // Opcode 61
+    pub fn reset_interface_defaults(&mut self) {
+        for setting in 0..self.interface_settings.len() {
+            if self.interface_settings[setting] != self.default_settings[setting] {
+                self.interface_settings[setting] = self.default_settings[setting];
+                self.changed_interface_settings.push((setting, false));
+            }
+        }
+    }
+
     pub fn set_multicombat_zone(&mut self, stream: &mut Buffer) {
         self.multi_combat_zone = stream.get_unsigned_byte() == 1;
     }
 
-    // Opcode 64: clears every ground-item stack in the local 8x8 chunk and queues the
-    // un-stall-pending-respawns half for GameScreen::tick() (needs its spawn_object_list - see
-    // PendingObjectSpawn's own comment on why Region/GameScreen-dependent work is deferred).
     pub fn clear_region_ground_items(&mut self, stream: &mut Buffer) {
         let x0 = stream.get_unsigned_byte_c();
         let y0 = stream.get_unsigned_byte_s();
@@ -1771,7 +2024,6 @@ impl World {
         self.pending_region_clears.push((x0, y0, self.plane));
     }
 
-    // Opcode 70: repositions an existing interface.
     pub fn reposition_interface(&mut self, stream: &mut Buffer) {
         let x = stream.get_short();
         let y = stream.get_signed_le_short();
@@ -1782,9 +2034,6 @@ impl World {
         }
     }
 
-    // Opcode 72: wipes an interface's item-id array to 0. Java's own code double-writes each slot
-    // (-1 immediately overwritten by 0) - a no-op dead write, net effect is just zeroing, which is
-    // all this ports.
     pub fn clear_interface_inventory_slots(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_short() as usize;
         if let Some(interface) = self.rs_interfaces.get_mut(interface_id) {
@@ -1794,46 +2043,53 @@ impl World {
         }
     }
 
-    // Opcode 74: server-driven music track switch, gated on prevSong==0 so it won't interrupt a
-    // track mid-transition. Java also fires an OnDemandFetcher.request(2, ...) - skipped, nothing
-    // in this port drives an ongoing on-demand connection (see field comment).
     pub fn change_music_track(&mut self, stream: &mut Buffer) {
         let mut song_id = stream.get_unsigned_short();
         if song_id == 0xffff {
             song_id = -1;
         }
-        if song_id != self.current_song && self.prev_song == 0 {
+        if song_id != self.current_song && self.music_enabled && self.prev_song == 0 {
             self.next_song = song_id;
             self.song_changing = true;
         }
         self.current_song = song_id;
     }
 
-    // Opcode 121: counterpart to opcode 74 above, but explicitly sets both prev/next and clears
-    // the "changing" flag rather than setting it.
     pub fn queue_music_track(&mut self, stream: &mut Buffer) {
         let next_song = stream.get_unsigned_short_a();
         let previous_song = stream.get_unsigned_le_short_a();
-        self.next_song = next_song;
-        self.song_changing = false;
-        self.prev_song = previous_song;
+        if self.music_enabled {
+            self.next_song = next_song;
+            self.song_changing = false;
+            self.prev_song = previous_song;
+        }
     }
 
-    // Opcode 78: stops the local player's walk queue destination. Zero payload. Inert - no
-    // click-to-walk/doWalkTo pathfinding exists to read a destination from (see AGENTS.md).
     pub fn cancel_walk_destination(&mut self) {
         self.destination_x = 0;
     }
 
-    // Opcode 85: lightweight position sync - no side effects (see field comment on why nothing in
-    // this port actually consumes it).
+    pub fn clear_top_interfaces(&mut self) -> (bool, bool) {
+        let mut cleared_tab = false;
+        let mut cleared_chatbox = false;
+        if self.inventory_overlay_interface_id != -1 {
+            self.inventory_overlay_interface_id = -1;
+            cleared_tab = true;
+        }
+        if self.chatbox_interface_id != -1 {
+            self.chatbox_interface_id = -1;
+            cleared_chatbox = true;
+        }
+        self.open_interface_id = -1;
+        (cleared_tab, cleared_chatbox)
+    }
+
+    // Nothing in this port consumes these fields yet.
     pub fn set_player_local_position(&mut self, stream: &mut Buffer) {
         self.player_position_y = stream.get_unsigned_byte_c();
         self.player_position_x = stream.get_unsigned_byte_c();
     }
 
-    // Opcode 87's twin at the handler level is above; opcode 104 configures one of 5
-    // right-click-menu action labels, with an "unpinned/pinned-to-top" flag.
     pub fn set_player_action_text(&mut self, stream: &mut Buffer) {
         let action_id = stream.get_unsigned_byte_c();
         let action_at_top = stream.get_unsigned_byte_a();
@@ -1849,11 +2105,6 @@ impl World {
         }
     }
 
-    // Opcode 105 (also reachable via opcode 60's group-container loop below): a proximity-gated
-    // positional sound effect - only queued if the local player is within `boundary_size` tiles of
-    // the effect's tile. Distinct from opcode 174 below, which is unconditional/global. Java's
-    // trackDelay also folds in Effect.effectDelays[trackId] - not threaded through here, since
-    // World has no access to the loaded Effect table (see AGENTS.md's audio scope note); left at 0.
     pub fn add_track_effect(&mut self, stream: &mut Buffer) {
         let position_offset = stream.get_unsigned_byte();
         let player_position_x = self.local_player().x >> 7;
@@ -1866,6 +2117,7 @@ impl World {
         let loop_count = data & 7;
         if (player_position_x - x).abs() <= boundary_size
             && (player_position_y - y).abs() <= boundary_size
+            && self.effects_enabled
             && self.track_count < 50
         {
             self.track_ids[self.track_count] = track_id;
@@ -1875,13 +2127,11 @@ impl World {
         }
     }
 
-    // Opcode 174: generic "play this sound effect id, looped N times, after this delay" - no
-    // position/proximity gating at all, unlike opcode 105 above.
     pub fn add_sound_effect(&mut self, stream: &mut Buffer) {
         let track_id = stream.get_unsigned_le_short();
         let loop_count = stream.get_unsigned_byte();
         let delay = stream.get_unsigned_le_short();
-        if self.track_count < 50 {
+        if self.effects_enabled && self.track_count < 50 {
             self.track_ids[self.track_count] = track_id;
             self.track_loop[self.track_count] = loop_count;
             self.track_delay[self.track_count] = delay;
@@ -1889,10 +2139,6 @@ impl World {
         }
     }
 
-    // Opcode 160 (also reachable via opcode 60's group-container loop below): in-place
-    // model/animation swap on an object that must already exist at the tile - a no-op if it
-    // doesn't. Resolving the swap needs Region/GameObjectDefinitionIndex data only GameScreen
-    // holds (see PendingAnimateObject's own comment).
     pub fn animate_object(&mut self, stream: &mut Buffer) {
         let position_offset = stream.get_unsigned_byte_s();
         let player_position_x = self.local_player().x >> 7;
@@ -1917,9 +2163,6 @@ impl World {
         }
     }
 
-    // Port of Client.parseGroupPacket() - the shared sub-dispatcher opcode 60's batch container
-    // (and several standalone opcodes - 4/44/84/101/105/117/147/151/156/160/215) both route
-    // through.
     fn parse_group_packet(&mut self, stream: &mut Buffer, opcode: i32) {
         match opcode {
             4 => self.add_stationary_graphic(stream),
@@ -1937,9 +2180,6 @@ impl World {
         }
     }
 
-    // Opcode 60: a batch of group-packet sub-records (see parse_group_packet above). The leading
-    // playerPositionY/X pair is read to stay byte-aligned with Java but, same as opcodes 64/85's
-    // own fields, isn't consumed by anything else in this port's architecture.
     pub fn parse_batch_packet(&mut self, stream: &mut Buffer, packet_size: i32) {
         self.player_position_y = stream.get_unsigned_byte();
         self.player_position_x = stream.get_unsigned_byte_c();
@@ -1949,19 +2189,14 @@ impl World {
         }
     }
 
-    // Opcode 110: run/special energy bar update.
     pub fn update_run_energy(&mut self, stream: &mut Buffer) {
         self.player_energy = stream.get_unsigned_byte();
     }
 
-    // Opcode 114: schedules the "system update in N" countdown/disconnect timer.
     pub fn set_system_update_timer(&mut self, stream: &mut Buffer) {
         self.system_update_time = stream.get_unsigned_short() * 30;
     }
 
-    // Opcode 134: updates one skill's level/XP and recomputes its virtual (skillcape) max level
-    // from scratch every time (matching Java's EXPERIENCE_TABLE scan exactly, not just bumped on
-    // a level-up).
     pub fn update_skill(&mut self, stream: &mut Buffer) {
         let skill_id = stream.get_unsigned_byte() as usize;
         let skill_exp = stream.get_me_s_int();
@@ -1977,10 +2212,7 @@ impl World {
         }
     }
 
-    // Opcode 166: sets the cutscene camera's *position* target (paired with opcode 177's
-    // *rotation* target below). The actual x/y/z snap needs Region's floor-height data (via
-    // getFloorDrawHeight) only GameScreen holds, so it's deferred - see
-    // cutscene_position_snap_pending's drain in GameScreen::tick().
+    // The x/y/z snap is deferred to GameScreen (needs Region floor-height data).
     pub fn set_cutscene_camera_position(&mut self, stream: &mut Buffer) {
         self.cutscene_active = true;
         self.cutscene_position_tile_x = stream.get_unsigned_byte();
@@ -1993,11 +2225,7 @@ impl World {
         }
     }
 
-    // Opcode 176: account/recovery status + unread messages. Java's side effect past the field
-    // writes (a signlink DNS lookup plus a linear RSInterface.cache scan to auto-open the
-    // report-abuse/recovery-nag screen) is real now (see below) except the DNS lookup itself,
-    // which needs no equivalent here: `last_address`/`decode_dns` already give a displayable
-    // address, and nothing in this port does a reverse-DNS hostname lookup for display.
+    // The DNS reverse-lookup side effect isn't ported; the report-abuse auto-open below is.
     pub fn set_recovery_status(&mut self, stream: &mut Buffer) {
         self.days_since_recovery_change = stream.get_unsigned_byte_c();
         self.unread_messages = stream.get_unsigned_le_short_a();
@@ -2005,8 +2233,7 @@ impl World {
         self.last_address = stream.get_me_b_int();
         self.days_since_login = stream.get_unsigned_le_short();
         if self.last_address != 0 && self.open_interface_id == -1 {
-            // Port of Client.clearTopInterfaces() - the outgoing opcode 130 it also sends isn't,
-            // since World (the packet-reader thread) has no Session to send through.
+            // The outgoing opcode 130 Java also sends here isn't ported (no Session here).
             self.inventory_overlay_interface_id = -1;
             self.chatbox_interface_id = -1;
             self.open_interface_id = -1;
@@ -2027,9 +2254,7 @@ impl World {
         }
     }
 
-    // Opcode 177: sets the cutscene camera's *rotation* target. Same floor-height-needs-Region
-    // deferral as opcode 166 above - see cutscene_rotation_snap_pending's drain in
-    // GameScreen::tick().
+    // Same Region-floor-height deferral as set_cutscene_camera_position.
     pub fn set_cutscene_camera_rotation(&mut self, stream: &mut Buffer) {
         self.cutscene_active = true;
         self.cutscene_rotation_tile_x = stream.get_unsigned_byte();
@@ -2042,9 +2267,6 @@ impl World {
         }
     }
 
-    // Opcode 185: packs the local player's own appearance (or NPC-disguise id) into an
-    // interface's model slot (e.g. a character-summary portrait) - reads live player state, not
-    // the packet body itself beyond the target interface id.
     pub fn set_self_appearance_model(&mut self, stream: &mut Buffer) {
         let interface_id = stream.get_unsigned_short_a() as usize;
         let player = self.players[LOCAL_PLAYER_ID].as_ref().unwrap();
@@ -2064,13 +2286,6 @@ impl World {
         }
     }
 
-    // Opcode 196: a private message, filtered against the 100-entry dedupe ring buffer and (for
-    // ranks <=1) the ignore list, then queued for GameScreen::push_message to display. Message
-    // length is implicit from packet_size (packet_size - 13 bytes of encoded text), not a
-    // prefixed count - matches Java's TextInput.readFromStream(packetSize - 13, stream) call.
-    // Java also gates on `inTutorial == 0` - skipped, no tutorial state exists in this port.
-    // Java's non-rank-3 branch also runs the text through Censor.censor() - skipped, Censor's
-    // word-filter algorithm isn't ported yet (CensorData only loads its lookup tables so far).
     pub fn add_private_chat_message(&mut self, stream: &mut Buffer, packet_size: i32) {
         let name_as_long = stream.get_long();
         let message_id = stream.get_int();
@@ -2082,12 +2297,15 @@ impl World {
         let text_len = (packet_size - 13).max(0) as usize;
         let start = stream.position;
         stream.position += text_len;
-        if !ignored {
+        if !ignored && self.in_tutorial == 0 {
             self.private_messages[self.private_message_pointer] = message_id;
             self.private_message_pointer = (self.private_message_pointer + 1) % 100;
-            let message = crate::text_input::read_from_stream(
+            let mut message = crate::text_input::read_from_stream(
                 &stream.data[start..(start + text_len).min(stream.data.len())],
             );
+            if player_rights != 3 {
+                message = crate::censor::censor(&self.censor_data, &message);
+            }
             let name =
                 super::text_class::format_name(&super::text_class::long_to_name(name_as_long));
             let (type_, display_name) = match player_rights {
@@ -2103,37 +2321,28 @@ impl World {
         }
     }
 
-    // Opcode 206: server-pushed echo of chat privacy settings (as opposed to GameScreen's own
-    // copies, which track the user's own clicks) - diffed against GameScreen's copies in
-    // GameScreen::tick(), same pattern as tab_interface_ids etc.
     pub fn set_chat_privacy_settings(&mut self, stream: &mut Buffer) {
         self.public_chat_mode = stream.get_unsigned_byte();
         self.private_chat_mode = stream.get_unsigned_byte();
         self.trade_mode = stream.get_unsigned_byte();
     }
 
-    // Opcode 214: bulk-replaces the entire ignore list in one shot - length is implicit in the
-    // packet size (each entry is an 8-byte long), same pattern as opcode 196's trailing text.
     pub fn load_ignore_list(&mut self, stream: &mut Buffer, packet_size: i32) {
         let count = (packet_size / 8).max(0) as usize;
         self.ignore_list = (0..count).map(|_| stream.get_long()).collect();
     }
 
-    // Opcode 221
     pub fn set_friend_list_status(&mut self, stream: &mut Buffer) {
         self.friend_list_status = stream.get_unsigned_byte();
     }
 
-    // Opcode 253: a public system message, or (when the text carries a magic `:tradereq:`/
-    // `:duelreq:`/`:chalreq:` suffix) a trade/duel/challenge request notification - Java bakes
-    // this mini-dispatch into one opcode via string-suffix sniffing rather than separate opcodes.
-    // Also gates on `inTutorial == 0` in Java - skipped, no tutorial state exists in this port.
     pub fn add_public_chat_message(&mut self, stream: &mut Buffer) {
         let message = stream.get_string();
         if let Some(colon) = message.find(':') {
             let name = message[..colon].to_string();
             let name_as_long = super::text_class::name_to_long(&name);
-            let ignored = self.ignore_list.iter().any(|&n| n == name_as_long);
+            let ignored =
+                self.ignore_list.iter().any(|&n| n == name_as_long) || self.in_tutorial != 0;
             if message.ends_with(":tradereq:") {
                 if !ignored {
                     self.pending_chat_messages.push(PendingChatMessage {
@@ -2171,12 +2380,10 @@ impl World {
         });
     }
 
-    // Opcode 240: carried-weight display update.
     pub fn update_weight(&mut self, stream: &mut Buffer) {
         self.player_weight = stream.get_short();
     }
 
-    // Opcode 249: the local player's index in the global player list, plus membership flag.
     pub fn set_membership_status(&mut self, stream: &mut Buffer) {
         self.membership_status = stream.get_unsigned_byte_a();
         self.player_list_id = stream.get_unsigned_short_a();

@@ -1,6 +1,7 @@
 use crate::cache::Archive;
 use crate::cache::buffer::Buffer;
 
+#[derive(Clone)]
 pub struct AnimationSequence {
     pub frame_count: i32,
     pub primary_frames: Vec<i32>,
@@ -40,12 +41,16 @@ impl Default for AnimationSequence {
 }
 
 impl AnimationSequence {
-    // Java falls back to Animation.forFrameId(...).displayLength when the parsed length is 0 -
-    // skipped since that needs the animation-frame archive data, which is only fetch-counted
-    // during boot, not parsed (see AGENTS.md). frame_lengths[frame] is non-zero in most real
-    // data anyway.
+    // Unlike Java, doesn't memoize the looked-up length back into frame_lengths (would need &mut self).
     pub fn get_frame_length(&self, frame: i32) -> i32 {
-        let frame_length = self.frame_lengths[frame as usize];
+        let mut frame_length = self.frame_lengths[frame as usize];
+        if frame_length == 0 {
+            if let Some(animation) =
+                crate::model::animation_for_frame_id(self.primary_frames[frame as usize])
+            {
+                frame_length = animation.display_length;
+            }
+        }
         if frame_length == 0 { 1 } else { frame_length }
     }
 

@@ -1,7 +1,3 @@
-// Port of OnDemandData.java - one in-flight (or completed) live on-demand fetch request/result.
-// Only meaningful alongside OnDemandFetcher's live request/response protocol, which is a
-// documented scope boundary (see README.md/ondemand.rs) - no code in this port constructs one
-// of these yet, but the type itself is a trivial, complete, standalone port either way.
 pub struct OnDemandData {
     pub data_type: i32,
     pub buffer: Option<Vec<u8>>,

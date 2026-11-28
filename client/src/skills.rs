@@ -33,10 +33,6 @@ pub const SKILL_ENABLED: [bool; 25] = [
     true, true, true, false, true, false, false, false, false,
 ];
 
-// Port of Client's EXPERIENCE_TABLE static initialiser - cumulative XP required to reach level
-// n+1, divided by 4. Shared by World::update_skill (recomputing skillMaxLevel) and
-// GameScreen::parse_interface_opcode (opcode 6's "experience for this skill's virtual max level"
-// lookup).
 pub fn experience_table() -> [i32; 99] {
     let mut table = [0i32; 99];
     let mut total_exp = 0i32;

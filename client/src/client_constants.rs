@@ -1,11 +1,3 @@
-// A handful of small constant tables that live as `static`/`final` fields directly on
-// Client.java (10631 lines, out of scope - see AGENTS.md/README). Client.java itself isn't
-// ported, but several under-900-line classes (Player, NPC, GameObject, EntityDefinition,
-// GameObjectDefinition) need these exact values to port their own methods faithfully, so they're
-// pulled out here rather than left as magic numbers or dead/missing lookups.
-
-// Per-body-part recolour palettes used by character appearance model building (indices 0-4:
-// hair, torso, legs, feet, skin).
 pub const APPEARANCE_COLOURS: [&[i32]; 5] = [
     &[
         6798, 107, 10283, 16, 4797, 7744, 5799, 4634, 33697, 22433, 2983, 54193,
@@ -27,9 +19,6 @@ pub const BEARD_COLOURS: [i32; 16] = [
     25486,
 ];
 
-// Client.java computes this once in its constructor as `2^(bit+1) - 1` for bit in 0..32 (int
-// overflow wraps bit 31 to -1, i.e. all bits set) - ported as a function rather than a literal
-// table since it's pure arithmetic.
 pub fn bitfield_max_value(bit: i32) -> i32 {
     let mut total_exp: i32 = 2;
     for _ in 0..bit {

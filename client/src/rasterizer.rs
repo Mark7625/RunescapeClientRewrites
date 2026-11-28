@@ -5,9 +5,6 @@ use crate::gfx::{DrawingArea, IndexedImage};
 mod triangle_fill_test {
     use super::*;
 
-    // Self-contained (no cache dependency): two triangles sharing a diagonal should tile a
-    // rectangle exactly, with no gaps or double-painted seams, the same way terrain's shaded
-    // quads already rely on drawShadedTriangle's edge-tie-breaking to do.
     #[test]
     fn draw_flat_triangle_tiles_a_rectangle_with_no_gaps() {
         let mut rasterizer = Rasterizer::new(true);
@@ -30,15 +27,6 @@ mod triangle_fill_test {
         }
     }
 
-    // Ignored by default since it needs a real cache (e.g. `cache/`) with texture data - run
-    // with `cargo test -- --ignored`. Exercises the real decode path (ensure_texture_loaded's
-    // getTexturePixels port) and draw_textured_triangle/method379 against real texture bytes.
-    // Checks the painted output has as many distinct colours as the source texture has distinct
-    // raw palette indices - not just "didn't panic", but that per-pixel UV sampling genuinely
-    // varies across the triangle instead of degenerating to one fixed texel (which is what a
-    // vertex placed at the texture-space origin, (u,v)=(0,0), causes here - the cross-product
-    // terms in drawTexturedTriangle's plane-equation setup multiply by that vertex's own (u,v),
-    // zeroing out - so the chosen coefficients below deliberately keep every vertex off-origin).
     #[test]
     #[ignore]
     fn draws_a_real_textured_triangle_without_panicking() {
@@ -85,9 +73,6 @@ mod triangle_fill_test {
         let (width, height) = (32, 32);
         let mut drawing_area = DrawingArea::new(width, height);
         rasterizer.set_bounds(width, height);
-        // Vertex A at (u,v)=(2000,3000), B at (600000,100000), C at (200000,700000) - all three
-        // off the texture-space origin (see the comment above) - with a constant depth (65536)
-        // across all three vertices, i.e. a fronto-parallel (non-perspective-distorted) triangle.
         rasterizer.draw_textured_triangle(
             &mut drawing_area,
             0,
@@ -142,25 +127,16 @@ pub struct Rasterizer {
     pub loaded_texture_count: i32,
     pub sine: Vec<i32>,
     pub cosine: Vec<i32>,
-    // Java's Rasterizer.alpha/restrictEdges - set by the caller (WorldController's
-    // renderPlainTile/renderShapedTile) immediately before each drawShadedTriangle call, not
-    // ever passed as a parameter.
     pub alpha: i32,
     pub restrict_edges: bool,
-    // Java's anIntArray1468 - a 32768/i reciprocal table (index 0 unused) that method375 uses to
-    // replace a per-span division with a multiply+shift.
+    pub textured: bool,
     an_int_array_1468: Vec<i32>,
-    // Java's anIntArray1469 (aliased by Model as modelIntArray4) - a 0x10000/j reciprocal table
-    // (index 0 unused) used by Model's near-plane clip subdivision (method485) to interpolate a
-    // clipped vertex's screen position/colour between the two vertices it sits between.
     pub an_int_array_1469: Vec<i32>,
     average_texture_colour: Vec<i32>,
-    // Java's transparent[]/textureLastUsed[]/textureGetCount - texel-cache bookkeeping for
-    // getTexturePixels()'s LRU eviction and the opaque/transparent fast path drawTexturedTriangle
-    // picks between.
     transparent: Vec<bool>,
-    texture_last_used: Vec<i32>,
-    texture_get_count: i32,
+    // pub(crate) so GameScreen::animate_texture can read this.
+    pub(crate) texture_last_used: Vec<i32>,
+    pub(crate) texture_get_count: i32,
 }
 
 impl Rasterizer {
@@ -202,6 +178,7 @@ impl Rasterizer {
             cosine,
             alpha: 0,
             restrict_edges: false,
+            textured: true,
             an_int_array_1468,
             an_int_array_1469,
             average_texture_colour: vec![0; 50],
@@ -248,6 +225,14 @@ impl Rasterizer {
         let byte_g = (g * 256.0) as i32;
         let byte_b = (b * 256.0) as i32;
         (byte_r << 16) + (byte_g << 8) + byte_b
+    }
+
+    pub fn set_default_bounds(&mut self, drawing_area: &DrawingArea) {
+        self.line_offsets = (0..drawing_area.height)
+            .map(|y| drawing_area.width * y)
+            .collect();
+        self.centre_x = drawing_area.width / 2;
+        self.centre_y = drawing_area.height / 2;
     }
 
     pub fn calculate_palette(&mut self, mut brightness: f64) {
@@ -333,7 +318,7 @@ impl Rasterizer {
         }
     }
 
-    fn reset_texture(&mut self, texture_id: usize) {
+    pub(crate) fn reset_texture(&mut self, texture_id: usize) {
         if self.texel_cache[texture_id].is_none() {
             return;
         }
@@ -342,6 +327,11 @@ impl Rasterizer {
                 pool.push(texels);
             }
         }
+    }
+
+    pub fn clear_texture_cache(&mut self) {
+        self.texel_array_pool = None;
+        self.texel_cache = vec![None; 50];
     }
 
     pub fn reset_textures(&mut self) {
@@ -365,7 +355,10 @@ impl Rasterizer {
         let mut red = 0;
         let mut green = 0;
         let mut blue = 0;
-        let palette = self.texture_palettes[texture_id].as_ref().unwrap();
+        // Rust-only guard: Java crashes here too on a failed texture load; this port returns black instead.
+        let Some(palette) = self.texture_palettes[texture_id].as_ref() else {
+            return 0;
+        };
         let colour_count = palette.len() as i32;
         for &colour in palette {
             red += (colour >> 16) & 0xff;
@@ -382,9 +375,6 @@ impl Rasterizer {
         rgb
     }
 
-    // Port of Rasterizer.drawFlatTriangle() - `colour` is an already-resolved RGB colour (not an
-    // HSL index like drawShadedTriangle's), matching method377's direct read of it with no
-    // HSL_TO_RGB lookup.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_flat_triangle(
         &self,
@@ -726,8 +716,6 @@ impl Rasterizer {
         }
     }
 
-    // Port of Rasterizer.method377() - the flat-colour span fill drawFlatTriangle uses (no HSL
-    // lookup, no per-pixel colour interpolation - `colour` is already final RGB).
     fn fill_flat_span(
         &self,
         drawing_area: &mut DrawingArea,
@@ -744,23 +732,13 @@ impl Rasterizer {
                 l = 0;
             }
         }
-        // Rust-only safety net: Java's unchecked array write would silently corrupt adjacent
-        // memory if l/i1 ever end up outside the buffer's own row bounds - e.g. a type-6 interface
-        // widget's renderSingle has no near-plane clip (matches Java - see its own doc comment),
-        // so an extreme model_zoom/rotation can still blow a vertex's projected x arbitrarily far
-        // out even with restrict_edges already applied above. Rust can't silently corrupt, so
-        // clamp to the row's real bounds instead of panicking; a strict no-op whenever
-        // restrict_edges already bounded things correctly.
+        // Rust-only: clamp l/i1 to the row's bounds instead of letting an out-of-range write panic.
         l = l.clamp(0, drawing_area.width);
         i1 = i1.clamp(0, drawing_area.width);
         if l >= i1 {
             return;
         }
-        // Rust-only safety net, same reasoning as the l/i1 clamp above but for `row`: an extreme
-        // projected y (same unclipped-near-plane scenario) can walk `row` itself past the
-        // buffer's bounds well before l/i1 would ever catch it, since row accumulates by `width`
-        // once per scanline independently of l/i1. Java would silently corrupt memory here; skip
-        // the scanline instead of panicking.
+        // Rust-only: same, but for `row`, which can walk past the buffer's bounds on its own.
         if row < 0 || row + i1 > drawing_area.pixels.len() as i32 {
             return;
         }
@@ -806,11 +784,7 @@ impl Rasterizer {
         }
     }
 
-    // Port of Rasterizer.getTexturePixels()'s cache-ensure half - must be called before
-    // draw_textured_triangle() for the same texture_id, since that takes &self (it only reads
-    // the texel cache/transparent flag this populates - see its own doc comment for why the
-    // split exists). Java returns the array directly since it doesn't need to prove to a borrow
-    // checker that nothing else is holding `self` mutably at the same time.
+    // Split from draw_textured_triangle since that takes &self and only reads the cache this populates.
     pub fn ensure_texture_loaded(&mut self, texture_id: usize) {
         self.texture_last_used[texture_id] = self.texture_get_count;
         self.texture_get_count += 1;
@@ -830,12 +804,22 @@ impl Rasterizer {
                         target = Some(t);
                     }
                 }
-                self.texel_cache[target.unwrap()].take().unwrap()
+                // Rust-only guard: no pooled buffer and nothing cached yet to evict.
+                let Some(target) = target else { return };
+                self.texel_cache[target].take().unwrap()
             }
         };
 
-        let background = self.texture_images[texture_id].as_ref().unwrap();
-        let texture_palette = self.texture_palettes[texture_id].as_ref().unwrap();
+        // Rust-only guard: Java crashes on a texture that failed to load too, but that would also poison this port's shared World mutex.
+        let (Some(background), Some(texture_palette)) = (
+            self.texture_images[texture_id].as_ref(),
+            self.texture_palettes[texture_id].as_ref(),
+        ) else {
+            if let Some(pool) = &mut self.texel_array_pool {
+                pool.push(texels);
+            }
+            return;
+        };
         let mut transparent = false;
         if self.low_memory {
             for texel_pointer in 0..4096usize {
@@ -885,10 +869,7 @@ impl Rasterizer {
         self.texel_cache[texture_id] = Some(texels);
     }
 
-    // Port of Rasterizer.drawTexturedTriangle() - z_a/z_b/z_c here are perspective-correct depth
-    // (1/w), not colour (unlike drawShadedTriangle's z_a/z_b/z_c). `opaque` is Java's static
-    // `opaque` field, set once per call from `!transparent[texture_id]` - passed as a plain
-    // argument here instead of mutated self state, same reasoning as the ensure/draw split above.
+    // Java's `opaque` is a static field; here it's threaded through as a plain argument.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_textured_triangle(
         &self,
@@ -913,7 +894,10 @@ impl Rasterizer {
         mut j4: i32,
         texture_id: usize,
     ) {
-        let texture = self.texel_cache[texture_id].as_ref().unwrap();
+        // Rust-only guard: a texture that failed to load has no texels, so skip instead of crashing.
+        let Some(texture) = self.texel_cache[texture_id].as_ref() else {
+            return;
+        };
         let opaque = !self.transparent[texture_id];
         k2 = j2 - k2;
         j3 = i3 - j3;
@@ -1808,11 +1792,6 @@ impl Rasterizer {
         }
     }
 
-    // Port of Rasterizer.method379() - the perspective-correct textured span fill. j1/k1 here are
-    // the span's start/end depth (1/w, not colour); l1/i2/j2 are the per-row mutable UV-stepping
-    // state the caller (draw_textured_triangle) threads through and re-derives for the next row
-    // itself - this method never writes them back. k2/l2/i3 are the constant per-triangle affine
-    // coefficients.
     #[allow(clippy::too_many_arguments)]
     fn draw_textured_span(
         &self,
@@ -1838,8 +1817,8 @@ impl Rasterizer {
         let k3;
         if self.restrict_edges {
             let j3_unshifted = (k1 - j1) / (i1 - l);
-            if i1 > self.centre_x {
-                i1 = self.centre_x;
+            if i1 > drawing_area.center_x {
+                i1 = drawing_area.center_x;
             }
             if l < 0 {
                 j1 -= l * j3_unshifted;
@@ -1898,10 +1877,7 @@ impl Rasterizer {
         i3: i32,
         opaque: bool,
     ) {
-        // Rust-only safety net - see fill_flat_span's own comment. Unlike the flat/shaded fills,
-        // this textured path never clamps l/i1 to drawing_area.width at all, so an extreme
-        // projected coordinate (same unclipped-near-plane scenario) can walk `row + l`/`row + i1`
-        // straight out of the pixel buffer's bounds. Skip the span rather than crash.
+        // Rust-only: this path never clamps l/i1, so skip the span if it would run out of bounds.
         if row + l < 0 || row + i1 > drawing_area.pixels.len() as i32 {
             return;
         }
@@ -2158,7 +2134,6 @@ impl Rasterizer {
         }
     }
 
-    // Port of Rasterizer.drawShadedTriangle() - z_a/z_b/z_c are packed-HSL colours, not depth.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_shaded_triangle(
         &self,
@@ -2690,8 +2665,6 @@ impl Rasterizer {
         }
     }
 
-    // Port of Rasterizer.method375() - Java's `textured` flag is always true, so only that
-    // branch is ported (the `!textured` branch is dead code in Java itself).
     fn fill_shaded_span(
         &self,
         drawing_area: &mut DrawingArea,
@@ -2701,6 +2674,10 @@ impl Rasterizer {
         mut j1: i32,
         k1: i32,
     ) {
+        if !self.textured {
+            self.fill_shaded_span_untextured(drawing_area, row, l, i1, j1, k1);
+            return;
+        }
         let mut pointer;
         let mut l1: i32;
         let count: i32;
@@ -2713,8 +2690,7 @@ impl Rasterizer {
                 j1 -= l * l1;
                 l = 0;
             }
-            // Rust-only safety net - see fill_flat_span's own comment on why l/i1 can still end up
-            // outside the buffer's row bounds even after the restrict_edges clamp above.
+            // Rust-only: see fill_flat_span's clamp comment.
             let clamped_i1 = i1.clamp(0, drawing_area.width);
             let clamped_l = l.clamp(0, drawing_area.width);
             if clamped_l != l {
@@ -2725,8 +2701,7 @@ impl Rasterizer {
             if l >= i1 {
                 return;
             }
-            // Rust-only safety net - see fill_flat_span's own comment on why `row` itself (not
-            // just l/i1) needs checking against the buffer's real bounds.
+            // Rust-only: see fill_flat_span's `row` bounds check.
             if row < 0 || row + i1 > drawing_area.pixels.len() as i32 {
                 return;
             }
@@ -2798,6 +2773,69 @@ impl Rasterizer {
                     pointer += 1;
                 }
             }
+        }
+    }
+
+    fn fill_shaded_span_untextured(
+        &self,
+        drawing_area: &mut DrawingArea,
+        row: i32,
+        mut l: i32,
+        mut i1: i32,
+        mut j1: i32,
+        k1: i32,
+    ) {
+        if l >= i1 {
+            return;
+        }
+        let i2 = (k1 - j1) / (i1 - l);
+        if self.restrict_edges {
+            if i1 > drawing_area.center_x {
+                i1 = drawing_area.center_x;
+            }
+            if l < 0 {
+                j1 -= l * i2;
+                l = 0;
+            }
+            if l >= i1 {
+                return;
+            }
+        }
+        // Rust-only: see fill_flat_span's clamp comment.
+        let clamped_i1 = i1.clamp(0, drawing_area.width);
+        let clamped_l = l.clamp(0, drawing_area.width);
+        if clamped_l != l {
+            j1 -= (clamped_l - l) * i2;
+        }
+        l = clamped_l;
+        i1 = clamped_i1;
+        if l >= i1 {
+            return;
+        }
+        if row < 0 || row + i1 > drawing_area.pixels.len() as i32 {
+            return;
+        }
+        let mut pointer = row + l;
+        let count = i1 - l;
+        if self.alpha == 0 {
+            for _ in 0..count {
+                drawing_area.pixels[pointer as usize] = self.hsl_to_rgb[(j1 >> 8) as usize];
+                j1 += i2;
+                pointer += 1;
+            }
+            return;
+        }
+        let k2 = self.alpha;
+        let i3 = 256 - self.alpha;
+        for _ in 0..count {
+            let mut colour = self.hsl_to_rgb[(j1 >> 8) as usize];
+            j1 += i2;
+            colour = (((colour & 0xff00ff) * i3 >> 8) & 0xff00ff) + (((colour & 0xff00) * i3 >> 8) & 0xff00);
+            let existing = drawing_area.pixels[pointer as usize];
+            drawing_area.pixels[pointer as usize] = colour
+                + (((existing & 0xff00ff) * k2 >> 8) & 0xff00ff)
+                + (((existing & 0xff00) * k2 >> 8) & 0xff00);
+            pointer += 1;
         }
     }
 }

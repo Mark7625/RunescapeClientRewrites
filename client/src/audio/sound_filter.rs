@@ -1,13 +1,8 @@
 use super::envelope::Envelope;
 use crate::cache::buffer::Buffer;
 
-// Java keeps `coefficient`/`invUnity` (and their float-precision `_coefficient`/`_invUnity`
-// scratch versions) as *static* fields shared across every SoundFilter instance - Instrument.java
-// calls one instrument's filter.compute() then immediately reads the results back through
-// `SoundFilter.coefficient`/`SoundFilter.invUnity` by class, not through that instrument's own
-// filter object. Since nothing in this port plays audio concurrently (no synthesis loop is wired
-// up yet - see README.md), these are instance fields here instead of Rust statics; behaviorally
-// identical for the same single-filter-computed-then-immediately-read-back usage pattern.
+// Java keeps `coefficient`/`invUnity` as static fields shared across every SoundFilter instance;
+// kept as instance fields here, behaviorally identical since nothing calls this concurrently.
 pub struct SoundFilter {
     pub pair_count: [i32; 2],
     pair_phase: [[[i32; 4]; 2]; 2],
@@ -94,9 +89,7 @@ impl SoundFilter {
         self.pair_count[direction] * 2
     }
 
-    // Java's `3.141593F` literal is deliberately truncated, not the real value of pi - kept
-    // exact rather than swapped for std::f32::consts::PI, which would be a real (if tiny)
-    // behavioral change.
+    // Java's `3.141593F` is a truncated pi literal; kept exact instead of std::f32::consts::PI.
     #[allow(clippy::approx_constant)]
     fn normalise(&self, alpha: f32) -> f32 {
         let f = 32.7032 * 2f32.powf(alpha);

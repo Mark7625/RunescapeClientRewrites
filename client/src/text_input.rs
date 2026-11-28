@@ -1,6 +1,3 @@
-// Port of TextInput.java - the 4-bits-per-character chat-text codec (packs the common English
-// letters/punctuation into a half-byte each, with a 2-nibble escape for the rest), used to
-// compress outgoing public chat text and decompress it back for display.
 const VALID_CHARS: [char; 61] = [
     ' ', 'e', 't', 'a', 'o', 'i', 'h', 'n', 's', 'r', 'd', 'l', 'u', 'm', 'w', 'c', 'y', 'f', 'g',
     'p', 'b', 'v', 'k', 'x', 'j', 'q', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ' ',

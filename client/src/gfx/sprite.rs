@@ -71,10 +71,21 @@ impl Sprite {
         }
     }
 
+    // Java only catches the decode failure and prints a message; this also resets to a degenerate 0x0 sprite.
     pub fn from_jpeg(bytes: &[u8]) -> Self {
-        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
-            .expect("Error converting jpg")
-            .to_rgb8();
+        let Ok(img) = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg) else {
+            println!("Error converting jpg");
+            return Sprite {
+                pixels: Vec::new(),
+                width: 0,
+                height: 0,
+                offset_x: 0,
+                offset_y: 0,
+                max_width: 0,
+                max_height: 0,
+            };
+        };
+        let img = img.to_rgb8();
         let width = img.width() as i32;
         let height = img.height() as i32;
         let mut pixels = vec![0i32; (width * height) as usize];
@@ -372,12 +383,6 @@ impl Sprite {
         }
     }
 
-    // Port of Sprite.method354()/method355() - draws this sprite onto the given DrawingArea, but
-    // masked against `background` (an IndexedImage): a destination pixel is only written where
-    // the background's own indexed pixel is 0 (its "background colour" index), so this sprite
-    // doesn't draw over whatever foreground the background image already has there. Used by
-    // Minimap's drawSprite() to lay blip icons over the minimap backdrop without overwriting its
-    // border/frame pixels.
     pub fn draw_masked(
         &self,
         background: &super::indexed_image::IndexedImage,
@@ -433,9 +438,6 @@ impl Sprite {
         }
     }
 
-    // mask and destination share the same pointer/index (the mask - background's own indexed
-    // pixels - is screen-aligned with the destination DrawingArea, so a single advancing pointer
-    // checks the mask and writes the destination at the same position).
     #[allow(clippy::too_many_arguments)]
     fn draw_masked_inner(
         source: &[i32],
@@ -474,12 +476,7 @@ impl Sprite {
         }
     }
 
-    // Port of Sprite.rotate(int, int, double) - the simple 3-arg overload. Java's decompile has
-    // all of this method's "real" parameters (centreY/width/centreX/hingeSize/height) baked into
-    // local constants, with a comment noting they "were parameters" before the decompiler
-    // inlined them away - meaning this overload is permanently fixed to one particular sprite
-    // shape (20x20, hinge at (15,15)). It's only ever called on minimapEdgeImage (the off-screen
-    // target arrow), so that's faithfully preserved rather than guessed at with real parameters.
+    // Java's decompile turned these into consts; they were originally parameters.
     pub fn rotate_simple(&self, drawing_area: &mut DrawingArea, x: i32, y: i32, rotation: f64) {
         const CENTRE_Y: i32 = 15;
         const WIDTH: i32 = 20;
@@ -495,9 +492,7 @@ impl Sprite {
         let mut row_x = (CENTRE_X << 16) + (negative_centre_y * sine + negative_centre_x * cosine);
         let mut row_y = (CENTRE_Y << 16) + (negative_centre_y * cosine - negative_centre_x * sine);
         let mut dest_row_start = x + y * drawing_area.width;
-        // Java wraps this whole method in a try/catch that just swallows any exception (the
-        // occasional out-of-range pixel read/write from the rotation math) - bounds-checked
-        // get()/get_mut() stand in for that here instead of letting it panic.
+        // Java wraps this in a try/catch that swallows exceptions; bounds-checked get()/get_mut() stand in for that here.
         for _row in 0..HEIGHT {
             let mut dest_pointer = dest_row_start;
             let mut px = row_x;
@@ -536,9 +531,7 @@ impl Sprite {
         width: i32,
         centre_x: i32,
     ) {
-        // Java wraps this whole method in a try/catch that just swallows any exception (the
-        // occasional out-of-range pixel read/write from the rotation math) - bounds-checked
-        // gets() standing in for that here instead of letting it panic.
+        // Java wraps this in a try/catch that swallows exceptions; bounds-checked gets() stand in for that here.
         let negative_centre_x = -width / 2;
         let negative_centre_y = -height / 2;
         let mut offset_y = ((rotation as f64 / 326.11).sin() * 65536.0) as i32;

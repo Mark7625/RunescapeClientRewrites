@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use crate::cache::Archive;
 use crate::cache::buffer::Buffer;
 use crate::model::Model;
@@ -13,6 +15,8 @@ pub struct SpotAnimation {
     pub rotation: i32,
     pub model_light_falloff: i32,
     pub model_light_ambient: i32,
+    // Java's modelCache is shared and keyed by id; a per-instance slot is equivalent here.
+    model_cache: RefCell<Option<Model>>,
 }
 
 impl Default for SpotAnimation {
@@ -28,6 +32,7 @@ impl Default for SpotAnimation {
             rotation: 0,
             model_light_falloff: 0,
             model_light_ambient: 0,
+            model_cache: RefCell::new(None),
         }
     }
 }
@@ -73,13 +78,10 @@ impl SpotAnimation {
         }
     }
 
-    // Port of SpotAnimation.getModel(). Java also memoizes the result in a shared,
-    // all-spot-animations Cache keyed by id - dropped since nothing would ever be cached while
-    // Model::get_model always returns None (see collection.rs for the Cache type itself).
-    // `original_model_colours[0] != 0` (not `[colour]`) is a literal port of a quirk in the
-    // decompiled source - every colour slot is gated on whether the FIRST slot is set, not its
-    // own.
     pub fn get_model(&self) -> Option<Model> {
+        if let Some(model) = self.model_cache.borrow().as_ref() {
+            return Some(model.clone());
+        }
         let mut model = Model::get_model(self.model_id)?;
         for colour in 0..6 {
             if self.original_model_colours[0] != 0 {
@@ -89,6 +91,7 @@ impl SpotAnimation {
                 );
             }
         }
+        *self.model_cache.borrow_mut() = Some(model.clone());
         Some(model)
     }
 }

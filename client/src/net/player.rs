@@ -17,10 +17,8 @@ use super::text_class::{format_name, long_to_name};
 pub struct Player {
     pub entity: Entity,
     pub rights: i32,
-    // npcAppearance in Java resolves to a full EntityDefinition reference; resolving that needs
-    // the definition table the networking layer doesn't otherwise depend on, so this is just the
-    // definition id (see AGENTS.md - deliberate simplification, not required to read the wire
-    // protocol correctly).
+    // npcAppearance in Java resolves to a full EntityDefinition reference; here it's just the
+    // definition id, since the networking layer doesn't have the definition table.
     pub npc_appearance: Option<i32>,
     pub prevent_rotation: bool,
     pub body_part_colour: [i32; 5],
@@ -41,15 +39,12 @@ pub struct Player {
     pub player_tile_height: i32,
     pub player_tile_width: i32,
     pub skill: i32,
-    // aLong1697 in Java - the appearance_offset of the last successfully-built animated model,
-    // used as a fallback cache key when the current appearance can't be fully resolved yet
-    // (some equip/body sub-model still pending). -1 means "nothing cached yet".
     a_long_1697: i64,
-    // anInt1711/anInt1713 in Java - the world x/y the current modified-appearance playerModel
-    // override was captured at, used to translate it back onto this player's live position.
     pub(crate) an_int_1711: i32,
     pub(crate) an_int_1713: i32,
-    pub player_model: Option<Model>,
+    // Boxed - an inline Model would make every Option<Player> slot in World::players this
+    // large even for the vast majority that are empty.
+    pub player_model: Option<Box<Model>>,
 }
 
 impl Deref for Player {
@@ -95,13 +90,15 @@ impl Player {
             }
         }
 
-        // Java clamps each colour to Client.APPEARANCE_COLOURS[bodyPart].length - needs a table
-        // outside what the networking layer loads, so is skipped here (see the npc_appearance
-        // comment above). `team` (also derived here in Java, from equipped items' teamId) is
-        // resolved lazily instead, by resolve_team() below - same table problem, but the caller
-        // that needs it (GameScreen, building minimap dots) does have GameAssets in reach.
+        // team is resolved lazily by resolve_team() below - the item-definition table isn't in reach here.
         for body_part in 0..5usize {
-            self.body_part_colour[body_part] = stream.get_unsigned_byte();
+            let colour = stream.get_unsigned_byte();
+            self.body_part_colour[body_part] =
+                if colour as usize >= APPEARANCE_COLOURS[body_part].len() {
+                    0
+                } else {
+                    colour
+                };
         }
 
         self.stand_animation_id = stream.get_unsigned_le_short();
@@ -165,10 +162,6 @@ impl Player {
         self.appearance_offset = self.appearance_offset.wrapping_add(self.gender as i64);
     }
 
-    // Port of the `team` half of updatePlayerAppearance()'s equipment loop, deferred to call
-    // time (see the comment above) - last equipped slot with a nonzero teamId wins, same as
-    // Java's "overwrite this.team each time team != 0" loop. Stays 0 for an NPC-appearance
-    // override, matching Java never reaching this code after that branch's early `break`.
     pub fn resolve_team(&self, item_definition_index: &ItemDefinitionIndex) -> i32 {
         if self.npc_appearance.is_some() {
             return 0;
@@ -185,14 +178,7 @@ impl Player {
         team
     }
 
-    // Port of Player.java (root package, the renderable wrapper - distinct from this net::Player,
-    // which only holds the wire-parsed appearance state Java's Player class extends via Entity).
-    // Real equip/body-model composition and recolour chain; bottoms out at IdentityKit/
-    // ItemDefinition's own Model stub leaves. `mru_nodes` stands in for Java's `mruNodes` -
-    // shared across every Player there, but there's no live varp/VarBit state to make the
-    // npcAppearance branch meaningful yet (see AGENTS.md), so callers without a real shared
-    // cache can pass a fresh one each time with no behavioral difference (nothing is ever
-    // actually cached while the leaf Model calls stay stubs).
+    // mru_nodes stands in for Java's static mruNodes cache shared across all Players.
     #[allow(clippy::too_many_arguments)]
     fn get_animated_model(
         &mut self,
@@ -549,7 +535,7 @@ impl Player {
                         _ => {}
                     }
                     appearance_model =
-                        Model::new_combined(&[Some(appearance_model), Some(model.clone())]);
+                        Model::new_combined(&[Some(appearance_model), Some((**model).clone())]);
                     match turn_direction {
                         512 => model.rotate_90_degrees(),
                         1024 => {

@@ -1,6 +1,5 @@
-// Port of Animation.java. `animations`/`opaque` (Java statics) become an owning AnimationTable;
-// `animationSkins` becomes Arc<Skins> (shared reference - Arc rather than Rc since the table
-// this builds lives in a global static, which requires Sync/Send).
+// Java's `animations`/`opaque` statics become an owning AnimationTable; `animationSkins` is
+// Arc<Skins> since the table lives in a global static (needs Sync/Send).
 use std::sync::Arc;
 
 use crate::cache::buffer::Buffer;
@@ -47,8 +46,6 @@ impl AnimationTable {
         self.opaque[frame_id]
     }
 
-    // Port of Animation.method529() - decodes one animation-frame archive entry into every
-    // Animation it defines, keyed by id into the shared `animations`/`opaque` tables.
     pub fn decode(&mut self, data: &[u8]) {
         let mut footer_buffer = Buffer::new(data);
         footer_buffer.position = data.len() - 8;
@@ -80,9 +77,6 @@ impl AnimationTable {
         let base = Arc::new(Skins::new(&mut base_buffer));
         let count = header_buffer.get_unsigned_le_short();
 
-        // Fixed-size scratch arrays matching Java's own `new int[500]` - a real constant from
-        // the original source (max transformations per animation), not a magic number invented
-        // here.
         let mut transformation_indices = [0i32; 500];
         let mut transform_x = [0i32; 500];
         let mut transform_y = [0i32; 500];
@@ -165,26 +159,17 @@ impl AnimationTable {
 mod tests {
     use super::*;
 
-    // Buffer's "LE short" getters here actually pack the high byte first (see
-    // get_unsigned_le_short); this test builds raw bytes by hand to match that exactly, rather
-    // than risk re-deriving the wrong byte order a second time.
     fn be_short(value: u16) -> [u8; 2] {
         [(value >> 8) as u8, value as u8]
     }
 
     #[test]
     fn decode_builds_one_animation_with_an_opaque_opcode() {
-        // One Skins entry: 1 opcode (type 3 == "translate", the type whose standard value is
-        // 128 per decode()'s `standard` calculation), no sub-skins.
         let base_bytes: Vec<u8> = vec![1, 3, 0];
 
-        // One attribute byte: bit 0 set (has an explicit transformation X value), transformation
-        // count 1.
         let attribute_bytes: Vec<u8> = vec![1];
-        // get_smart_a: a byte < 128 decodes as get_unsigned_byte() - 64, so 69 decodes to 5.
         let transformation_bytes: Vec<u8> = vec![69];
         let duration_bytes: Vec<u8> = vec![10];
-        // Header: count=1, then (id, transformationCount) per animation.
         let header_bytes: Vec<u8> = vec![0, 1, 0, 0, 1];
 
         let mut data = Vec::new();
@@ -194,14 +179,10 @@ mod tests {
         data.extend_from_slice(&duration_bytes);
         data.extend_from_slice(&base_bytes);
 
-        // Footer: 4 "LE short" deltas (attributesOffset, transformationOffset, durationOffset,
-        // baseOffset) that decode() adds up cumulatively to find each section - each one is the
-        // length of the section whose buffer pointer was *just* set, landing the next buffer
-        // right after it (attributesOffset additionally has a constant +2 baked into decode()).
-        data.extend_from_slice(&be_short(header_bytes.len() as u16 - 2)); // attributesOffset
-        data.extend_from_slice(&be_short(attribute_bytes.len() as u16)); // transformationOffset
-        data.extend_from_slice(&be_short(transformation_bytes.len() as u16)); // durationOffset
-        data.extend_from_slice(&be_short(duration_bytes.len() as u16)); // baseOffset
+        data.extend_from_slice(&be_short(header_bytes.len() as u16 - 2));
+        data.extend_from_slice(&be_short(attribute_bytes.len() as u16));
+        data.extend_from_slice(&be_short(transformation_bytes.len() as u16));
+        data.extend_from_slice(&be_short(duration_bytes.len() as u16));
 
         let mut table = AnimationTable::init(1);
         table.decode(&data);

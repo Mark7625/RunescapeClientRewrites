@@ -3,9 +3,7 @@ use super::sound_filter::SoundFilter;
 use crate::cache::buffer::Buffer;
 use crate::rand_util::rand_f64;
 
-// Envelope/SoundFilter fields are boxed because Java's Instrument holds object references to
-// these, not inline objects - boxing keeps Instrument (and in turn Effect, which holds 10 of
-// these) small instead of ballooning to the sum of every envelope inline.
+// Envelope/SoundFilter fields are boxed because Java's Instrument holds object references, not inline objects.
 #[derive(Default)]
 pub struct Instrument {
     pitch_envelope: Option<Box<Envelope>>,
@@ -58,12 +56,7 @@ impl Instrument {
         }
     }
 
-    // Port of Instrument.synthesise(). Java's `output`/`phases`/`delays`/`volumeStep`/
-    // `pitchStep`/`pitchBaseStep` scratch buffers are `private static` (shared across every
-    // Instrument, computed then immediately consumed by the one caller before any other
-    // Instrument's synthesise() could run) - call-local Vecs/arrays here instead, which is
-    // behaviorally identical for that same sequential usage pattern (see the equivalent note on
-    // SoundFilter's coefficient/invUnity fields).
+    // Java's scratch buffers are `private static`; here they're call-local Vecs/arrays, behaviorally identical.
     pub fn synthesise(&mut self, steps: i32, j: i32, noise: &[i32], sine: &[i32]) -> Vec<i32> {
         let mut output = vec![0i32; steps as usize];
         if j < 10 {
@@ -152,8 +145,11 @@ impl Instrument {
                     noise,
                     sine,
                 ) >> 1;
-                pitch_modulation_phase +=
-                    ((modulation * pitch_modulation_step) >> 16) + pitch_modulation_base_step;
+                pitch_modulation_phase = pitch_modulation_phase
+                    .wrapping_add(
+                        (modulation.wrapping_mul(pitch_modulation_step) >> 16)
+                            .wrapping_add(pitch_modulation_base_step),
+                    );
             }
             if let Some(form) = volume_modulation_form {
                 let modulation = self
@@ -166,31 +162,38 @@ impl Instrument {
                     .as_mut()
                     .unwrap()
                     .step(steps);
-                volume_change = (volume_change
-                    * ((Self::evaluate_wave(
+                volume_change = volume_change.wrapping_mul(
+                    (Self::evaluate_wave(
                         modulation_amplitude,
                         volume_modulation_phase,
                         form,
                         noise,
                         sine,
                     ) >> 1)
-                        + 32768))
-                    >> 15;
-                volume_modulation_phase +=
-                    ((modulation * volume_modulation_step) >> 16) + volume_modulation_base_step;
+                        .wrapping_add(32768),
+                ) >> 15;
+                volume_modulation_phase = volume_modulation_phase.wrapping_add(
+                    (modulation.wrapping_mul(volume_modulation_step) >> 16)
+                        .wrapping_add(volume_modulation_base_step),
+                );
             }
             for id in 0..5usize {
                 if self.oscillation_volume[id] != 0 {
                     let position = offset + delays[id];
                     if position < steps {
-                        output[position as usize] += Self::evaluate_wave(
-                            (volume_change * volume_step[id]) >> 15,
-                            phases[id],
-                            pitch_envelope_form,
-                            noise,
-                            sine,
+                        output[position as usize] = output[position as usize].wrapping_add(
+                            Self::evaluate_wave(
+                                volume_change.wrapping_mul(volume_step[id]) >> 15,
+                                phases[id],
+                                pitch_envelope_form,
+                                noise,
+                                sine,
+                            ),
                         );
-                        phases[id] += ((pitch_change * pitch_step[id]) >> 16) + pitch_base_step[id];
+                        phases[id] = phases[id].wrapping_add(
+                            (pitch_change.wrapping_mul(pitch_step[id]) >> 16)
+                                .wrapping_add(pitch_base_step[id]),
+                        );
                     }
                 }
             }

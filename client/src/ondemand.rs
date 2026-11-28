@@ -1,7 +1,7 @@
-// Port of OnDemandFetcher.java.
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
@@ -14,9 +14,13 @@ pub struct OnDemandFetcher {
     pub versions: Vec<Vec<i32>>,
     pub crcs: Vec<Vec<i32>>,
     pub model_indices: Vec<u8>,
+    // The ID (coordinates) of the mapsquares.
     pub map_square_ids: Vec<i32>,
+    // The file containing the terrain for a mapsquare.
     pub terrain_map_indices: Vec<i32>,
+    // The file containing the objects for a mapsquare.
     pub object_map_indices: Vec<i32>,
+    // If this value is not 0, the mapsquare will be preloaded.
     pub should_preload_map: Vec<i32>,
     pub frames: Vec<i32>,
     pub music_priorities: Vec<i32>,
@@ -50,13 +54,12 @@ pub struct OnDemandFetcher {
     caches: [Option<FileCache>; 5],
     pub logged_in: bool,
     port_offset: i32,
+    // Java hardcodes signlink.hostname; this takes the caller's actual host instead.
+    host: String,
 }
 
 impl OnDemandFetcher {
-    // Port of OnDemandFetcher.start(Archive, Client) minus the Client-coupled tail
-    // (`this.clientInstance = client1; this.running = true; this.clientInstance.startRunnable(this, 2);`)
-    // - see spawn() for the thread-start equivalent, left for a caller to invoke explicitly.
-    pub fn start(archive: &Archive) -> Self {
+    pub fn start(archive: &Archive, host: &str) -> Self {
         let version_names = [
             "model_version",
             "anim_version",
@@ -165,6 +168,7 @@ impl OnDemandFetcher {
             caches: [None, None, None, None, None],
             logged_in: false,
             port_offset: 0,
+            host: host.to_string(),
         }
     }
 
@@ -208,6 +212,7 @@ impl OnDemandFetcher {
             caches: [None, None, None, None, None],
             logged_in: false,
             port_offset: 0,
+            host: String::new(),
         }
     }
 
@@ -241,13 +246,10 @@ impl OnDemandFetcher {
         self.frames.len()
     }
 
-    // Port of OnDemandFetcher.midiIdEqualsOne().
     pub fn midi_id_equals_one(&self, i: usize) -> bool {
         self.music_priorities[i] == 1
     }
 
-    // Port of OnDemandFetcher.method564() - true if mapsquare id `i` is referenced by any
-    // mapsquare's object-map file index.
     pub fn object_map_contains(&self, i: i32) -> bool {
         self.object_map_indices.contains(&i)
     }
@@ -333,7 +335,8 @@ impl OnDemandFetcher {
                 return Ok(());
             }
             self.last_request_time = now;
-            let mut stream = TcpStream::connect(("127.0.0.1", (43594 + self.port_offset) as u16))?;
+            let mut stream =
+                TcpStream::connect((self.host.as_str(), (43594 + self.port_offset) as u16))?;
             stream.set_nonblocking(true)?;
             stream.write_all(&[15])?;
             let mut discard = [0u8; 1];
@@ -362,9 +365,6 @@ impl OnDemandFetcher {
         Ok(())
     }
 
-    // Java's method568 - drains priority-queued background requests (passiveRequests, then a
-    // scan over filePriorities at the current highestPriority level) into `requested`,
-    // decrementing highestPriority once each level is exhausted.
     fn drain_priority_requests(&mut self) {
         while self.uncompleted_count == 0 && self.completed_count < 10 {
             if self.highest_priority == 0 {
@@ -451,8 +451,6 @@ impl OnDemandFetcher {
         }
     }
 
-    // `available()` - see module doc for why this is `TcpStream::peek` rather than a literal
-    // `InputStream.available()` port.
     fn available(&mut self) -> usize {
         let Some(stream) = self.socket.as_mut() else {
             return 0;
@@ -569,13 +567,14 @@ impl OnDemandFetcher {
         self.request_with_type(0, id);
     }
 
-    // Java overloads `request` on arity (`request(int)` / `request(int, int)`); Rust has no
-    // overloading, so the two-argument form keeps its own name.
+    // Java overloads `request`; Rust has no overloading, so this keeps its own name.
     pub fn request_with_type(&mut self, data_type: i32, id: i32) {
+        // Unlike Java's `>` (which lets `id == len` through to an exception), this uses `>=` -
+        // a poisoned Mutex here would cascade panics across every thread sharing this fetcher.
         if data_type < 0
-            || data_type as usize > self.versions.len()
+            || data_type as usize >= self.versions.len()
             || id < 0
-            || id as usize > self.versions[data_type as usize].len()
+            || id as usize >= self.versions[data_type as usize].len()
         {
             return;
         }
@@ -636,94 +635,150 @@ impl OnDemandFetcher {
         Some(on_demand_data)
     }
 
-    pub fn run(&mut self) {
-        while self.running {
-            self.on_demand_cycle += 1;
-            let sleep_ms = if self.highest_priority == 0 && self.caches[0].is_some() {
+}
+
+// A free function - the fetcher is shared via Mutex with request()/get_next_node() callers,
+// and the lock is released between bursts of work.
+pub fn run(fetcher: &Mutex<OnDemandFetcher>) {
+    loop {
+        let sleep_ms = {
+            let f = fetcher.lock().unwrap();
+            if !f.running {
+                return;
+            }
+            if f.highest_priority == 0 && f.caches[0].is_some() {
                 50
             } else {
                 20
-            };
-            std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-            self.waiting = true;
-            for j in 0..100 {
-                if !self.waiting {
-                    break;
-                }
-                self.waiting = false;
-                self.check_received();
-                self.handle_failed();
-                if self.uncompleted_count == 0 && j >= 5 {
-                    break;
-                }
-                self.drain_priority_requests();
-                if self.socket.is_some() {
-                    self.read_data();
+            }
+        };
+        std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+
+        let mut f = fetcher.lock().unwrap();
+        f.on_demand_cycle += 1;
+        f.waiting = true;
+        for j in 0..100 {
+            if !f.waiting {
+                break;
+            }
+            f.waiting = false;
+            f.check_received();
+            f.handle_failed();
+            if f.uncompleted_count == 0 && j >= 5 {
+                break;
+            }
+            f.drain_priority_requests();
+            if f.socket.is_some() {
+                f.read_data();
+            }
+        }
+
+        let mut flag = false;
+        for i in 0..f.requested.len() {
+            if f.requested[i].incomplete {
+                flag = true;
+                f.requested[i].loop_cycle += 1;
+                if f.requested[i].loop_cycle > 50 {
+                    f.requested[i].loop_cycle = 0;
+                    let (dt, id, inc) = (
+                        f.requested[i].data_type,
+                        f.requested[i].id,
+                        f.requested[i].incomplete,
+                    );
+                    f.close_request(dt, id, inc);
                 }
             }
+        }
 
-            let mut flag = false;
-            for i in 0..self.requested.len() {
-                if self.requested[i].incomplete {
-                    flag = true;
-                    self.requested[i].loop_cycle += 1;
-                    if self.requested[i].loop_cycle > 50 {
-                        self.requested[i].loop_cycle = 0;
-                        let (dt, id, inc) = (
-                            self.requested[i].data_type,
-                            self.requested[i].id,
-                            self.requested[i].incomplete,
-                        );
-                        self.close_request(dt, id, inc);
+        if !flag {
+            for i in 0..f.requested.len() {
+                flag = true;
+                f.requested[i].loop_cycle += 1;
+                if f.requested[i].loop_cycle > 50 {
+                    f.requested[i].loop_cycle = 0;
+                    let (dt, id, inc) = (
+                        f.requested[i].data_type,
+                        f.requested[i].id,
+                        f.requested[i].incomplete,
+                    );
+                    f.close_request(dt, id, inc);
+                }
+            }
+        }
+
+        if flag {
+            f.loop_cycle += 1;
+            if f.loop_cycle > 750 {
+                f.socket = None;
+                f.expected_size = 0;
+            }
+        } else {
+            f.loop_cycle = 0;
+            f.status_string.clear();
+        }
+
+        if f.logged_in
+            && f.socket.is_some()
+            && (f.highest_priority > 0 || f.caches[0].is_none())
+        {
+            f.write_loop_cycle += 1;
+            if f.write_loop_cycle > 500 {
+                f.write_loop_cycle = 0;
+                f.payload[0] = 0;
+                f.payload[1] = 0;
+                f.payload[2] = 0;
+                f.payload[3] = 10;
+                let payload = f.payload;
+                if let Some(stream) = f.socket.as_mut() {
+                    if stream.write_all(&payload[0..4]).is_err() {
+                        f.loop_cycle = 5000;
                     }
                 }
             }
+        }
+    }
+}
 
-            if !flag {
-                for i in 0..self.requested.len() {
-                    flag = true;
-                    self.requested[i].loop_cycle += 1;
-                    if self.requested[i].loop_cycle > 50 {
-                        self.requested[i].loop_cycle = 0;
-                        let (dt, id, inc) = (
-                            self.requested[i].data_type,
-                            self.requested[i].id,
-                            self.requested[i].incomplete,
-                        );
-                        self.close_request(dt, id, inc);
-                    }
+pub fn spawn(fetcher: Arc<Mutex<OnDemandFetcher>>) {
+    std::thread::spawn(move || run(&fetcher));
+}
+
+// Rust-only: shared handle to the one live fetcher, so deep call sites can queue/poll without
+// threading a parameter through every call. Mutex rather than OnceLock so a reconnect can replace it.
+static GLOBAL: Mutex<Option<Arc<Mutex<OnDemandFetcher>>>> = Mutex::new(None);
+
+pub fn set_global(fetcher: Arc<Mutex<OnDemandFetcher>>) {
+    let mut slot = GLOBAL.lock().unwrap();
+    if let Some(previous) = slot.take() {
+        previous.lock().unwrap().disable();
+    }
+    *slot = Some(fetcher);
+}
+
+pub fn global() -> Option<Arc<Mutex<OnDemandFetcher>>> {
+    GLOBAL.lock().unwrap().clone()
+}
+
+// Rust-only: blocks the calling thread until a specific on-demand item arrives or `timeout`
+// elapses. A model arrival seen while waiting is installed; any other stray arrival is dropped.
+pub fn fetch_blocking(data_type: i32, id: i32, timeout: std::time::Duration) -> Option<Vec<u8>> {
+    let fetcher = global()?;
+    fetcher.lock().unwrap().request_with_type(data_type, id);
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let item = fetcher.lock().unwrap().get_next_node();
+        match item {
+            Some(node) if node.data_type == data_type && node.id == id => return node.buffer,
+            Some(node) => {
+                if node.data_type == 0 {
+                    crate::model::install_model_header(node.id, node.buffer);
                 }
             }
-
-            if flag {
-                self.loop_cycle += 1;
-                if self.loop_cycle > 750 {
-                    self.socket = None;
-                    self.expected_size = 0;
+            None => {
+                if std::time::Instant::now() >= deadline {
+                    return None;
                 }
-            } else {
-                self.loop_cycle = 0;
-                self.status_string.clear();
-            }
-
-            if self.logged_in
-                && self.socket.is_some()
-                && (self.highest_priority > 0 || self.caches[0].is_none())
-            {
-                self.write_loop_cycle += 1;
-                if self.write_loop_cycle > 500 {
-                    self.write_loop_cycle = 0;
-                    self.payload[0] = 0;
-                    self.payload[1] = 0;
-                    self.payload[2] = 0;
-                    self.payload[3] = 10;
-                    let payload = self.payload;
-                    if let Some(stream) = self.socket.as_mut() {
-                        if stream.write_all(&payload[0..4]).is_err() {
-                            self.loop_cycle = 5000;
-                        }
-                    }
-                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
     }
@@ -850,6 +905,7 @@ mod tests {
             caches: [None, None, None, None, None],
             logged_in: false,
             port_offset: 0,
+            host: String::new(),
         };
 
         fetcher.request(0);

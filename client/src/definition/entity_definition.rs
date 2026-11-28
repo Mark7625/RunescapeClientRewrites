@@ -35,9 +35,7 @@ impl EntityDefinitionIndex {
         }
     }
 
-    // Port of EntityDefinition.getDefinition(). Java reuses 20 scratch instances in a
-    // round-robin ring as a tiny cache - skipped since it's a pure allocation optimization with
-    // no behavioral effect (every call here just reparses the record fresh).
+    // Java's scratch-instance ring buffer (an allocation-only optimization) is skipped; every call reparses fresh.
     pub fn get_definition(&self, id: i32) -> EntityDefinition {
         let Some(&offset) = (id >= 0)
             .then(|| id as usize)
@@ -216,10 +214,6 @@ impl EntityDefinition {
         }
     }
 
-    // Port of EntityDefinition.getChildDefinition(): resolves which variant to show via a
-    // VarBit/varp bit-extraction against the live client's interface settings. No live varp
-    // tracking is wired up yet (see AGENTS.md), so real callers pass an empty settings slice
-    // and get None back, same observable result as the old stub.
     pub fn get_child_definition(
         &self,
         index: &EntityDefinitionIndex,
@@ -252,12 +246,7 @@ impl EntityDefinition {
         }
     }
 
-    // Port of EntityDefinition.getChildModel(). Model.aModel_1621 (Java's shared scratch-Model
-    // work buffer, reused across calls purely to avoid allocating) is just a fresh Model here -
-    // Rust doesn't need the reuse trick, and the fields it's built from are always the stub
-    // defaults anyway. The `?` after the single-model case (Model::get_model returning None even
-    // though Model::is_cached claimed true) safely short-circuits to None instead of replicating
-    // the NPE Java's own unchecked array access would hit there.
+    // Java's shared scratch-Model work buffer is just a fresh Model here.
     pub fn get_child_model(
         &self,
         index: &EntityDefinitionIndex,
@@ -333,8 +322,6 @@ impl EntityDefinition {
         Some(child_model)
     }
 
-    // Port of EntityDefinition.getHeadModel(), including the children_ids recursion (through the
-    // now-real get_child_definition) and the real multi-model merge via Model::new_merged.
     pub fn get_head_model(
         &self,
         index: &EntityDefinitionIndex,

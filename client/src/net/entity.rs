@@ -1,4 +1,4 @@
-use crate::definition::AnimationSequence;
+use crate::definition::{AnimationSequence, SpotAnimation};
 
 #[derive(Default)]
 pub struct Entity {
@@ -84,7 +84,12 @@ impl Entity {
         }
     }
 
-    pub fn move_(&mut self, run_step: bool, direction: i32) {
+    pub fn move_(
+        &mut self,
+        run_step: bool,
+        direction: i32,
+        animation_sequences: &[AnimationSequence],
+    ) {
         let mut x = self.waypoint_x[0];
         let mut y = self.waypoint_y[0];
         if direction == 0 {
@@ -115,10 +120,9 @@ impl Entity {
             x += 1;
             y -= 1;
         }
-        // Java also clears `animation` here if AnimationSequence.animations[animation]'s
-        // precedenceWalking is set - skipped since resolving that requires the definition
-        // table, which the networking layer doesn't otherwise depend on (see AGENTS.md: this
-        // is a deliberate simplification, not required for reading the protocol correctly).
+        if self.animation != -1 && animation_sequences[self.animation as usize].precedence_walking == 1 {
+            self.animation = -1;
+        }
         if self.waypoint_count < 9 {
             self.waypoint_count += 1;
         }
@@ -139,7 +143,16 @@ impl Entity {
         self.steps_remaining = 0;
     }
 
-    pub fn set_pos(&mut self, x: i32, y: i32, teleported: bool) {
+    pub fn set_pos(
+        &mut self,
+        x: i32,
+        y: i32,
+        teleported: bool,
+        animation_sequences: &[AnimationSequence],
+    ) {
+        if self.animation != -1 && animation_sequences[self.animation as usize].precedence_walking == 1 {
+            self.animation = -1;
+        }
         if !teleported {
             let distance_x = x - self.waypoint_x[0];
             let distance_y = y - self.waypoint_y[0];
@@ -181,8 +194,6 @@ impl Entity {
         }
     }
 
-    // Port of Client.updateEntity() - minus appendFocusDestination/appendAnimation (rotation-
-    // facing and animation-frame-advance, not position).
     pub fn process_movement(
         &mut self,
         tick: i32,
@@ -214,6 +225,88 @@ impl Entity {
             self.update_facing_direction(tick, animation_sequences);
         } else {
             self.process_walking_step(animation_sequences);
+        }
+    }
+
+    pub fn append_animation(
+        &mut self,
+        tick: i32,
+        animation_sequences: &[AnimationSequence],
+        spot_animations: &[SpotAnimation],
+    ) {
+        self.dynamic = false;
+        if self.queued_animation_id != -1 {
+            let animation = &animation_sequences[self.queued_animation_id as usize];
+            self.queued_animation_duration += 1;
+            if self.queued_animation_frame < animation.frame_count
+                && self.queued_animation_duration
+                    > animation.get_frame_length(self.queued_animation_frame)
+            {
+                self.queued_animation_duration = 0;
+                self.queued_animation_frame += 1;
+            }
+            if self.queued_animation_frame >= animation.frame_count {
+                self.queued_animation_duration = 0;
+                self.queued_animation_frame = 0;
+            }
+        }
+        if self.graphic_id != -1 && tick >= self.graphic_end_cycle {
+            if self.current_animation_id < 0 {
+                self.current_animation_id = 0;
+            }
+            let animation = &animation_sequences
+                [spot_animations[self.graphic_id as usize].animation_id as usize];
+            self.current_animation_time_remaining += 1;
+            while self.current_animation_id < animation.frame_count
+                && self.current_animation_time_remaining
+                    > animation.get_frame_length(self.current_animation_id)
+            {
+                self.current_animation_time_remaining -=
+                    animation.get_frame_length(self.current_animation_id);
+                self.current_animation_id += 1;
+            }
+            if self.current_animation_id >= animation.frame_count {
+                self.graphic_id = -1;
+            }
+        }
+        if self.animation != -1 && self.animation_delay <= 1 {
+            let animation = &animation_sequences[self.animation as usize];
+            if animation.precedence_animating == 1
+                && self.steps_remaining > 0
+                && self.tick_start <= tick
+                && self.tick_end < tick
+            {
+                self.animation_delay = 1;
+                return;
+            }
+        }
+        if self.animation != -1 && self.animation_delay == 0 {
+            let animation = &animation_sequences[self.animation as usize];
+            self.current_animation_duration += 1;
+            while self.current_animation_frame < animation.frame_count
+                && self.current_animation_duration
+                    > animation.get_frame_length(self.current_animation_frame)
+            {
+                self.current_animation_duration -=
+                    animation.get_frame_length(self.current_animation_frame);
+                self.current_animation_frame += 1;
+            }
+            if self.current_animation_frame >= animation.frame_count {
+                self.current_animation_frame -= animation.frame_step;
+                self.current_animation_loop_count += 1;
+                if self.current_animation_loop_count >= animation.maximum_loops {
+                    self.animation = -1;
+                }
+                if self.current_animation_frame < 0
+                    || self.current_animation_frame >= animation.frame_count
+                {
+                    self.animation = -1;
+                }
+            }
+            self.dynamic = animation.dynamic;
+        }
+        if self.animation_delay > 0 {
+            self.animation_delay -= 1;
         }
     }
 

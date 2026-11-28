@@ -4,14 +4,16 @@ use super::flame_colours::FlameColours;
 use crate::cache::Archive;
 use crate::gfx::{DrawingArea, GameFont, IndexedImage, Sprite};
 use crate::rand_util::rand_f64;
+use crate::rs_image_producer::RSImageProducer;
 
 const X: i32 = 360;
 const Y: i32 = 200;
 const BOX_X: i32 = 202;
 const BOX_Y: i32 = 171;
+const FULL_WIDTH: i32 = 765;
+const FULL_HEIGHT: i32 = 503;
 
-// drawFlames2's self-paced loop targets roughly this interval between updates,
-// independent of the main render/tick rate.
+// Java's drawFlames2 self-paces this loop independent of the render/tick rate.
 const FLAME_INTERVAL: Duration = Duration::from_millis(30);
 
 pub struct TitleScreen {
@@ -46,13 +48,21 @@ pub struct TitleScreen {
     pub login_message_2: String,
     pub tick: i32,
     pub pending_login: Option<(String, String)>,
+
+    // Java only re-blits these when welcome_screen_raised fires; this port redraws unconditionally.
+    top_centre_background_tile: RSImageProducer,
+    bottom_centre_background_tile: RSImageProducer,
+    login_box_left_background_tile: RSImageProducer,
+    bottom_left_background_tile: RSImageProducer,
+    bottom_right_background_tile: RSImageProducer,
+    middle_left_background_tile: RSImageProducer,
+    middle_right_background_tile: RSImageProducer,
+    pub welcome_screen_raised: bool,
 }
 
 impl TitleScreen {
     pub fn new(archive: &Archive, font_small: GameFont, font_bold: GameFont) -> Self {
-        // None of these touch shared state, so load them on separate threads instead of one
-        // after another - the flame shape's initial random noise + blur pass is pure CPU work
-        // with no archive dependency, so it runs alongside the sprite/image decompression.
+        // Loaded in parallel since these are independent of each other and of shared state.
         let (
             title_sprite,
             title_sprite_mirror,
@@ -93,6 +103,16 @@ impl TitleScreen {
         let flame_left_base = crop_sprite(&title_sprite, 0, 0, 128, 265);
         let flame_right_base = crop_sprite(&title_sprite_mirror, 255, 0, 128, 265);
 
+        let (
+            top_centre_background_tile,
+            bottom_centre_background_tile,
+            login_box_left_background_tile,
+            bottom_left_background_tile,
+            bottom_right_background_tile,
+            middle_left_background_tile,
+            middle_right_background_tile,
+        ) = setup_background_tiles(&title_sprite, &title_sprite_mirror, &logo_sprite);
+
         TitleScreen {
             title_sprite,
             title_sprite_mirror,
@@ -123,6 +143,14 @@ impl TitleScreen {
             login_message_2: "Enter your username & password.".to_string(),
             tick: 0,
             pending_login: None,
+            top_centre_background_tile,
+            bottom_centre_background_tile,
+            login_box_left_background_tile,
+            bottom_left_background_tile,
+            bottom_right_background_tile,
+            middle_left_background_tile,
+            middle_right_background_tile,
+            welcome_screen_raised: false,
         }
     }
 
@@ -267,6 +295,21 @@ impl TitleScreen {
         }
     }
 
+    fn draw_tiles(&mut self, drawing_area: &mut DrawingArea) {
+        self.top_centre_background_tile
+            .draw_graphics(drawing_area, 128, 0);
+        self.bottom_centre_background_tile
+            .draw_graphics(drawing_area, 202, 371);
+        self.bottom_left_background_tile
+            .draw_graphics(drawing_area, 0, 265);
+        self.bottom_right_background_tile
+            .draw_graphics(drawing_area, 562, 265);
+        self.middle_left_background_tile
+            .draw_graphics(drawing_area, 128, 171);
+        self.middle_right_background_tile
+            .draw_graphics(drawing_area, 562, 171);
+    }
+
     pub fn draw(&mut self, drawing_area: &mut DrawingArea, connecting: bool) {
         self.title_sprite.draw_inverse(drawing_area, 0, 0);
         self.title_sprite_mirror.draw_inverse(
@@ -283,6 +326,9 @@ impl TitleScreen {
             self.do_flames_drawing();
         }
         self.draw_flames(drawing_area);
+
+        self.draw_tiles(drawing_area);
+        self.welcome_screen_raised = false;
 
         self.logo_sprite
             .draw_image(drawing_area, 382 - self.logo_sprite.width / 2, 18);
@@ -484,7 +530,6 @@ impl TitleScreen {
         blit_buffer(drawing_area, &self.flame_right_buffer, 637, 0, 128, 265);
     }
 
-    // Port of drawLoadingText(gameGraphics, percentage, text).
     pub fn draw_loading_text(
         &mut self,
         drawing_area: &mut DrawingArea,
@@ -538,14 +583,14 @@ impl TitleScreen {
 
     pub fn handle_click(&mut self, click_x: i32, click_y: i32) {
         if self.login_screen_state == 0 {
-            let x = BOX_X + X / 2 - 80;
-            let y = BOX_Y + Y / 2 + 20 + 20;
+            let x = FULL_WIDTH / 2 - 80;
+            let y = FULL_HEIGHT / 2 + 20 + 20;
             if click_x >= x - 75 && click_x <= x + 75 && click_y >= y - 20 && click_y <= y + 20 {
                 self.login_screen_state = 3;
                 self.login_screen_focus = 0;
                 return;
             }
-            let x = BOX_X + X / 2 + 80;
+            let x = FULL_WIDTH / 2 + 80;
             if click_x >= x - 75 && click_x <= x + 75 && click_y >= y - 20 && click_y <= y + 20 {
                 self.login_message_1.clear();
                 self.login_message_2 = "Enter your username & password.".to_string();
@@ -554,7 +599,7 @@ impl TitleScreen {
                 return;
             }
         } else if self.login_screen_state == 2 {
-            let mut y = BOX_Y + Y / 2 - 40 + 30 + 25;
+            let mut y = FULL_HEIGHT / 2 - 40 + 30 + 25;
             if click_y >= y - 15 && click_y < y {
                 self.login_screen_focus = 0;
             }
@@ -563,8 +608,8 @@ impl TitleScreen {
                 self.login_screen_focus = 1;
             }
 
-            let x = BOX_X + X / 2 - 80;
-            let button_y = BOX_Y + Y / 2 + 50 + 20;
+            let x = FULL_WIDTH / 2 - 80;
+            let button_y = FULL_HEIGHT / 2 + 50 + 20;
             if click_x >= x - 75
                 && click_x <= x + 75
                 && click_y >= button_y - 20
@@ -576,7 +621,7 @@ impl TitleScreen {
                     Some((self.entered_username.clone(), self.entered_password.clone()));
                 return;
             }
-            let x = BOX_X + X / 2 + 80;
+            let x = FULL_WIDTH / 2 + 80;
             if click_x >= x - 75
                 && click_x <= x + 75
                 && click_y >= button_y - 20
@@ -586,8 +631,8 @@ impl TitleScreen {
                 return;
             }
         } else if self.login_screen_state == 3 {
-            let x = BOX_X + X / 2;
-            let y = BOX_Y + Y / 2 + 50 + 20;
+            let x = FULL_WIDTH / 2;
+            let y = FULL_HEIGHT / 2 + 50 + 20;
             if click_x >= x - 75 && click_x <= x + 75 && click_y >= y - 20 && click_y <= y + 20 {
                 self.login_screen_state = 0;
             }
@@ -627,6 +672,99 @@ impl TitleScreen {
             }
         }
     }
+}
+
+#[allow(clippy::type_complexity)]
+fn setup_background_tiles(
+    title_sprite: &Sprite,
+    title_sprite_mirror: &Sprite,
+    logo_sprite: &Sprite,
+) -> (
+    RSImageProducer,
+    RSImageProducer,
+    RSImageProducer,
+    RSImageProducer,
+    RSImageProducer,
+    RSImageProducer,
+    RSImageProducer,
+) {
+    let mut top_centre = RSImageProducer::new(509, 171);
+    let mut bottom_centre = RSImageProducer::new(360, 132);
+    let mut login_box_left = RSImageProducer::new(360, 200);
+    let mut bottom_left = RSImageProducer::new(202, 238);
+    let mut bottom_right = RSImageProducer::new(203, 238);
+    let mut middle_left = RSImageProducer::new(74, 94);
+    let mut middle_right = RSImageProducer::new(75, 94);
+
+    let mut da = top_centre.init_drawing_area();
+    title_sprite.draw_inverse(&mut da, -128, 0);
+    top_centre.finish_drawing_area(da);
+
+    let mut da = bottom_centre.init_drawing_area();
+    title_sprite.draw_inverse(&mut da, -202, -371);
+    bottom_centre.finish_drawing_area(da);
+
+    let mut da = login_box_left.init_drawing_area();
+    title_sprite.draw_inverse(&mut da, -202, -171);
+    login_box_left.finish_drawing_area(da);
+
+    let mut da = bottom_left.init_drawing_area();
+    title_sprite.draw_inverse(&mut da, 0, -265);
+    bottom_left.finish_drawing_area(da);
+
+    let mut da = bottom_right.init_drawing_area();
+    title_sprite.draw_inverse(&mut da, -562, -265);
+    bottom_right.finish_drawing_area(da);
+
+    let mut da = middle_left.init_drawing_area();
+    title_sprite.draw_inverse(&mut da, -128, -171);
+    middle_left.finish_drawing_area(da);
+
+    let mut da = middle_right.init_drawing_area();
+    title_sprite.draw_inverse(&mut da, -562, -171);
+    middle_right.finish_drawing_area(da);
+
+    let mut da = top_centre.init_drawing_area();
+    title_sprite_mirror.draw_inverse(&mut da, 254, 0);
+    top_centre.finish_drawing_area(da);
+
+    let mut da = bottom_centre.init_drawing_area();
+    title_sprite_mirror.draw_inverse(&mut da, 180, -371);
+    bottom_centre.finish_drawing_area(da);
+
+    let mut da = login_box_left.init_drawing_area();
+    title_sprite_mirror.draw_inverse(&mut da, 180, -171);
+    login_box_left.finish_drawing_area(da);
+
+    let mut da = bottom_left.init_drawing_area();
+    title_sprite_mirror.draw_inverse(&mut da, 382, -265);
+    bottom_left.finish_drawing_area(da);
+
+    let mut da = bottom_right.init_drawing_area();
+    title_sprite_mirror.draw_inverse(&mut da, -180, -265);
+    bottom_right.finish_drawing_area(da);
+
+    let mut da = middle_left.init_drawing_area();
+    title_sprite_mirror.draw_inverse(&mut da, 254, -171);
+    middle_left.finish_drawing_area(da);
+
+    let mut da = middle_right.init_drawing_area();
+    title_sprite_mirror.draw_inverse(&mut da, -180, -171);
+    middle_right.finish_drawing_area(da);
+
+    let mut da = top_centre.init_drawing_area();
+    logo_sprite.draw_image(&mut da, 382 - logo_sprite.width / 2 - 128, 18);
+    top_centre.finish_drawing_area(da);
+
+    (
+        top_centre,
+        bottom_centre,
+        login_box_left,
+        bottom_left,
+        bottom_right,
+        middle_left,
+        middle_right,
+    )
 }
 
 fn initial_flame_shape() -> (Vec<i32>, Vec<i32>) {

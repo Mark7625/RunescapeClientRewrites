@@ -2,8 +2,7 @@ use super::instrument::{self, Instrument};
 use crate::cache::buffer::Buffer;
 
 pub struct Effect {
-    // Boxed for the same reason as Instrument's envelope fields - Java's Effect holds Instrument
-    // references, not inline objects.
+    // Boxed since Java's Effect holds Instrument references, not inline objects.
     instruments: [Option<Box<Instrument>>; 10],
     loop_start: i32,
     loop_end: i32,
@@ -20,14 +19,10 @@ impl Default for Effect {
 }
 
 pub struct EffectTable {
-    // Boxed because Java's Effect[] array holds references, not inline objects - without
-    // boxing, the mostly-empty 5000-slot Vec below would reserve space for every slot instead
-    // of just the ~500 that are actually filled in.
+    // Boxed because Java's Effect[] array holds references, not inline objects.
     pub effects: Vec<Option<Box<Effect>>>,
     pub effect_delays: Vec<i32>,
-    // Java's `_output`/`output` are a single shared static byte buffer + Buffer wrapper, reused
-    // by every Effect.encode() call rather than allocated per-call - same instance-vs-static
-    // tradeoff noted on SoundFilter/Instrument's scratch fields.
+    // Java's `_output`/`output` is a shared static buffer reused by every Effect.encode() call.
     output: Vec<u8>,
     noise: Vec<i32>,
     sine: Vec<i32>,
@@ -63,8 +58,6 @@ impl EffectTable {
         }
     }
 
-    // Port of Effect.data(int, int) - encodes effect `id` as a playable WAV, looped `loops`
-    // times, into the shared output buffer, returning the used slice.
     pub fn data(&mut self, loops: i32, id: usize) -> Option<&[u8]> {
         let effect = self.effects.get_mut(id)?.as_mut()?;
         let len = effect.encode(loops, &mut self.output, &self.noise, &self.sine);
@@ -112,10 +105,7 @@ impl Effect {
         delay
     }
 
-    // Port of Effect.encode(). Writes a 44-byte WAV header directly into `output` (no Buffer
-    // abstraction needed - this project's Buffer type is read-only, see cache/buffer.rs), then
-    // the PCM samples mix() already wrote starting at byte 44. Returns the total used length
-    // (44 + size), matching Java's returned Buffer's usable range.
+    // Writes directly into `output` since this port's Buffer is read-only (see cache/buffer.rs).
     fn encode(&mut self, loops: i32, output: &mut [u8], noise: &[i32], sine: &[i32]) -> usize {
         let size = self.mix(loops, output, noise, sine);
         output[0..4].copy_from_slice(&0x5249_4646u32.to_be_bytes());
@@ -134,10 +124,7 @@ impl Effect {
         44 + size as usize
     }
 
-    // Port of Effect.mix(). `_output` is indexed with signed-byte semantics in Java
-    // (`byte[] _output`); ported as `u8` here with the same bit pattern via `as u8`/wrapping
-    // arithmetic, since WAV's 8-bit PCM format is unsigned-with-a-128-bias anyway (Java's -128
-    // starting fill is byte 0x80, the silence level for 8-bit unsigned PCM).
+    // Java's signed byte[] is ported as u8 here (same bits; WAV PCM is unsigned anyway).
     fn mix(&mut self, mut loop_count: i32, output: &mut [u8], noise: &[i32], sine: &[i32]) -> i32 {
         let mut duration = 0;
         for instrument in self.instruments.iter().flatten() {

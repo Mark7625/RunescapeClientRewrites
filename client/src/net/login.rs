@@ -19,8 +19,6 @@ fn failed(message1: &str, message2: &str) -> LoginOutcome {
     }
 }
 
-// Matches Client.login()'s response-code switch. Codes not ending in a retry (1, -1, 21) just
-// set a message pair and give up, same as the reference client.
 fn response_message(code: i32) -> Option<LoginOutcome> {
     match code {
         3 => Some(failed("", "Invalid username or password.")),
@@ -75,35 +73,53 @@ fn response_message(code: i32) -> Option<LoginOutcome> {
     }
 }
 
-// `reconnect` matches Java's Client.login(username, password, recoveredConnection) - the only
-// wire-level difference it makes is the login block's leading opcode byte (18 instead of 16, see
-// login_inner below); dropClient() is the one real Java call site that passes true, re-attempting
-// a dropped session with the same credentials. This port has no such auto-reconnect-on-drop
-// trigger yet (see main.rs's update_login, which just falls back to the title screen on
-// disconnect) - callers pass false today, but the wire format itself is faithful either way.
-pub fn login(host: &str, port: u16, username: &str, password: &str) -> LoginOutcome {
-    login_with_mode(host, port, username, password, false)
-}
-
+// `reconnect` matches Java's Client.login(..., recoveredConnection) - only changes the login
+// block's leading opcode byte (18 instead of 16); this port always passes false today.
+#[allow(clippy::too_many_arguments)]
 pub fn login_with_mode(
     host: &str,
     port: u16,
     username: &str,
     password: &str,
     reconnect: bool,
+    low_memory: bool,
+    censor_data: crate::censor::CensorData,
+    animation_sequences: Vec<crate::definition::AnimationSequence>,
+    uid: i32,
+    item_definition_index: crate::definition::ItemDefinitionIndex,
+    rs_interfaces: Vec<crate::rs_interface::RSInterface>,
 ) -> LoginOutcome {
-    match login_inner(host, port, username, password, reconnect) {
+    match login_inner(
+        host,
+        port,
+        username,
+        password,
+        reconnect,
+        low_memory,
+        censor_data,
+        animation_sequences,
+        uid,
+        item_definition_index,
+        rs_interfaces,
+    ) {
         Ok(outcome) => outcome,
         Err(_) => failed("", "Error connecting to server."),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn login_inner(
     host: &str,
     port: u16,
     username: &str,
     password: &str,
     reconnect: bool,
+    low_memory: bool,
+    censor_data: crate::censor::CensorData,
+    animation_sequences: Vec<crate::definition::AnimationSequence>,
+    uid: i32,
+    item_definition_index: crate::definition::ItemDefinitionIndex,
+    rs_interfaces: Vec<crate::rs_interface::RSInterface>,
 ) -> std::io::Result<LoginOutcome> {
     let mut initial_response_failures = 0;
 
@@ -137,7 +153,7 @@ fn login_inner(
             for s in seed {
                 inner.put_int(s);
             }
-            inner.put_int(0); // uid - unused by the reference test server
+            inner.put_int(uid);
             inner.put_string(username);
             inner.put_string(password);
             inner.generate_keys();
@@ -147,7 +163,7 @@ fn login_inner(
             login_packet.put(inner.position as i32 + 40);
             login_packet.put(255);
             login_packet.put_short(317);
-            login_packet.put(0); // low memory flag
+            login_packet.put(low_memory as i32);
             for _ in 0..9 {
                 login_packet.put_int(0); // cache CRCs - unused by the reference test server
             }
@@ -176,7 +192,15 @@ fn login_inner(
                 let rights = rest[0] as i32;
                 let flagged = rest[1] == 1;
                 return Ok(LoginOutcome::Success(Session::new(
-                    stream, encryptor, decryptor, rights, flagged,
+                    stream,
+                    encryptor,
+                    decryptor,
+                    rights,
+                    flagged,
+                    censor_data.clone(),
+                    animation_sequences,
+                    item_definition_index,
+                    rs_interfaces,
                 )));
             }
             if response_code == 21 {
@@ -225,20 +249,43 @@ fn rand_i32() -> i32 {
 mod login_integration_test {
     use super::*;
 
-    // Ignored by default since it needs a real server (e.g. `server/`) listening on
-    // 127.0.0.1:43594 - run with `cargo test -- --ignored` after starting one.
+    // Ignored by default - needs a real server listening on 127.0.0.1:43594.
     #[test]
     #[ignore]
     fn connect_to_local_test_server() {
-        match login("127.0.0.1", 43594, "rusttestuser", "rusttestpass") {
+        let censor_data = crate::censor::CensorData {
+            fragments: Vec::new(),
+            bads: Vec::new(),
+            bad_combinations: Vec::new(),
+            domains: Vec::new(),
+            tlds: Vec::new(),
+            tld_types: Vec::new(),
+        };
+        match login_with_mode(
+            "127.0.0.1",
+            43594,
+            "rusttestuser",
+            "rusttestpass",
+            false,
+            false,
+            censor_data,
+            Vec::new(),
+            0,
+            crate::definition::ItemDefinitionIndex {
+                stream: Vec::new(),
+                stream_offsets: Vec::new(),
+                item_count: 0,
+                members_world: true,
+            },
+            Vec::new(),
+        ) {
             LoginOutcome::Success(session) => {
                 println!(
                     "login ok: rights={} flagged={}",
                     session.rights, session.flagged
                 );
-                // The server disconnects after 5 real seconds of receiving nothing at all -
-                // stay connected well past that with only tick_keepalive() driving traffic (no
-                // real gameplay packets) to prove the keepalive filler alone is enough.
+                // The server disconnects after 5s of silence - stay connected well past that
+                // with only tick_keepalive() driving traffic.
                 for _ in 0..400 {
                     session.tick_keepalive();
                     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -259,24 +306,55 @@ mod login_integration_test {
         use crate::screen::GameScreen;
         use std::path::Path;
 
-        let mut boot = BootSequence::new(Path::new("cache"), false);
+        let mut boot = BootSequence::new(Path::new("cache"), false, false, "127.0.0.1", false);
         loop {
             if let crate::boot::StepOutcome::Done = boot.step() {
                 break;
             }
         }
-        let (_title_screen, assets) = boot.finish();
+        let (_title_screen, mut assets) = boot.finish();
+        let censor_data = assets.censor_data.clone();
+        let animation_sequences = assets.animation_sequences.clone();
+        let rs_interfaces = std::mem::take(&mut assets.rs_interfaces);
 
-        match login("127.0.0.1", 43594, "rsscrntest", "rsscrntest") {
+        match login_with_mode(
+            "127.0.0.1",
+            43594,
+            "rsscrntest",
+            "rsscrntest",
+            false,
+            false,
+            censor_data,
+            animation_sequences,
+            assets.uid,
+            assets.item_definition_index.clone(),
+            rs_interfaces,
+        ) {
             LoginOutcome::Success(session) => {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                let mut game_screen =
-                    GameScreen::new(Path::new("cache"), assets, "rsscrntest".to_string());
+                let mut game_screen = GameScreen::new(
+                    Path::new("cache"),
+                    assets,
+                    "rsscrntest".to_string(),
+                    false,
+                );
                 let mut screen = DrawingArea::new(765, 503);
                 for _ in 0..30 {
                     let mut world = session.world.lock().unwrap();
-                    game_screen.tick(&mut world);
-                    game_screen.draw(&mut screen, &mut world, false, false, false, false, 0, 0);
+                    game_screen.tick(&mut world, &session, 0, 0);
+                    game_screen.draw(
+                        &mut screen,
+                        &mut world,
+                        false,
+                        false,
+                        false,
+                        false,
+                        0,
+                        0,
+                        session.rights,
+                        50,
+                        &session,
+                    );
                 }
                 let placed = game_screen
                     .assets

@@ -107,10 +107,8 @@ impl OutBuffer {
         self.position += length;
     }
 
-    // Buffer.generateKeys() round-trips the pre-opcode-10 bytes through
-    // `new BigInteger(buf).toByteArray()` where real RSA encryption would go, but since the
-    // first byte is always opcode 10 (high bit clear) that round-trip reproduces the input
-    // bytes unchanged - so this just prefixes the existing buffer with its own length byte.
+    // Buffer.generateKeys()'s RSA step is a no-op here (opcode 10's high bit is always clear),
+    // so this just prefixes the buffer with its own length byte.
     pub fn generate_keys(&mut self) {
         let inner = self.buffer[0..self.position].to_vec();
         self.position = 0;

@@ -1,8 +1,6 @@
 use crate::definition::SpotAnimation;
 use crate::model::Model;
 
-// Port of Projectile.java - a thrown/fired projectile (arrow, spell, etc.) tracked from launch
-// to impact.
 pub struct Projectile {
     pub start_slope: i32,
     pub end_z: i32,
@@ -138,8 +136,6 @@ impl Projectile {
             / (cycles_remaining * cycles_remaining);
     }
 
-    // Port of Projectile.getRotatedModel(). Real recolour/transform/scale/rotateX/lighting
-    // chain; bottoms out at SpotAnimation::get_model()'s Model::get_model() stub leaf.
     pub fn get_rotated_model(
         &self,
         spot_animations: &[SpotAnimation],

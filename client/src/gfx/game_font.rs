@@ -425,8 +425,7 @@ impl GameFont {
         self.draw_text(drawing_area, text, x - width, y, colour);
     }
 
-    // Draws text with a random (per-seed) opacity over a solid shadow - used for the "flicker"
-    // chat effect.
+    // The "flicker" chat effect.
     pub fn draw_alpha_text_with_shadow(
         &mut self,
         drawing_area: &mut DrawingArea,
@@ -484,7 +483,7 @@ impl GameFont {
         }
     }
 
-    // Text that waves vertically along a sine wave as `tick` advances - the "wave" chat effect.
+    // The "wave" chat effect.
     pub fn draw_vertical_sine_wave_text(
         &mut self,
         drawing_area: &mut DrawingArea,
@@ -515,8 +514,7 @@ impl GameFont {
         }
     }
 
-    // Text that shakes with decaying amplitude the longer it's been displayed - the "shake"
-    // chat effect.
+    // The "shake" chat effect.
     pub fn draw_shaking_text(
         &mut self,
         drawing_area: &mut DrawingArea,
@@ -549,8 +547,7 @@ impl GameFont {
         }
     }
 
-    // Text that waves both vertically and horizontally along sine waves - the "wave2" chat
-    // effect.
+    // The "wave2" chat effect.
     pub fn draw_vertical_horizontal_sine_wave_text(
         &mut self,
         drawing_area: &mut DrawingArea,

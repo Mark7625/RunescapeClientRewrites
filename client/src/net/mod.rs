@@ -9,5 +9,5 @@ pub mod session;
 pub mod text_class;
 pub mod world;
 
-pub use login::{LoginOutcome, login};
+pub use login::{LoginOutcome, login_with_mode};
 pub use session::Session;

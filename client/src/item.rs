@@ -1,8 +1,6 @@
 use crate::definition::{ItemDefinitionIndex, item_definition};
 use crate::model::Model;
 
-// Port of Item.java - a ground item instance (position + stack size), as opposed to
-// definition::ItemDefinition which is the shared per-id config record.
 #[derive(Default)]
 pub struct Item {
     pub item_id: i32,

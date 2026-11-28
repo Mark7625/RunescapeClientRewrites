@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::cache::buffer::Buffer;
+use crate::mouse_detection::MouseDetection;
 
 use super::isaac::IsaacRng;
 use super::out_buffer::OutBuffer;
@@ -17,11 +18,6 @@ pub struct Session {
     pub world: Arc<Mutex<World>>,
     connected: Arc<AtomicBool>,
     writer: Mutex<(TcpStream, IsaacRng)>,
-    // idleCounter in Java - cycles since any packet was last written to the socket. Not the same
-    // as idleTime/opcode 202 below (that's a pure AFK notification, fires only after ~90s): this
-    // is the actual anti-timeout mechanism, since the server disconnects after 5 real seconds of
-    // silence (see NetworkService's timeout check) and ordinary gameplay packets are too sporadic
-    // on their own to guarantee that.
     ticks_since_packet: AtomicI32,
 }
 
@@ -32,8 +28,17 @@ impl Session {
         decryptor: IsaacRng,
         rights: i32,
         flagged: bool,
+        censor_data: crate::censor::CensorData,
+        animation_sequences: Vec<crate::definition::AnimationSequence>,
+        item_definition_index: crate::definition::ItemDefinitionIndex,
+        rs_interfaces: Vec<crate::rs_interface::RSInterface>,
     ) -> Self {
-        let world = Arc::new(Mutex::new(World::new()));
+        let world = Arc::new(Mutex::new(World::new(
+            censor_data,
+            animation_sequences,
+            item_definition_index,
+            rs_interfaces,
+        )));
         let connected = Arc::new(AtomicBool::new(true));
 
         let reader_stream = stream
@@ -57,13 +62,16 @@ impl Session {
         self.connected.load(Ordering::Relaxed)
     }
 
-    // Opcode 202, zero payload - Client.java fires this once super.idleTime exceeds 4500 frames
-    // of no input, purely to flag the player as AFK for the idle-logout warning (see
-    // AGENTS.md networking notes). The idle-frame counting itself lives in the main render loop,
-    // which is what actually observes user input. This does NOT keep the connection alive by
-    // itself - see tick_keepalive() for that.
-    // Opcode 95: publicChatMode, privateChatMode, tradeMode as three plain bytes - matches
-    // Client.java's processChatModeClick().
+    pub fn send(&self, opcode: i32, build: impl FnOnce(&mut OutBuffer)) {
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, opcode);
+        build(&mut out);
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
     pub fn send_chat_mode(&self, public_chat_mode: i32, private_chat_mode: i32, trade_mode: i32) {
         let mut guard = self.writer.lock().unwrap();
         let (stream, cipher) = &mut *guard;
@@ -76,10 +84,172 @@ impl Session {
         self.ticks_since_packet.store(0, Ordering::Relaxed);
     }
 
-    // Opcode 208: the "enter amount" dialog's result (a single 4-byte int), sent on Enter -
-    // matches the `this.stream.putOpcode(208); this.stream.putInt(bankAmount);` branch of
-    // Client.java's manageTextInput() for inputDialogState==1. Driven by
-    // World::handle_dialog_character (see its own comment).
+    pub fn send_window_focus(&self, focused: bool) {
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, 3);
+        out.put(if focused { 1 } else { 0 });
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
+    pub fn send_camera_moved(&self, camera_vertical: i32, camera_horizontal: i32) {
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, 86);
+        out.put_short(camera_vertical);
+        out.put_short_a(camera_horizontal);
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
+    pub fn send_click(&self, time_difference: i32, right_click: bool, x: i32, y: i32) {
+        let y = y.clamp(0, 502);
+        let x = x.clamp(0, 764);
+        let pixel_offset = y * 765 + x;
+        let right_click = if right_click { 1 } else { 0 };
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, 241);
+        out.put_int((time_difference << 20) + (right_click << 19) + pixel_offset);
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
+    pub fn send_mouse_detection(
+        &self,
+        mouse_detection: &mut MouseDetection,
+        last_click_x: &mut i32,
+        last_click_y: &mut i32,
+        same_click_position_counter: &mut i32,
+    ) {
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, 45);
+        out.put(0);
+        let original_offset = out.position;
+        let mut coordinate_count = 0usize;
+        for c in 0..mouse_detection.coords_index {
+            if original_offset as i64 - out.position as i64 >= 240 {
+                break;
+            }
+            coordinate_count += 1;
+            let mut y = mouse_detection.coords_y[c].clamp(0, 502);
+            let mut x = mouse_detection.coords_x[c].clamp(0, 764);
+            let mut pixel_offset = y * 765 + x;
+            if mouse_detection.coords_y[c] == -1 && mouse_detection.coords_x[c] == -1 {
+                x = -1;
+                y = -1;
+                pixel_offset = 0x7FFFF;
+            }
+            if x == *last_click_x && y == *last_click_y {
+                if *same_click_position_counter < 2047 {
+                    *same_click_position_counter += 1;
+                }
+            } else {
+                let mut difference_x = x - *last_click_x;
+                *last_click_x = x;
+                let mut difference_y = y - *last_click_y;
+                *last_click_y = y;
+                if *same_click_position_counter < 8
+                    && (-32..=31).contains(&difference_x)
+                    && (-32..=31).contains(&difference_y)
+                {
+                    difference_x += 32;
+                    difference_y += 32;
+                    out.put_short(
+                        (*same_click_position_counter << 12) + (difference_x << 6) + difference_y,
+                    );
+                    *same_click_position_counter = 0;
+                } else if *same_click_position_counter < 8 {
+                    out.put_24_bit_int(
+                        0x800000 + (*same_click_position_counter << 19) + pixel_offset,
+                    );
+                    *same_click_position_counter = 0;
+                } else {
+                    let packed = 0xc0000000i64
+                        + ((*same_click_position_counter << 19) + pixel_offset) as i64;
+                    out.put_int(packed as i32);
+                    *same_click_position_counter = 0;
+                }
+            }
+        }
+        out.put_size_byte(out.position - original_offset);
+        if coordinate_count >= mouse_detection.coords_index {
+            mouse_detection.coords_index = 0;
+        } else {
+            mouse_detection.coords_index -= coordinate_count;
+            for c in 0..mouse_detection.coords_index {
+                mouse_detection.coords_x[c] = mouse_detection.coords_x[c + coordinate_count];
+                mouse_detection.coords_y[c] = mouse_detection.coords_y[c + coordinate_count];
+            }
+        }
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
+    pub fn send_public_chat(&self, effect: i32, colour: i32, encoded: &[u8]) {
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, 4);
+        out.put(0);
+        let original_offset = out.position;
+        out.put_byte_s(effect);
+        out.put_byte_s(colour);
+        out.put_bytes_a(0, encoded, encoded.len());
+        out.put_size_byte(out.position - original_offset);
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
+    pub fn send_debug_command(&self, command: &str) {
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, 103);
+        out.put(command.len() as i32 + 1);
+        out.put_string(command);
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
+    pub fn send_walk_path(
+        &self,
+        opcode: i32,
+        path: &[(i32, i32)],
+        base_x: i32,
+        base_y: i32,
+        run: bool,
+        extra_len: usize,
+        write_extra: impl FnOnce(&mut OutBuffer),
+    ) {
+        let max_path_size = path.len().min(25);
+        if max_path_size == 0 {
+            return;
+        }
+        let (x, y) = path[max_path_size - 1];
+        let mut guard = self.writer.lock().unwrap();
+        let (stream, cipher) = &mut *guard;
+        let mut out = OutBuffer::new();
+        out.put_opcode(cipher, opcode);
+        out.put((max_path_size * 2 + 3 + extra_len) as i32);
+        out.put_le_short_a(x + base_x);
+        for &(px, py) in path[0..max_path_size - 1].iter().rev() {
+            out.put(px - x);
+            out.put(py - y);
+        }
+        out.put_le_short(y + base_y);
+        out.put_byte_c(if run { 1 } else { 0 });
+        write_extra(&mut out);
+        let _ = stream.write_all(&out.buffer[0..out.position]);
+        self.ticks_since_packet.store(0, Ordering::Relaxed);
+    }
+
     pub fn send_bank_amount(&self, amount: i32) {
         let mut guard = self.writer.lock().unwrap();
         let (stream, cipher) = &mut *guard;
@@ -90,9 +260,6 @@ impl Session {
         self.ticks_since_packet.store(0, Ordering::Relaxed);
     }
 
-    // Opcode 60: the "enter name" dialog's result (an 8-byte encoded name), sent on Enter -
-    // matches the `this.stream.putOpcode(60); this.stream.putLong(TextClass.nameToLong(...));`
-    // branch of Client.java's manageTextInput() for inputDialogState==2.
     pub fn send_name_input(&self, name_as_long: i64) {
         let mut guard = self.writer.lock().unwrap();
         let (stream, cipher) = &mut *guard;
@@ -112,11 +279,6 @@ impl Session {
         self.ticks_since_packet.store(0, Ordering::Relaxed);
     }
 
-    // Matches Client.java's updateGame(): idleCounter++ each cycle, and once it passes 50
-    // (without a real packet having reset it first) a dummy opcode-0 packet is written just to
-    // keep the socket from going quiet - the server disconnects after 5 seconds of silence, far
-    // sooner than any of the real idle/AFK logic above would ever send something on its own.
-    // Call this once per rendered frame from the main loop.
     pub fn tick_keepalive(&self) {
         let ticks = self.ticks_since_packet.fetch_add(1, Ordering::Relaxed) + 1;
         if ticks > 50 {
@@ -171,13 +333,7 @@ fn read_loop(
 
         let mut buffer = Buffer::new(&payload);
         let mut world = world.lock().unwrap();
-        // World::tick is advanced in GameScreen::tick() now, once per real game-loop iteration
-        // (matching Client.java's own free-running `tick` field) - not here. It used to be bumped
-        // once per opcode-81 packet (~600ms) as a stand-in, which also throttled
-        // World::process_entity_movement (and so every other player/NPC's walking-step
-        // interpolation) down to that same ~600ms cadence instead of the ~20ms ticks
-        // Entity::process_walking_step's small per-call step size assumes - the cause of other
-        // players/NPCs appearing to move in slow motion.
+        // World::tick is advanced in GameScreen::tick(), not here.
         match opcode {
             81 => {
                 world.update_players(length, &mut buffer);
@@ -235,9 +391,7 @@ fn read_loop(
             104 => world.set_player_action_text(&mut buffer),
             105 => world.add_track_effect(&mut buffer),
             107 => world.end_cutscene(),
-            // Opcode 109: server-forced logout - Java's handler returns false to stop the
-            // incoming-data read loop for that tick; the direct equivalent here is ending this
-            // thread's own read loop so the connection tears down.
+            // Opcode 109: server logout - ends this thread's read loop instead of Java's `return false`.
             109 => break,
             110 => world.update_run_energy(&mut buffer),
             114 => world.set_system_update_timer(&mut buffer),

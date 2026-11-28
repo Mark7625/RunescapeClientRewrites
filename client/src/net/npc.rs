@@ -13,6 +13,8 @@ pub struct Npc {
     // Like Player::npc_appearance, this is the definition id rather than a resolved
     // EntityDefinition reference (see player.rs for why).
     pub npc_definition: Option<i32>,
+    // Not a Java field - last definition id GameScreen::tick() synced into `entity`.
+    pub synced_definition_id: Option<i32>,
 }
 
 impl Deref for Npc {
@@ -33,13 +35,10 @@ impl Npc {
         Npc {
             entity: Entity::new(),
             npc_definition: None,
+            synced_definition_id: None,
         }
     }
 
-    // Port of NPC.java (root package, the renderable wrapper around an npcDefinition - distinct
-    // from this net::Npc, which only holds the wire-parsed position/appearance state Java's NPC
-    // class extends via Entity). Real frame/model resolution; bottoms out at
-    // EntityDefinition::get_child_model()'s own stub leaves.
     fn get_child_model(
         &self,
         definition: &EntityDefinition,

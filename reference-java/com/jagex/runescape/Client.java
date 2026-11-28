@@ -7710,6 +7710,7 @@ public final class Client extends RSApplet {
                 final java.nio.file.Path file = dir.resolve("ingame-" + System.currentTimeMillis() + ".csv");
                 java.nio.file.Files.writeString(file, this.benchCaptureCsv.toString());
                 System.out.println("[bench] wrote in-game capture to " + file);
+                System.out.println("[bench] real OS working set: " + RSApplet.benchWorkingSetKb() + "KB");
             } catch (final IOException e) {
                 e.printStackTrace();
             }

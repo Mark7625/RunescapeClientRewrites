@@ -2,6 +2,7 @@ use std::fs::File;
 use std::fs::OpenOptions;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use flate2::read::GzDecoder;
 
@@ -24,7 +25,7 @@ use crate::screen::{TitleScreen, loading_screen};
 pub struct GameAssets {
     pub world_controller: WorldController,
     pub collision_maps: Vec<CollisionMap>,
-    pub on_demand: OnDemandFetcher,
+    pub on_demand: Arc<Mutex<OnDemandFetcher>>,
 
     pub var_bits: Vec<VarBit>,
     pub varps: Vec<Varp>,
@@ -75,13 +76,7 @@ pub struct GameAssets {
     pub back_vmid_ip3: DrawingArea,
     pub back_vmid_ip2_2: DrawingArea,
 
-    // On-demand animations/maps/music fetched below are only counted, not kept, since nothing
-    // uses them yet (no animation-deformation/map/midi renderer ported). Models are the
-    // exception - crate::model::init() (called alongside this counting loop) gives every
-    // Model::get_model()/is_cached() call its own real, independent path to the local cache
-    // (see model.rs), so model data itself no longer depends on this count. "Fetched" means
-    // successfully decompressed from the local per-type cache; our local cache always wins
-    // here since we don't implement the on-demand network protocol or its CRC-mismatch gate.
+    // Animations/maps/midi below are only counted, not kept; models go through model.rs instead.
     pub models_fetched: i32,
     pub models_requested: i32,
     pub animations_fetched: i32,
@@ -89,6 +84,27 @@ pub struct GameAssets {
     pub maps_fetched: i32,
     pub maps_requested: i32,
     pub midi_fetched: bool,
+    pub uid: i32,
+}
+
+fn get_uid(cache_dir: &Path) -> i32 {
+    use std::io::Write as _;
+
+    let uid_path = cache_dir.join("uid.dat");
+    if !uid_path.exists() || std::fs::metadata(&uid_path).map(|m| m.len()).unwrap_or(0) < 4 {
+        if let Ok(mut file) = File::create(&uid_path) {
+            let value = (crate::rand_util::rand_f64() * 99999999.0) as i32;
+            let _ = file.write_all(&value.to_be_bytes());
+        }
+    }
+    let Ok(mut file) = File::open(&uid_path) else {
+        return 0;
+    };
+    let mut bytes = [0u8; 4];
+    if file.read_exact(&mut bytes).is_err() {
+        return 0;
+    }
+    i32::from_be_bytes(bytes).wrapping_add(1)
 }
 
 fn open_cache(cache_dir: &Path, idx_name: &str, store_id: i32) -> FileCache {
@@ -114,9 +130,7 @@ fn load_archive(cache: &mut FileCache, index: i32, name: &str) -> Archive {
     Archive::new(data)
 }
 
-// On-demand file types (animations included, same as models and maps - see model.rs/
-// game_screen.rs's own copies of this) are stored gzip-compressed on top of FileCache's own
-// sector-chain layer, matching OnDemandFetcher::get_next_node's gunzip step.
+// On-demand file types are gzip-compressed on top of FileCache's sector-chain layer.
 fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
     let mut output = Vec::new();
     GzDecoder::new(data).read_to_end(&mut output).ok()?;
@@ -151,6 +165,9 @@ pub struct BootSequence {
     cache_dir: PathBuf,
     stage: Stage,
     timer: BootTimer,
+    low_memory: bool,
+    host: String,
+    on_demand_enabled: bool,
 
     font_bold: Option<GameFont>,
     title_screen: Option<TitleScreen>,
@@ -160,7 +177,7 @@ pub struct BootSequence {
     archive_wordenc: Option<Archive>,
     archive_sounds: Option<Archive>,
     archive_versions: Option<Archive>,
-    on_demand: Option<OnDemandFetcher>,
+    on_demand: Option<Arc<Mutex<OnDemandFetcher>>>,
 
     world_controller: Option<WorldController>,
     collision_maps: Vec<CollisionMap>,
@@ -188,7 +205,13 @@ pub enum StepOutcome {
 }
 
 impl BootSequence {
-    pub fn new(cache_dir: &Path, bench_enabled: bool) -> Self {
+    pub fn new(
+        cache_dir: &Path,
+        bench_enabled: bool,
+        low_memory: bool,
+        host: &str,
+        on_demand_enabled: bool,
+    ) -> Self {
         let mut timer = BootTimer::new(bench_enabled);
         timer.record(0, "Loading...");
 
@@ -204,14 +227,16 @@ impl BootSequence {
         let title_screen = TitleScreen::new(&archive_title, font_small, font_bold);
         timer.record(12, "Title screen sprites loaded");
 
-        // font_bold was moved into TitleScreen - load a second instance for the loading bar
-        // itself (cheap, local cache read).
+        // font_bold was moved into TitleScreen; load a second instance for the loading bar.
         let font_bold = GameFont::new("b12_full", &archive_title, false);
 
         BootSequence {
             cache_dir: cache_dir.to_path_buf(),
             stage: Stage::Start,
             timer,
+            low_memory,
+            host: host.to_string(),
+            on_demand_enabled,
             font_bold: Some(font_bold),
             title_screen: Some(title_screen),
             archive_interface: None,
@@ -252,9 +277,7 @@ impl BootSequence {
     pub fn step(&mut self) -> StepOutcome {
         match self.stage {
             Stage::Start => {
-                // All of these are independent entries in the same (read-only) idx0 cache file,
-                // so decompress them all at once on separate threads - each with its own
-                // FileCache/file handles - instead of one after another stage by stage.
+                // Independent idx0 entries, so decompress them in parallel instead of in stages.
                 let cache_dir = &self.cache_dir;
                 let (
                     archive_config,
@@ -326,16 +349,14 @@ impl BootSequence {
                 });
                 self.timer.record(15, "Config archive loaded");
 
-                // All 9 of these just read independent entries out of the same (read-only)
-                // config archive, so load them on separate threads instead of one after another.
+                // Independent config archive entries, so load them in parallel.
                 let archive_config_ref = &archive_config;
+                let low_memory = self.low_memory;
                 std::thread::scope(|scope| {
                     let h_anim =
                         scope.spawn(|| AnimationSequence::unpack_config(archive_config_ref));
-                    // false (high memory) matches Java's real default - see Rasterizer::new's
-                    // call below and Region::new's own doc comment for why.
-                    let h_object =
-                        scope.spawn(|| GameObjectDefinitionIndex::load(archive_config_ref, false));
+                    let h_object = scope
+                        .spawn(move || GameObjectDefinitionIndex::load(archive_config_ref, low_memory));
                     let h_floor = scope.spawn(|| FloorDefinition::load(archive_config_ref));
                     let h_item = scope.spawn(|| ItemDefinitionIndex::load(archive_config_ref));
                     let h_entity = scope.spawn(|| EntityDefinitionIndex::load(archive_config_ref));
@@ -392,12 +413,7 @@ impl BootSequence {
                     .expect("textures archive missing");
                 self.timer.record(35, "Textures archive loaded");
 
-                // Port of Client.setHighMem()/setLowMemory() - Java only goes into low-memory
-                // mode when launched with the "lowmem"="1" parameter; a normal launch defaults to
-                // high memory (full-resolution textures with real per-pixel lighting, instead of
-                // low memory's 4 pre-baked brightness steps - see unpack_textures/
-                // ensure_texture_loaded's own low_memory branches).
-                let mut rasterizer = Rasterizer::new(false);
+                let mut rasterizer = Rasterizer::new(self.low_memory);
                 rasterizer.unpack_textures(&archive_textures);
                 rasterizer.calculate_palette(0.8);
                 rasterizer.reset_textures();
@@ -453,10 +469,7 @@ impl BootSequence {
                     .as_ref()
                     .expect("interface archive missing");
 
-                // These groups touch disjoint parts of the (read-only) media archive, and the
-                // interface unpack is independent of all of them, so run everything on separate
-                // threads instead of one after another - matches AGENTS.md's "use multiple CPU
-                // cores" loading guidance.
+                // Disjoint media archive reads plus an independent interface unpack, run in parallel.
                 #[allow(clippy::type_complexity)]
                 let (group_a, group_b, group_c, group_d, group_e, group_f, rs_interfaces) =
                     crate::util::with_silent_panics(|| {
@@ -508,9 +521,6 @@ impl BootSequence {
                                 (crosses, scroll_bar_up, scroll_bar_down)
                             });
                             let h_e = scope.spawn(|| {
-                                // redstone1/2/3 are each only decompressed once here and cloned for
-                                // the flipped variants below, instead of re-decompressing the same
-                                // sprite from the archive 3-4 times over.
                                 let red_stone_1 = IndexedImage::new(archive_media, "redstone1", 0);
                                 let red_stone_2 = IndexedImage::new(archive_media, "redstone2", 0);
                                 let red_stone_3 = IndexedImage::new(archive_media, "redstone3", 0);
@@ -658,9 +668,8 @@ impl BootSequence {
                 self.assets = Some(GameAssets {
                     world_controller: self.world_controller.take().unwrap(),
                     collision_maps: std::mem::take(&mut self.collision_maps),
-                    // Real start()ed value isn't ready yet at this point in the boot sequence -
-                    // Stage::FetchMaps (below) overwrites this with the real one once it is.
-                    on_demand: OnDemandFetcher::empty(),
+                    // Placeholder; Stage::FetchMaps replaces this once the real one is ready.
+                    on_demand: Arc::new(Mutex::new(OnDemandFetcher::empty())),
                     var_bits: std::mem::take(&mut self.var_bits),
                     varps: std::mem::take(&mut self.varps),
                     spot_animations: std::mem::take(&mut self.spot_animations),
@@ -713,6 +722,7 @@ impl BootSequence {
                     maps_fetched: 0,
                     maps_requested: 0,
                     midi_fetched: false,
+                    uid: get_uid(&self.cache_dir),
                 });
 
                 self.stage = Stage::UnpackMedia;
@@ -726,7 +736,16 @@ impl BootSequence {
                     .archive_versions
                     .take()
                     .expect("versionlist archive missing");
-                let on_demand = OnDemandFetcher::start(&archive_versions);
+                let on_demand = Arc::new(Mutex::new(OnDemandFetcher::start(
+                    &archive_versions,
+                    &self.host,
+                )));
+                // With on-demand disabled, `crate::ondemand::global()` stays unset and fetch-on-miss
+                // call sites fall back to local-cache-only behavior.
+                if self.on_demand_enabled {
+                    crate::ondemand::set_global(on_demand.clone());
+                    crate::ondemand::spawn(on_demand.clone());
+                }
                 self.timer.record(83, "Versionlist parsed");
                 self.on_demand = Some(on_demand);
                 self.stage = Stage::LoadVersionList;
@@ -736,15 +755,10 @@ impl BootSequence {
                 }
             }
             Stage::LoadVersionList => {
-                // Only models flagged by the client as needed at startup (bit 0 set) are
-                // requested, same as Client.java's startUp().
-                let on_demand = self.on_demand.as_ref().unwrap();
-                let model_count = on_demand.model_count();
+                let on_demand = self.on_demand.as_ref().unwrap().clone();
+                let model_count = on_demand.lock().unwrap().model_count();
                 let cache_dir = &self.cache_dir;
 
-                // Port of Model.init() - every later Model::get_model()/is_cached() call (from
-                // anywhere in the client) resolves against this table, not just the ones fetched
-                // below (see model.rs's module doc for the counting loop below vs. this).
                 crate::model::init(cache_dir, model_count);
 
                 let workers = std::thread::available_parallelism()
@@ -758,16 +772,22 @@ impl BootSequence {
                         .step_by(chunk_size)
                         .map(|start| {
                             let end = (start + chunk_size).min(model_count);
+                            let on_demand = on_demand.clone();
                             scope.spawn(move || {
                                 let mut model_cache =
                                     open_cache(cache_dir, "main_file_cache.idx1", 2);
                                 let mut requested = 0;
                                 let mut fetched = 0;
                                 for i in start..end {
-                                    if (on_demand.get_model_id(i) & 1) != 0 {
+                                    if (on_demand.lock().unwrap().get_model_id(i) & 1) != 0 {
                                         requested += 1;
                                         if model_cache.decompress(i as i32).is_some() {
                                             fetched += 1;
+                                        } else {
+                                            on_demand
+                                                .lock()
+                                                .unwrap()
+                                                .request_with_type(0, i as i32);
                                         }
                                     }
                                 }
@@ -791,16 +811,12 @@ impl BootSequence {
                 }
             }
             Stage::FetchModels => {
-                let on_demand = self.on_demand.as_ref().unwrap();
-                let anim_count = on_demand.get_anim_count();
+                let on_demand = self.on_demand.as_ref().unwrap().clone();
+                let anim_count = on_demand.lock().unwrap().get_anim_count();
                 let cache_dir = &self.cache_dir;
 
-                // Each local-cache lookup only reads, so split the index range across threads,
-                // each with its own FileCache (own file handles / seek position) over its slice.
-                // Decoding (AnimationTable::decode) happens after rejoining, sequentially - an
-                // animation archive entry's ids aren't confined to the fetching worker's own
-                // index range, so decoding in parallel would race on AnimationTable's shared
-                // tables.
+                // Fetch is split across threads; decode happens after rejoining since
+                // AnimationTable::decode shares tables across entries and can't run in parallel.
                 let workers = std::thread::available_parallelism()
                     .map(|n| n.get())
                     .unwrap_or(4)
@@ -817,7 +833,18 @@ impl BootSequence {
                                     open_cache(cache_dir, "main_file_cache.idx2", 3);
                                 (start..end)
                                     .filter_map(|i| {
-                                        Some((i, gunzip(&anim_cache.decompress(i as i32)?)?))
+                                        if let Some(data) = anim_cache
+                                            .decompress(i as i32)
+                                            .and_then(|raw| gunzip(&raw))
+                                        {
+                                            return Some((i, data));
+                                        }
+                                        let data = crate::ondemand::fetch_blocking(
+                                            1,
+                                            i as i32,
+                                            std::time::Duration::from_secs(3),
+                                        )?;
+                                        Some((i, data))
                                     })
                                     .collect::<Vec<_>>()
                             })
@@ -854,11 +881,13 @@ impl BootSequence {
                 let mut fetched = 0;
                 for (x, y) in coords {
                     for map_type in 0..2 {
-                        let id = on_demand.get_map_id(map_type, x, y);
+                        let id = on_demand.lock().unwrap().get_map_id(map_type, x, y);
                         if id >= 0 {
                             requested += 1;
                             if map_cache.decompress(id).is_some() {
                                 fetched += 1;
+                            } else {
+                                on_demand.lock().unwrap().request_with_type(3, id);
                             }
                         }
                     }
@@ -910,14 +939,10 @@ impl BootSequence {
 mod effect_synthesis_test {
     use super::*;
 
-    // Exercises Effect::mix/encode (and in turn Instrument::synthesise and SoundFilter::compute)
-    // against every real sound effect in the local cache - none of that code has a live caller
-    // yet (no audio output is wired up), so this is the only thing that would catch an
-    // out-of-bounds index or similar bug in it before a real player does.
     #[test]
     #[ignore]
     fn every_effect_encodes_without_panicking() {
-        let mut boot = BootSequence::new(std::path::Path::new("cache"), false);
+        let mut boot = BootSequence::new(std::path::Path::new("cache"), false, false, "127.0.0.1", false);
         loop {
             if let StepOutcome::Done = boot.step() {
                 break;
@@ -938,5 +963,39 @@ mod effect_synthesis_test {
             encoded_count > 0,
             "expected at least one real sound effect in the local cache"
         );
+    }
+
+    #[test]
+    #[ignore]
+    fn censor_does_not_panic() {
+        let mut boot = BootSequence::new(std::path::Path::new("cache"), false, false, "127.0.0.1", false);
+        loop {
+            if let StepOutcome::Done = boot.step() {
+                break;
+            }
+        }
+        let (_title_screen, assets) = boot.finish();
+
+        let long_a = "a".repeat(200);
+        let samples = [
+            "",
+            " ",
+            "hello world",
+            "HELLO WORLD",
+            "fuck you noob",
+            "visit www.example.com for more info",
+            "my ip is 192.168.0.1 call me",
+            "f u c k",
+            "f()ck th1s sh1t",
+            "cook's assistant quest is great",
+            long_a.as_str(),
+            "!!!***???...,,,",
+            "100 200 300 400",
+            "a@b.c",
+        ];
+        for sample in samples {
+            let result = crate::censor::censor(&assets.censor_data, sample);
+            println!("{sample:?} -> {result:?}");
+        }
     }
 }

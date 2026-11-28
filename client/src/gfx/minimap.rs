@@ -30,9 +30,7 @@ pub struct Minimap {
     minimap_left: Vec<i32>,
     minimap_line_width: Vec<i32>,
 
-    // minimapHint/X/Y in Java, but storing the icon index into map_function_image rather than a
-    // cloned Sprite (Java stores a reference to the shared array element; map_function_image
-    // never mutates after load so the index is equivalent and avoids cloning Sprites).
+    // Java's minimapHint stores a Sprite reference; this stores the icon index into map_function_image instead.
     minimap_hint_count: i32,
     minimap_hint_icon: Vec<i32>,
     minimap_hint_x: Vec<i32>,
@@ -164,28 +162,13 @@ impl Minimap {
         self.minimap_image_producer.blit_onto(target, 550, 4);
     }
 
-    // Port of Client.java's Minimap.setupImageProducer() - called once, before the first
-    // update_image_producer() call. Draws the stone backdrop/frame that the per-frame rotate()
-    // calls only ever partially overwrite (the visible circular area), relying on this staying
-    // underneath for good the same way Java's persistent AWT canvas does.
     pub fn setup_image_producer(&mut self) {
         self.minimap_background_image
             .draw(&mut self.minimap_image_producer, 0, 0);
     }
 
-    // Port of Client.java's per-frame Minimap.updateImageProducer call - map-function icons
-    // (render()/offset_minimap_icons - shops, altars, etc.), ground-item/player/NPC dots (with
-    // visibility/clickable filtering and friend/team differentiation), hint-icon targeting, the
-    // destination flag, and the compass/map rotation are all real.
-    //
-    // `nearby_players`/`nearby_npcs` are pre-filtered by the caller to just the visible,
-    // minimap-eligible ones (`player.isVisible()`; `npc.isVisible()` plus the childrenIDs/
-    // visibleMinimap/clickable resolution) - `nearby_players` also carries a dot-kind per entry
-    // (0=plain, 1=friend, 2=team - resolved from World::friends/Player::resolve_team, which this
-    // module doesn't know about). `hint_target`/`destination_target` are likewise already
-    // resolved to local-player-relative (x, y) by the caller, which has the npcs/players arrays
-    // and region base this needs; `destination_target` is always `None` today since this port
-    // has no doWalkTo (click-to-walk/pathfinding) to ever set a destination - see AGENTS.md.
+    // `nearby_players`/`nearby_npcs` and the hint/destination targets are pre-filtered and
+    // resolved to local coordinates by the caller.
     #[allow(clippy::too_many_arguments)]
     pub fn update_image_producer(
         &mut self,
@@ -196,11 +179,7 @@ impl Minimap {
         nearby_npcs: &[(i32, i32)],
         ground_items: &[Vec<Vec<(i32, i32)>>],
         hint_target: Option<(i32, i32)>,
-        // Java's destinationX/destinationY (the click-to-walk target flag) - `None` matches
-        // Java's `destinationX == 0` ("no destination") sentinel, already-resolved to
-        // local-player-relative minimap coordinates by the caller, same as hint_target above.
-        // Real draw logic below, but this port has no doWalkTo (click-to-walk/pathfinding) to
-        // ever set this to `Some` yet - see AGENTS.md - so every current caller passes `None`.
+        // Java's destinationX/destinationY; `None` matches destinationX == 0 ("no destination").
         destination_target: Option<(i32, i32)>,
         sine: &[i32],
         cosine: &[i32],
@@ -373,9 +352,6 @@ impl Minimap {
             .draw_filled_rectangle(97, 78, 3, 3, 0xffffff);
     }
 
-    // Port of Minimap.render() - repaints the minimap's terrain, scenery lines/backdrops, and
-    // map-function hint icons for the given plane. Called once per load_region() and whenever
-    // the player's plane changes (see game_screen.rs).
     pub fn render(
         &mut self,
         world_controller: &WorldController,
@@ -462,6 +438,7 @@ impl Minimap {
     ) {
         let uid = world_controller.get_wall_object_hash(x, y, z);
         if uid != 0 {
+            // Walls
             let config = world_controller.get_config(uid, x, y, z);
             let direction = (config >> 6) & 3;
             let type_ = config & 0x1f;
@@ -568,6 +545,7 @@ impl Minimap {
                     y,
                 );
             } else if type_ == 9 {
+                // Diagonal walls and doors
                 let colour = if uid > 0 { 0xee0000 } else { 0xeeeeee };
                 let pixel = (24624 + x * 4 + (103 - y) * 512 * 4) as usize;
                 if direction == 0 || direction == 2 {
@@ -600,9 +578,7 @@ impl Minimap {
         }
     }
 
-    // Shared by draw_minimap_scene()'s three mapScene backdrop blits (IndexedImage.draw() onto
-    // the Sprite acting as its own raster, matching Java's Sprite.initDrawingArea() making the
-    // Sprite the active drawing target).
+    // Shared by draw_minimap_scene()'s three mapScene backdrop blits.
     fn draw_map_scene_backdrop(
         &mut self,
         map_scene: i32,
@@ -625,9 +601,6 @@ impl Minimap {
         self.minimap_image.pixels = target.pixels;
     }
 
-    // Port of Minimap.offsetMinimapIcons() - collects one map-function hint icon per ground
-    // decoration that has a non-negative GameObjectDefinition.icon, nudging shop/altar-style
-    // icons (should_move_icon()) a few tiles off their anchor object the same way Java does.
     fn offset_minimap_icons(
         &mut self,
         world_controller: &WorldController,
@@ -645,6 +618,7 @@ impl Minimap {
                     if icon >= 0 {
                         let mut draw_point_x = x;
                         let mut draw_point_y = y;
+                        // All the shop icons, it seems
                         if Self::should_move_icon(icon) {
                             let clipping_flags = &collision_map[plane as usize].clipping_data;
                             for _ in 0..10 {
@@ -714,9 +688,7 @@ impl Minimap {
     }
 }
 
-// Free function (rather than a method) so callers can pass any of Minimap's sprite fields
-// alongside &mut self.minimap_image_producer/&self.minimap_background_image without the
-// `&mut self` + `&self.field` borrow conflict a method taking `&mut self` would hit.
+// Free function to avoid a &mut self / &self.field borrow conflict.
 #[allow(clippy::too_many_arguments)]
 fn draw_sprite(
     minimap_image_producer: &mut DrawingArea,
@@ -755,10 +727,6 @@ fn draw_sprite(
     }
 }
 
-// Port of Minimap.drawTarget() - the flashing hint-icon marker (quest/NPC/player). Near the
-// minimap's edge it draws the small rotating off-screen-target arrow sprite instead of the
-// marker itself, pointing toward (x, y) - same free-function treatment as draw_sprite, for the
-// same borrow reason.
 #[allow(clippy::too_many_arguments)]
 fn draw_target(
     minimap_image_producer: &mut DrawingArea,

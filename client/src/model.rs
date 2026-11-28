@@ -1,17 +1,3 @@
-// Port of Model.java/ModelHeader.java's data-decode half (real vertex/triangle/texture geometry,
-// decoded from the model archive on first request), skeletal-animation deformation half
-// (createBones/applyTransformation/transformFrame/mixAnimationFrames, fed by AnimationTable -
-// see ANIMATION_TABLE below), the copy constructors (new_merged/new_transformed/new_adjusted),
-// and the render half (applyLighting/handleShading, renderAtPoint/renderSingle and their
-// method483/method485 clip+depth-sort+rasterise machinery, now including the mouse-picking
-// bounding-box precheck and method486/`point_in_triangle` per-triangle fallback, driven live by
-// scene.rs's `WorldController::request_2d_trace`/`update_cursor_position` - see those methods'
-// own comments) - all real now. `nullLoader`/
-// `resetModel` are NOT ported - both are pure memory-pressure-relief calls (logout teardown
-// and a lowMemory-mode periodic cache eviction loop, each followed by an explicit System.gc() in
-// Java) with no gameplay behavior of their own, and this port's ModelIndexState/RenderScratch
-// never accumulate the kind of long-lived static scratch state they'd be relieving anyway - there
-// is nothing for either to meaningfully port to.
 use std::fs::OpenOptions;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -29,8 +15,6 @@ use crate::rasterizer::Rasterizer;
 pub struct Model {
     pub model_height: i32,
     pub single_tile: bool,
-    // Java's public int[][] triangleSkin/vertexSkin - built by create_bones() from the private
-    // 1D triangle_skins/vertex_skins below (which it then clears, matching Java nulling them).
     pub triangle_skin: Option<Vec<Vec<i32>>>,
     pub vertex_skin: Option<Vec<Vec<i32>>>,
     pub an_int_1654: i32,
@@ -50,13 +34,10 @@ pub struct Model {
     triangle_alpha: Option<Vec<i32>>,
     triangle_skins: Option<Vec<i32>>,
     vertex_skins: Option<Vec<i32>>,
-    // Only ever populated by apply_lighting (still a stub - see its own comment); read by
-    // new_adjusted's flag1 branch.
     triangle_hsl_a: Option<Vec<i32>>,
     triangle_hsl_b: Option<Vec<i32>>,
     triangle_hsl_c: Option<Vec<i32>>,
-    // Java's `Animable.vertexNormals` (this port doesn't compose Animable into Model - see
-    // Animable's own comment - so the field lives here directly instead).
+    // Java's Animable.vertexNormals, flattened into Model (no Animable struct composition).
     vertex_normals: Vec<VertexNormal>,
     vertex_normal_offset: Option<Vec<VertexNormal>>,
 
@@ -76,10 +57,6 @@ pub struct Model {
 }
 
 impl Model {
-    // Port of Model.renderSingle() - projects every vertex through a fixed rotation/translation
-    // (no camera frustum, no near-plane clipping - matches Java never checking z>=50 here, unlike
-    // render_at_point) and rasterises. Used by interface widgets (the type-6 "3D item preview"
-    // panel) that pose a model at a fixed angle rather than a world position.
     #[allow(clippy::too_many_arguments)]
     pub fn render_single(
         &self,
@@ -92,7 +69,7 @@ impl Model {
         translation_y: i32,
         translation_z: i32,
     ) {
-        let rotation_x = 0; // Java: "was a parameter"
+        let rotation_x = 0; // was a parameter
         let centre_x = rasterizer.centre_x;
         let centre_y = rasterizer.centre_y;
         let sine_table = sine_table();
@@ -147,15 +124,8 @@ impl Model {
         self.rasterize_triangles(rasterizer, drawing_area, &scratch, false, false, 0, None);
     }
 
-    // Port of Model.renderAtPoint() - the real projection entry point: transforms every vertex by
-    // this model's own rotation (`rotation`, Java's `i`) then the camera's yaw/pitch (the four
-    // sine/cosine params) and translation (x/z/y), with the same frustum-culling early-outs Java
-    // has (behind the near plane, beyond the far plane, or entirely outside the viewport on any
-    // axis) before doing any per-vertex work. `uid` feeds the mouse-picking bounding-box precheck
-    // below (`pick`, Java's `aBoolean1684`/`cursorX`/`cursorY` statics, threaded through explicitly
-    // instead) - `Some` only when a caller is actually running a mouse-pick pass. Returns the hit
-    // `uid` (see `PickRequest`'s own comment on why this is a return value, not an output
-    // parameter).
+    // `pick`/`uid` thread the mouse-pick cursor state explicitly instead of Java's
+    // aBoolean1684/cursorX/cursorY statics.
     #[allow(clippy::too_many_arguments)]
     pub fn render_at_point(
         &self,
@@ -205,11 +175,6 @@ impl Model {
         let centre_x = rasterizer.centre_x;
         let centre_y = rasterizer.centre_y;
 
-        // Port of renderAtPoint()'s mouse-pick bounding-box precheck - reuses the frustum-test
-        // intermediates above (k2/l2/i3/j3/k3/l3/i4/j4/k4/i5), scaling them into the model's
-        // on-screen bounding box; if the cursor falls inside it, either record the hit directly
-        // (single_tile objects) or defer to the expensive per-triangle test in
-        // rasterize_triangles (anything bigger - the box alone isn't precise enough).
         let mut pick_triangle_test = false;
         let mut pick_hit = None;
         if uid > 0 {
@@ -299,14 +264,7 @@ impl Model {
         pick_hit.or(triangle_hit)
     }
 
-    // Port of Model.method483() - buckets every visible triangle by average screen depth (plus
-    // diagonal3DAboveOrigin, matching Java's fixed non-negative bucket-index offset), then paints
-    // far-to-near: either straight off each depth bucket (no trianglePriorities), or through the
-    // priority-class merge that lets "dynamic" priority 10/11 triangles (ground items, players,
-    // ...) interleave with the surrounding static priority classes at the right depth. The two
-    // priority-10/11 scratch lists Java keeps as separate fixed arrays (anIntArrayArray1674[10]/
-    // [11] + anIntArray1675/1676) collapse into one `priority_triangles`/`priority_depths` pair
-    // indexed by priority (10 or 11) here - same data, no separate naming needed.
+    // Java's priority-10/11 arrays collapse into one pair here.
     #[allow(clippy::too_many_arguments)]
     fn rasterize_triangles(
         &self,
@@ -533,9 +491,7 @@ impl Model {
         pick_hit
     }
 
-    // Shared "paint the next dynamic-priority (10/11) triangle, then advance the merge cursor"
-    // step used by rasterize_triangles' three threshold-drain loops and its final drain-the-rest
-    // loop (Java repeats this same block four times rather than factoring it out).
+    // Java repeats this block four times inline in method483(); factored out here.
     #[allow(clippy::too_many_arguments)]
     fn advance_dynamic(
         &self,
@@ -573,10 +529,6 @@ impl Model {
         }
     }
 
-    // Port of Model.rasterise() - dispatches one triangle to the rasterizer by its low-2-bits
-    // draw type (0=gouraud shaded, 1=flat, 2=textured w/ per-vertex colour, 3=textured w/ a
-    // single shared colour), or to clip_and_rasterise (method485) if it needs near-plane
-    // clipping.
     fn rasterise(
         &self,
         triangle: usize,
@@ -677,12 +629,6 @@ impl Model {
         }
     }
 
-    // Port of Model.method485() - near-plane-clips one triangle by interpolating any vertex
-    // behind the near plane (moved_*[vertex] < 50) towards whichever of its two neighbouring
-    // vertices are in front of it, using Rasterizer's 0x10000/j reciprocal table
-    // (`an_int_array_1469`, Java's modelIntArray4) in place of a per-edge division. Builds up to
-    // 4 clipped screen points (3 if no interpolation was needed on that vertex, up to 2 extra if
-    // both neighbours needed a clip point) and rasterises the resulting triangle/quad as a fan.
     fn clip_and_rasterise(
         &self,
         triangle: usize,
@@ -708,11 +654,6 @@ impl Model {
         let hsl_b = self.triangle_hsl_b.as_ref().unwrap();
         let hsl_c = self.triangle_hsl_c.as_ref().unwrap();
 
-        // Note the explicit inner parens below (`moved_x2 + ((delta * k) >> 16)`, not
-        // `(moved_x2 + delta * k) >> 16`) - these aren't redundant grouping, they match real
-        // Java parens that deliberately shift just the fixed-point interpolation delta (`k5` etc
-        // are 16.16 fixed-point fractions from `reciprocal`) before adding the plain-integer
-        // coordinate, not shift the sum of both together.
         if moved_x >= 50 {
             x_pos[counter] = scratch.vertex_screen_x[x];
             y_pos[counter] = scratch.vertex_screen_y[x];
@@ -1023,11 +964,7 @@ impl Model {
         }
     }
 
-    // Port of Model.getModel()/isCached() - real now: decodes from the local model archive
-    // (idx1) the first time either is called for a given id, caching the header (not the
-    // decoded Model itself - matching Java, which always reconstructs a fresh Model from the
-    // cached header's raw bytes on every getModel() call). See `init`'s doc comment for the one
-    // deliberate behavioral difference (synchronous instead of Java's async on-demand fetch).
+    // Loads the header synchronously instead of Java's async on-demand fetch.
     pub fn get_model(id: i32) -> Option<Model> {
         let index = MODEL_INDEX.get()?;
         let mut state = index.lock().unwrap();
@@ -1046,9 +983,6 @@ impl Model {
         state.ensure_header(id)
     }
 
-    // Port of the private `Model(int model)` decode constructor - unpacks one model's vertices,
-    // triangle vertex indices, colours, and per-triangle texture/priority/alpha/skin data from
-    // its raw archive bytes, using the byte-offset table ModelHeader::load already computed.
     fn decode(header: &ModelHeader) -> Model {
         let data: &[u8] = &header.model_data;
         let vertex_count = header.vertex_count;
@@ -1206,6 +1140,7 @@ impl Model {
         }
 
         Model {
+            model_height: 1000,
             single_tile: false,
             vertex_count,
             vertices_x,
@@ -1230,10 +1165,6 @@ impl Model {
         }
     }
 
-    // Port of Model.calculateDiagonals() - pure bounding/height computation from vertex data, no
-    // rendering dependency. Not called automatically by decode() (Java's own decode constructor
-    // doesn't call it either - only the multi-submodel merge constructor does, which isn't
-    // ported yet); callers that need real model_height/diagonal2DAboveOrigin call this explicitly.
     pub fn calculate_diagonals(&mut self) {
         self.model_height = 0;
         self.diagonal_2d_above_origin = 0;
@@ -1267,18 +1198,7 @@ impl Model {
                 + 0.99) as i32;
     }
 
-    // Port of Model's multi-submodel merge constructor (`new Model(modelCount, models)`) - merges
-    // every non-null entry of `models` into one Model, deduplicating shared vertices via
-    // get_first_identical_vertex_id. Callers build the same "array with possibly-missing entries"
-    // shape Java does (pushing whatever Model::get_model returned, null or not) and hand it here;
-    // `modelCount` isn't a separate parameter since every existing caller's slice is already
-    // exactly that length.
-    //
-    // Matches a real Java quirk: vertices_x/y/z (and vertex_skins) are allocated at the
-    // pre-dedup capacity (sum of every input model's vertex_count) but only filled up to the
-    // post-dedup vertex_count, same as Java's own oversized `new int[this.vertexCount]` (read
-    // before being reset to 0 and recounted). Unlike Model::decode()'s output, this Model's
-    // vertices_x.len() is NOT vertex_count - callers must bound by vertex_count, not .len().
+    // vertices_x/y/z stay oversized like Java's, bound by vertex_count, not .len().
     pub fn new_merged(models: &[Option<Model>]) -> Model {
         let mut set_draw_type = false;
         let mut set_priority = false;
@@ -1394,20 +1314,10 @@ impl Model {
             count += model.textured_triangle_count;
         }
 
+        result.calculate_diagonals();
         result
     }
 
-    // Port of Model's 2-submodel appearance-overlay merge constructor (`new Model(Model[]
-    // models)` - modelCount hardcoded to 2 in Java, "was parameter"). Used for attaching a
-    // spot-animation graphic or a server-forced modified-appearance model onto an already-lit
-    // base model (net/npc.rs, net/player.rs) - unlike new_merged (`new Model(int, Model[])`'s
-    // vertex-dedup variant used for equipment/body-part merging), this one concatenates vertices
-    // directly (no dedup) and copies the already-resolved triangle_hsl_a/b/c straight across,
-    // assuming every sub-model already went through apply_lighting/handle_shading. Critically, it
-    // also calls calculate_diagonals() itself at the end - unlike new_merged's callers (which all
-    // recompute diagonals downstream some other way), nothing else does for this variant, and
-    // skipping it left diagonal_3d/diagonal_3d_above_origin at their zero default, which
-    // rasterize_triangles's depth-bucket indexing assumes is always a real bound.
     pub fn new_combined(models: &[Option<Model>]) -> Model {
         let mut set_draw_type = false;
         let mut set_priority = false;
@@ -1527,9 +1437,6 @@ impl Model {
         result
     }
 
-    // Port of Model.getFirstIdenticalVertexId() - new_merged's vertex-dedup helper: finds an
-    // already-written vertex in `self` with the same x/y/z as `model`'s `vertex`th vertex, or
-    // appends a new one (carrying its skin id along, if any) and returns that index instead.
     fn get_first_identical_vertex_id(&mut self, model: &Model, vertex: i32) -> i32 {
         let vertex = vertex as usize;
         let x = model.vertices_x[vertex];
@@ -1558,14 +1465,7 @@ impl Model {
         vertex_id
     }
 
-    // Port of `Model(boolean flag, boolean flag1, boolean flag2, Model model)` - wraps an
-    // existing model, optionally re-zeroing triangleAlpha where the source had none. `flag` and
-    // `flag2` (Java's "share the array reference" vs. "arraycopy a fresh one" choice for
-    // triangleColours/vertices) produce identical *content* either way under Rust's ownership
-    // model (an arraycopy over exactly vertex_count/triangle_count elements of a Vec that's
-    // already exactly that long clones the same values a shared reference would read) - so both
-    // are always cloned, matching the deliberate simplification used throughout this port's copy
-    // constructors.
+    // `flag`/`flag2` always clone here regardless.
     pub fn new_transformed(_flag: bool, flag1: bool, _flag2: bool, model: &Model) -> Model {
         let triangle_alpha = if flag1 {
             model.triangle_alpha.clone()
@@ -1577,6 +1477,7 @@ impl Model {
         };
 
         Model {
+            model_height: 1000,
             single_tile: false,
             vertex_count: model.vertex_count,
             triangle_count: model.triangle_count,
@@ -1601,13 +1502,6 @@ impl Model {
         }
     }
 
-    // Port of `Model(boolean flag, boolean flag1, Model model)` - `flag` is content-irrelevant
-    // for the same reason given on new_transformed above (verticesY is always cloned in full).
-    // `flag1` re-derives triangleHSLA/B/C + triangleDrawType + vertexNormals from the source
-    // instead of sharing them, which only matters once something populates them (apply_lighting -
-    // still a stub, see its own comment). Until then, a flag1=true source has no real lighting
-    // data to copy; this treats that as "nothing to copy" (zero-filled/empty) rather than
-    // replicate the NPE Java would equally hit reading those same unset fields.
     pub fn new_adjusted(flag: bool, flag1: bool, model: &Model) -> Model {
         let _ = flag;
         let (
@@ -1730,13 +1624,6 @@ impl Model {
         }
     }
 
-    // Port of Model.applyLighting() - computes a face normal per triangle, then either
-    // accumulates it into each of the triangle's 3 vertices' running VertexNormal (for
-    // handleShading's later per-vertex Gouraud lookup, when flatShading is false and the
-    // triangle isn't itself flagged flat-shaded) or resolves a single flat-shaded triangleHSLA
-    // value right here. `light_mod`/`magnitude_multiplier` are Java's lightMod/
-    // magnitudeMultiplier (ambient level and contrast, despite the generic names - matches every
-    // existing caller passing `64 + ambient, 850/768 + contrast, ...`).
     pub fn apply_lighting(
         &mut self,
         light_mod: i32,
@@ -1833,13 +1720,8 @@ impl Model {
         }
     }
 
-    // Port of Model.handleShading() - resolves every (non flat-shaded-already) triangle's 3
-    // triangleHSLA/B/C corners from its vertices' now-finished VertexNormal averages, then drops
-    // the per-vertex/per-triangle skin and normal scratch data applyLighting/createBones needed
-    // but rendering doesn't. Unlike Java, triangleColours is never nulled afterward even when no
-    // triangle still needs it for texture lookup - that guard is a pure memory optimisation with
-    // no behavioural effect (rasterise/clip_and_rasterise only ever read triangle_colours for the
-    // textured draw types, exactly the triangles Java's own guard would have kept it alive for).
+    // Unlike Java, triangle_colours is never nulled afterward - a pure memory optimisation in
+    // Java with no behavioral effect.
     pub(crate) fn handle_shading(
         &mut self,
         intensity: i32,
@@ -1892,18 +1774,13 @@ impl Model {
         self.triangle_skins = None;
     }
 
-    // Java's `Animable.vertexNormals != null` check (shadeModels/method306/method307) - whether
-    // apply_lighting(flatShading=false) has run (and handleShading hasn't yet consumed it).
+    // Java's `Animable.vertexNormals != null` check.
     pub(crate) fn has_vertex_normals(&self) -> bool {
         !self.vertex_normals.is_empty()
     }
 
-    // Java's `model.triangleColours == null` check (RSInterface.getAnimatedModel) - whether
-    // handleShading has already resolved this model's per-triangle HSL. Java frees
-    // triangleColours once handleShading no longer needs it for texture lookups, so a null check
-    // there means "already lit, safe to render as-is"; this port deliberately never frees
-    // triangle_colours (a no-op memory optimisation here, see handle_shading's own comment), so
-    // triangle_hsl_a's presence is the real signal instead.
+    // This port never frees triangle_colours, so triangle_hsl_a's presence is used as the
+    // "already lit" signal instead.
     pub(crate) fn is_lit(&self) -> bool {
         self.triangle_hsl_a.is_some()
     }
@@ -1915,11 +1792,8 @@ impl Model {
         self.triangle_draw_type.as_mut().unwrap()[triangle] = -1;
     }
 
-    // Port of WorldController.mergeNormals() - blends the shared-corner lighting between two
-    // adjacent objects' already-applyLighting'd (but not yet handleShading'd) models, so Gouraud
-    // shading looks continuous across the seam instead of each object being lit in isolation.
-    // `an_int_array_486/487`/`an_int_488` are WorldController's own anIntArray486/487/anInt488
-    // scratch fields, threaded in by the caller.
+    // an_int_array_486/487/an_int_488 are WorldController's own scratch fields, threaded in by
+    // the caller.
     pub(crate) fn merge_normals(
         &mut self,
         second_model: &mut Model,
@@ -2000,10 +1874,6 @@ impl Model {
         }
     }
 
-    // Port of Model.mixLightness() - resolves one vertex corner's lit colour: drawType&2 means
-    // "flat-shaded, HSL carries lightness only" (127-lightness, clamped), otherwise blend
-    // lightness into the colour's own lightness bits (bottom 7 bits), clamped to [2,126] so it
-    // never goes fully black/white (that's reserved for texture-transparency sentinels).
     fn mix_lightness(colour: i32, lightness: i32, draw_type: i32) -> i32 {
         if draw_type & 2 == 2 {
             return 127 - lightness.clamp(0, 127);
@@ -2012,10 +1882,6 @@ impl Model {
         (colour & 0xff80) + lightness
     }
 
-    // Port of Model.createBones() - groups the raw per-vertex/per-triangle skin (bone) ids
-    // decoded by Model::decode() into jagged "all vertex/triangle indices with this skin id"
-    // lists, then drops the raw ids (matching Java nulling vertexSkins/triangleSkins once done -
-    // nothing needs the flat form again after this).
     pub fn create_bones(&mut self) {
         if let Some(vertex_skins) = self.vertex_skins.take() {
             let mut counts = [0i32; 256];
@@ -2059,11 +1925,8 @@ impl Model {
         }
     }
 
-    // Port of Model.applyTransformation() - plays one animation frame's bone transforms onto
-    // this model's (already create_bones()'d) vertex groups. `vertex_modifier_*` is Java's
-    // vertexModifierX/Y/Z - a static shared *within one frame's sequence of transformFrame
-    // calls* (opcode 0 sets it, opcodes 2/3 consume it as their pivot) - threaded through as
-    // plain locals here instead, since nothing needs it to outlive this call.
+    // vertex_modifier_* is Java's static vertexModifierX/Y/Z, threaded through as plain locals
+    // here instead.
     pub fn apply_transformation(&mut self, frame_id: i32) {
         if self.vertex_skin.is_none() {
             return;
@@ -2093,10 +1956,6 @@ impl Model {
         }
     }
 
-    // Port of Model.mixAnimationFrames() - blends frameId1's transforms (always applied) with
-    // frameId2's (only the bone groups flow_control calls out, via the same "scan forward through
-    // flow_control until it catches up" loop Java uses), e.g. a walk cycle's legs moving while an
-    // attack animation's arms override on top.
     pub fn mix_animation_frames(
         &mut self,
         flow_control: Option<&[i32]>,
@@ -2172,10 +2031,6 @@ impl Model {
         }
     }
 
-    // Port of Model.transformFrame() - applies one bone-group transform step (opcode 0 = compute
-    // this group's pivot/centroid, 1 = translate, 2 = rotate about the pivot, 3 = scale about the
-    // pivot, 5 = fade alpha). Opcodes other than these 5 don't exist in this revision's animation
-    // format, matching Java's own if-chain having no final else.
     #[allow(clippy::too_many_arguments)]
     fn transform_frame(
         &mut self,
@@ -2342,11 +2197,7 @@ impl Model {
         }
     }
 
-    // Port of Model.calculateDiagonalsAndBounds() - calculateDiagonals() plus the min/max X/Z
-    // vertex bounds (minX/maxX/minZ/maxZ), only needed by applyLighting's non-flat-shading path.
-    // The sentinel starting values below are Java's literal hex constants `0xf423f`/`0xfff0bdc1`/
-    // `0xfffe7961`/`0x1869f`, written here as their decimal (signed 32-bit) values instead - both
-    // are exactly the same bits, decimal is just less error-prone to transcribe by hand.
+    // Sentinel values below are Java's hex constants written as their decimal equivalents.
     pub fn calculate_diagonals_and_bounds(&mut self) {
         self.model_height = 0;
         self.diagonal_2d_above_origin = 0;
@@ -2393,9 +2244,6 @@ impl Model {
                 .sqrt() as i32;
     }
 
-    // Port of Model.normalise() - re-derives modelHeight/the diagonal bounds after vertex
-    // positions change (animation deformation, translate, ...), without touching minX/maxX/
-    // minZ/maxZ (that's calculate_diagonals_and_bounds's job).
     pub fn normalise(&mut self) {
         self.model_height = 0;
         self.max_y = 0;
@@ -2420,21 +2268,12 @@ impl Model {
                 + 0.99) as i32;
     }
 
-    // Port of Model.replaceWithModel() - copies another model's geometry/shading into `self` in
-    // place. Java reuses resizable static scratch arrays for verticesX/Y/Z/triangleAlpha (a pure
-    // memory-reuse optimisation); this just allocates fresh Vecs instead, matching every other
-    // copy constructor's already-established simplification for Java's share-vs-copy flags.
     pub fn replace_with_model(&mut self, model: &Model, replace_alpha: bool) {
         self.vertex_count = model.vertex_count;
         self.triangle_count = model.triangle_count;
         self.textured_triangle_count = model.textured_triangle_count;
-        // Cloned in full, NOT sliced down to vertex_count - source.vertices_x/y/z can be
-        // new_merged's oversized pre-dedup buffer (see its own doc comment), and vertex_skin
-        // (cloned below) was built from that same oversized buffer, so its bone groups can
-        // reference padding indices past vertex_count. Slicing here left those indices pointing
-        // past the end of a freshly-truncated Vec - caught by a real merged player appearance
-        // model's bone groups panicking inside transform_frame once render_players actually
-        // exercised Player::get_animated_model's replace_with_model call for the first time.
+        // Cloned in full, not sliced to vertex_count - vertex_skin's bone groups can reference
+        // padding indices from new_merged's oversized pre-dedup buffer.
         self.vertices_x = model.vertices_x.clone();
         self.vertices_y = model.vertices_y.clone();
         self.vertices_z = model.vertices_z.clone();
@@ -2464,25 +2303,14 @@ impl Model {
     }
 }
 
-// Port of Model's mouse-picking statics (`aBoolean1684`/`cursorX`/`cursorY`) - a caller passes
-// `Some(PickRequest)` into render_at_point to mean "mouse-picking is enabled this render pass"
-// (Java's `aBoolean1684`), with `cursor_x`/`cursor_y` the screen position to test against.
-// render_at_point returns the hit `uid` (`Some`, at most one per call - matching Java's
-// `resourceId[resourceCount++] = uid` only ever running once per model) instead of pushing onto a
-// shared `resourceId[]`/`resourceCount` pair, so callers collect results after each call returns
-// rather than needing a live mutable borrow of a shared accumulator alongside everything else a
-// render traversal already borrows - see scene/WorldController.java's `request2DTrace`/
-// `pick_resource_ids` for the real driver.
+// Threaded explicitly instead of Java's shared mouse-picking statics (aBoolean1684/cursorX/cursorY).
 #[derive(Clone, Copy)]
 pub struct PickRequest {
     pub cursor_x: i32,
     pub cursor_y: i32,
 }
 
-// Port of Model.method486() - a screen-space "is the cursor within this triangle" test: first
-// rejects by the triangle's Y-span, then checks the cursor is to the left of at least one (but
-// not all) of the triangle's vertices on X - not a true point-in-triangle test, just what Java's
-// own pick code actually does.
+// Not a true point-in-triangle test - this matches what Java's pick code actually does.
 fn point_in_triangle(
     cursor_x: i32,
     cursor_y: i32,
@@ -2503,10 +2331,7 @@ fn point_in_triangle(
         && (cursor_x <= x_a || cursor_x <= x_b || cursor_x <= x_c)
 }
 
-// Port of the per-vertex scratch Java keeps as static arrays (vertexScreenX/Y/Z, vertexMovedX/Y/
-// Z, all sized 4096 and shared across every Model instance) - render_at_point/render_single each
-// allocate one of these sized to just this model's own vertex_count instead, since nothing needs
-// them to outlive one render call or be shared across models.
+// Java keeps this as static arrays sized 4096 shared across every Model; allocated per-call here.
 struct RenderScratch {
     vertex_screen_x: Vec<i32>,
     vertex_screen_y: Vec<i32>,
@@ -2529,12 +2354,7 @@ impl RenderScratch {
     }
 }
 
-// Port of Model's SINE/COSINE static aliases (`SINE = Rasterizer.SINE;` etc in Java's own static
-// initializer) - transform_frame's rotate step (opcode 2) needs the same sine/cosine table
-// Rasterizer computes, without threading a Rasterizer reference through every
-// apply_transformation/mix_animation_frames call site (several of which predate this pass and
-// don't have one in reach) - so this just recomputes the same values independently, matching
-// Rasterizer::new()'s identical formula.
+// Recomputed independently here instead of threading a Rasterizer reference through every caller.
 static SINE_TABLE: OnceLock<Vec<i32>> = OnceLock::new();
 static COSINE_TABLE: OnceLock<Vec<i32>> = OnceLock::new();
 
@@ -2554,25 +2374,22 @@ fn cosine_table() -> &'static [i32] {
     })
 }
 
-// Port of Animation.java's static `animations` table (Animation.forFrameId). Unlike the model
-// index above, this is populated once, eagerly, at boot (mirroring Java's own method529 being
-// called for every fetched animation archive during startup, not lazily on first use) - so a
-// plain OnceLock<AnimationTable> is enough, no Mutex needed once `init_animations` has run.
+// Populated once, eagerly, at boot - no Mutex needed once init_animations has run.
 static ANIMATION_TABLE: OnceLock<AnimationTable> = OnceLock::new();
 
 pub fn init_animations(table: AnimationTable) {
     let _ = ANIMATION_TABLE.set(table);
 }
 
-fn animation_for_frame_id(frame_id: i32) -> Option<&'static crate::animation::Animation> {
+pub(crate) fn animation_for_frame_id(
+    frame_id: i32,
+) -> Option<&'static crate::animation::Animation> {
     if frame_id < 0 {
         return None;
     }
     ANIMATION_TABLE.get()?.for_frame_id(frame_id as usize)
 }
 
-// Port of ModelHeader.java - the parsed header of a model archive entry (offsets into the raw
-// model data for each section - vertices, triangles, skins, textures, etc).
 #[derive(Default, Clone)]
 pub struct ModelHeader {
     pub model_data: Vec<u8>,
@@ -2595,12 +2412,7 @@ pub struct ModelHeader {
 }
 
 impl ModelHeader {
-    // Port of Model.loadModelHeader() - computes the byte-offset table for each model section
-    // from the footer (last 18 bytes) and the per-section control bytes right before it. `None`
-    // (a failed/missing fetch) decodes to the same all-zero-count header Java builds for that
-    // case, so a subsequent Model::decode() produces a valid, empty (0 vertices/triangles) Model
-    // rather than failing outright - matching Java's getModel() never returning null once the
-    // header slot is populated at all, success or not.
+    // `None` decodes to the same all-zero-count header Java builds for a failed/missing fetch.
     fn load(model_data: Option<Vec<u8>>) -> ModelHeader {
         let Some(model_data) = model_data else {
             return ModelHeader::default();
@@ -2718,24 +2530,40 @@ impl ModelIndexState {
         })
     }
 
-    // Port of the "ensure modelHeaders[model] is populated" half shared by Model.getModel() and
-    // Model.isCached() - see `init`'s doc comment for why this resolves synchronously.
+    // Shared by Model.getModel() and Model.isCached() to ensure modelHeaders[model] is populated.
     fn ensure_header(&mut self, id: i32) -> bool {
         if id < 0 || id as usize >= self.headers.len() {
             return false;
         }
-        if self.headers[id as usize].is_none() {
-            // On-demand file types (models included) are stored gzip-compressed on top of
-            // FileCache's own sector-chain layer - matches OnDemandFetcher::get_next_node's
-            // gunzip step (same thing game_screen.rs's own gunzip() does for map data).
-            let data = self
-                .file_cache()
-                .decompress(id)
-                .and_then(|raw| gunzip(&raw));
-            self.headers[id as usize] = Some(ModelHeader::load(data));
+        if self.headers[id as usize].is_some() {
+            return true;
         }
+        let data = self
+            .file_cache()
+            .decompress(id)
+            .and_then(|raw| gunzip(&raw));
+        if data.is_some() {
+            self.headers[id as usize] = Some(ModelHeader::load(data));
+            return true;
+        }
+        if let Some(fetcher) = crate::ondemand::global() {
+            fetcher.lock().unwrap().request_with_type(0, id);
+            return false;
+        }
+        self.headers[id as usize] = Some(ModelHeader::load(None));
         true
     }
+}
+
+pub fn install_model_header(id: i32, data: Option<Vec<u8>>) {
+    let Some(index) = MODEL_INDEX.get() else {
+        return;
+    };
+    let mut state = index.lock().unwrap();
+    if id < 0 || id as usize >= state.headers.len() {
+        return;
+    }
+    state.headers[id as usize] = Some(ModelHeader::load(data));
 }
 
 fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
@@ -2746,15 +2574,8 @@ fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
 
 static MODEL_INDEX: OnceLock<Mutex<ModelIndexState>> = OnceLock::new();
 
-// Port of Model.init(modelCount, requester) - sets up the global per-id header table get_model()/
-// is_cached() populate lazily (mirroring Java's own static `modelHeaders` table - there is only
-// ever one, loaded once at startup, so a global here is the faithful port, not a deviation).
-//
-// One real behavioral difference from Java: Java's `requester.request(model)` only queues a
-// fetch - the header shows up later, asynchronously, whenever the on-demand response arrives.
-// This port has no live on-demand network protocol (see AGENTS.md), so a model is instead
-// resolved synchronously against the local cache the first time anything asks for it - available
-// on that same call, not "try again next tick" like Java.
+// Java's requester.request(model) only queues an async fetch; this port resolves synchronously
+// against the local cache instead.
 pub fn init(cache_dir: &Path, model_count: usize) {
     let _ = MODEL_INDEX.set(Mutex::new(ModelIndexState {
         cache_dir: cache_dir.to_path_buf(),
@@ -2767,9 +2588,6 @@ pub fn init(cache_dir: &Path, model_count: usize) {
 mod model_decode_test {
     use super::*;
 
-    // Port of Model.method486() - pure screen-space geometry, no real cache needed. A right
-    // triangle at y=[0,10,10], x=[0,0,10]: inside, left-of (fails the Y-span check indirectly via
-    // the X-side check), and above (fails the Y-span check directly).
     #[test]
     fn point_in_triangle_matches_java_method486() {
         assert!(point_in_triangle(2, 5, 0, 10, 10, 0, 0, 10));
@@ -2777,10 +2595,6 @@ mod model_decode_test {
         assert!(!point_in_triangle(5, -5, 0, 10, 10, 0, 0, 10));
     }
 
-    // Exercises render_at_point's mouse-pick bounding-box precheck end to end against a hand-built
-    // single-triangle model (no real cache needed) - a `single_tile` object records a hit through
-    // the bbox check alone, without needing the (separately unit-tested above) per-triangle
-    // point_in_triangle fallback.
     #[test]
     fn render_at_point_records_a_pick_hit_under_the_cursor() {
         let mut rasterizer = Rasterizer::new(true);
@@ -2803,11 +2617,6 @@ mod model_decode_test {
         };
         model.calculate_diagonals_and_bounds();
 
-        // No pitch/yaw (sine[0]=0, cosine[0]=65536 exactly) and the object placed 1000 units out
-        // along the `y` world-position param, which (with zero pitch) maps straight onto the
-        // camera-depth axis - easy to hand-verify against the frustum checks above it, unlike the
-        // 45-degree-pitch setup `renders_real_lit_models_without_panicking` uses (proven to work
-        // for *some* real models, but not derived to guarantee any specific one stays in frustum).
         let sine = sine_table();
         let cosine = cosine_table();
         let hit = PickRequest {
@@ -2858,10 +2667,6 @@ mod model_decode_test {
         );
     }
 
-    // Ignored by default since it needs a real cache (e.g. `cache/`) populated with model data -
-    // run with `cargo test -- --ignored`. Scans a range of ids rather than asserting on specific
-    // known-good ones, since this port doesn't depend on any particular revision's cache content
-    // matching a fixed id.
     #[test]
     #[ignore]
     fn decodes_real_model_geometry_without_panicking() {
@@ -2871,9 +2676,6 @@ mod model_decode_test {
             let Some(model) = Model::get_model(id) else {
                 continue;
             };
-            // Sane bounds for any real 317-era model, not just "non-negative" - catches the kind
-            // of garbage-header bug (tens of thousands of vertices in a ~1KB file) this test
-            // originally caught before the gunzip fix.
             assert!(
                 model.vertex_count >= 0 && model.vertex_count < 10000,
                 "id {id}: implausible vertex_count {}",
@@ -2897,14 +2699,6 @@ mod model_decode_test {
         println!("decoded {real_geometry_count} models with real geometry");
     }
 
-    // Ignored by default since it needs a real cache - run with `cargo test -- --ignored`.
-    // Builds a real AnimationTable the same way boot.rs does (minus the on-demand bit-flag
-    // gating - just decodes every animation archive id that exists), then runs create_bones +
-    // apply_transformation against every skinned model it finds (up to a cap), checking it
-    // never panics and never produces an implausible vertex coordinate. Doesn't require every
-    // model/frame pairing to actually move vertices (a frame's skeleton may not match a given
-    // model's skin ids at all - Java tolerates that silently too, see transform_frame's bounds
-    // guards) - only that at least one of them does, proving the deformation pipeline is live.
     #[test]
     #[ignore]
     fn animates_a_real_skinned_model_without_panicking() {
@@ -2997,9 +2791,6 @@ mod model_decode_test {
         println!("animated {tested_skinned_models} skinned models without panicking");
     }
 
-    // Ignored by default since it needs a real cache - run with `cargo test -- --ignored`.
-    // Exercises new_merged/new_transformed/new_adjusted against real decoded models, checking
-    // the counts/dedup/zero-filling behaviour each is supposed to have, not just "doesn't panic".
     #[test]
     #[ignore]
     fn copy_constructors_merge_transform_and_adjust_real_models_without_panicking() {
@@ -3026,8 +2817,6 @@ mod model_decode_test {
         let merged = Model::new_merged(&[Some(a.clone()), Some(b.clone())]);
         assert_eq!(merged.triangle_count, a.triangle_count + b.triangle_count);
         assert!(merged.vertex_count > 0 && merged.vertex_count <= a.vertex_count + b.vertex_count);
-        // vertices_x/y/z are allocated at the pre-dedup capacity, not vertex_count - see
-        // new_merged's own comment on this real Java quirk.
         assert_eq!(
             merged.vertices_x.len(),
             (a.vertex_count + b.vertex_count) as usize
@@ -3083,13 +2872,6 @@ mod model_decode_test {
         );
     }
 
-    // Ignored by default since it needs a real cache - run with `cargo test -- --ignored`.
-    // Exercises the real render pipeline (render_single/render_at_point -> rasterize_triangles ->
-    // rasterise/clip_and_rasterise) against real decoded+lit models, checking it never panics and
-    // that at least one configuration actually paints pixels - not just "doesn't crash" but
-    // "produces real output". render_at_point's camera params mirror a real call site
-    // (WorldController's renderTile: curveY in [128,384] for pitch, curveX in [0,2047] for yaw -
-    // see scene.rs's own render() for the equivalent Rust constants).
     #[test]
     #[ignore]
     fn renders_real_lit_models_without_panicking() {
@@ -3098,9 +2880,6 @@ mod model_decode_test {
 
         init(Path::new("cache"), 20000);
 
-        // Real textures + palette loaded the same way the rasterizer test does, since some
-        // models use textured triangles (draw type 2/3) and ensure_texture_loaded would panic on
-        // an unloaded texture_id otherwise.
         let cache_dir = Path::new("cache");
         let data_file = OpenOptions::new()
             .read(true)
@@ -3122,10 +2901,6 @@ mod model_decode_test {
         rasterizer.reset_textures();
         rasterizer.set_bounds(256, 256);
         let mut drawing_area = DrawingArea::new(256, 256);
-        // DrawingArea::new's default_drawing_area_size leaves viewport_centre_y at 0, faithfully
-        // matching Java's own defaultDrawingAreaSize() never setting it either (only
-        // setDrawingArea does) - set it explicitly here or render_at_point's vertical frustum
-        // check would always reject against a 0-height viewport.
         drawing_area.set_drawing_area(256, 0, 256, 0);
 
         let mut tested = 0;
@@ -3161,8 +2936,6 @@ mod model_decode_test {
                 0,
                 None,
             );
-            // Close enough that a model wider/taller than ~120 units pushes some vertices behind
-            // the near plane (z < 50), exercising clip_and_rasterise (method485) too.
             model.render_at_point(
                 &mut rasterizer,
                 &mut drawing_area,
@@ -3198,8 +2971,6 @@ mod model_decode_test {
     }
 }
 
-// Port of VertexNormal.java - a single vertex's averaged face-normal + magnitude, used by
-// Model's (unported) Gouraud-shading lighting pass. Pure data, no behavior of its own.
 #[derive(Default, Clone, Copy)]
 pub struct VertexNormal {
     pub x: i32,
@@ -3208,23 +2979,14 @@ pub struct VertexNormal {
     pub magnitude: i32,
 }
 
-// Port of Animable.java - the shared base every renderable world object (Item, GameObject,
-// StationaryGraphic, Projectile, the root-package NPC/Player, ...) extends in Java for its
-// getRotatedModel()/renderAtPoint() pair, overriding getRotatedModel() per concrete subclass.
-// Most concrete types (Item, StationaryGraphic, Projectile, net::Npc/net::Player) don't need
-// Animable at all - each already has its own direct get_rotated_model/get_child_model method,
-// called straight from its own owner, with no caller needing to hold one of several possible
-// concrete types behind one handle. `scene_object.rs`'s placement records are the one real
-// exception: Region.renderObject() assigns a Wall/WallDecoration/GroundDecoration/
-// InteractiveObject's `renderable` field to *either* a plain `Model` (no animation/children) *or*
-// a fresh `GameObject` (animated/childed) depending on the object definition - genuine runtime
-// polymorphism between two different concrete types behind one field. `AnimableKind` is that
-// polymorphism, implemented as an enum (no other concrete Animable subtype ever reaches this
-// field in the current call graph, so there's nothing else to add a variant for yet).
+// AnimableKind is an enum instead of a trait object since only Model and GameObject ever reach
+// scene_object.rs's `renderable` field.
 #[derive(Clone)]
 pub enum AnimableKind {
-    Model(Model),
-    GameObject(crate::game_object::GameObject),
+    // Boxed - an inline Model/GameObject would make every Option<Animable> slot (most tiles
+    // have none) as large as the biggest variant, ballooning the scene's tile array.
+    Model(Box<Model>),
+    GameObject(Box<crate::game_object::GameObject>),
 }
 
 #[derive(Clone)]
@@ -3239,7 +3001,7 @@ impl Animable {
         Animable {
             vertex_normals: Vec::new(),
             model_height: model.model_height,
-            kind: AnimableKind::Model(model),
+            kind: AnimableKind::Model(Box::new(model)),
         }
     }
 
@@ -3247,13 +3009,11 @@ impl Animable {
         Animable {
             vertex_normals: Vec::new(),
             model_height: 1000,
-            kind: AnimableKind::GameObject(game_object),
+            kind: AnimableKind::GameObject(Box::new(game_object)),
         }
     }
 
-    // Java's `animable instanceof Model` check (Region.renderObject's type-10/11 shadow-footprint
-    // block) - only the already-resolved static Model case can answer without re-stepping a
-    // GameObject's animation; the GameObject case re-fetches its own model_at separately there.
+    // Java's `animable instanceof Model` check.
     pub fn as_static_model(&self) -> Option<&Model> {
         match &self.kind {
             AnimableKind::Model(m) => Some(m),
@@ -3268,22 +3028,21 @@ impl Animable {
         }
     }
 
-    // Port of the abstract Animable.getRotatedModel(), dispatched per AnimableKind variant.
-    // GameObject::get_rotated_model steps its own animation frame as a side effect (matching
-    // Java's GameObject.getRotatedModel() doing the same inline) - calling this twice per frame
-    // for the same object would double-advance its animation, so callers must resolve once and
-    // reuse the result (render_at_point below does exactly that).
+    // GameObject::get_rotated_model steps its own animation frame as a side effect, so callers
+    // must resolve once and reuse the result.
     fn get_rotated_model(
         &mut self,
         index: &crate::definition::GameObjectDefinitionIndex,
         animations: &[crate::definition::AnimationSequence],
         current_tick: i32,
+        var_bits: &[crate::definition::VarBit],
+        interface_settings: &[i32],
     ) -> Option<Model> {
         match &mut self.kind {
-            AnimableKind::Model(m) => Some(m.clone()),
+            AnimableKind::Model(m) => Some((**m).clone()),
             AnimableKind::GameObject(go) => {
                 let frame_id = go.step_animation(current_tick, animations);
-                go.get_rotated_model(index, frame_id)
+                go.get_rotated_model(index, frame_id, var_bits, interface_settings)
             }
         }
     }
@@ -3294,6 +3053,8 @@ impl Animable {
         index: &crate::definition::GameObjectDefinitionIndex,
         animations: &[crate::definition::AnimationSequence],
         current_tick: i32,
+        var_bits: &[crate::definition::VarBit],
+        interface_settings: &[i32],
         rasterizer: &mut Rasterizer,
         drawing_area: &mut DrawingArea,
         i: i32,
@@ -3307,7 +3068,9 @@ impl Animable {
         uid: i32,
         pick: Option<PickRequest>,
     ) -> Option<i32> {
-        if let Some(model) = self.get_rotated_model(index, animations, current_tick) {
+        if let Some(model) =
+            self.get_rotated_model(index, animations, current_tick, var_bits, interface_settings)
+        {
             self.model_height = model.model_height;
             model.render_at_point(
                 rasterizer,

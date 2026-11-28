@@ -44,8 +44,6 @@ pub struct RSInterface {
     pub condition_value: Vec<i32>,
     pub opcodes: Vec<Vec<i32>>,
     pub scroll_max: i32,
-    // Mutable at render/interaction time (not parsed) - drag-and-drop draw offset, scroll
-    // offset, and type-6 model-animation playback position.
     pub x: i32,
     pub y: i32,
     pub scroll_position: i32,
@@ -100,11 +98,9 @@ impl RSInterface {
         self.inventory_stack_size.swap(original_slot, new_slot);
     }
 
-    // Port of RSInterface.getAnimatedModel() - real recolour/transform/lighting chain, every leaf
-    // call it bottoms out at (Model::get_model()/EntityDefinitionIndex::get_head_model()/
-    // ItemDefinitionIndex::get_inventory_model()) is real too. `local_player_head_model` stands in
-    // for Java's `Client.localPlayer.getHeadModel()` (modelType 3) - the caller (game_screen.rs's
-    // draw_interface) resolves the real local player's head model once per call and threads it in.
+    // `local_player_head_model` stands in for Java's `Client.localPlayer.getHeadModel()` (modelType
+    // 3) - the caller resolves it and threads it in.
+    #[allow(clippy::too_many_arguments)]
     pub fn get_animated_model(
         &self,
         frame1_id: i32,
@@ -113,6 +109,10 @@ impl RSInterface {
         entities: &crate::definition::EntityDefinitionIndex,
         items: &crate::definition::ItemDefinitionIndex,
         local_player_head_model: Option<crate::model::Model>,
+        character_preview_model: Option<crate::model::Model>,
+        model_cache: &std::cell::RefCell<crate::collection::Cache<crate::model::Model>>,
+        var_bits: &[crate::definition::VarBit],
+        interface_settings: &[i32],
     ) -> Option<crate::model::Model> {
         let (model_type, model_id) = if active {
             (self.model_type_active, self.model_id_active)
@@ -125,6 +125,10 @@ impl RSInterface {
             entities,
             items,
             local_player_head_model,
+            character_preview_model,
+            model_cache,
+            var_bits,
+            interface_settings,
         )?;
         if frame2_id == -1 && frame1_id == -1 && model.is_lit() {
             return Some(model);
@@ -148,11 +152,7 @@ impl RSInterface {
         Some(animated_model)
     }
 
-    // Port of RSInterface.getModel(). Java memoizes this in a shared, all-RSInterfaces Cache
-    // keyed by (modelType, modelId) - dropped here (unlike GameObjectDefinitionIndex/
-    // EntityDefinitionIndex's model caches) since wiring a shared cache through would mean
-    // threading it into drawInterface's already-large parameter list for zero behavioral
-    // difference (nothing is ever actually cached while the leaf calls below stay stubs).
+    // Unlike Java, types 3/5 skip the model cache here - they're live per-call values.
     fn get_model(
         &self,
         model_type: i32,
@@ -160,20 +160,35 @@ impl RSInterface {
         entities: &crate::definition::EntityDefinitionIndex,
         items: &crate::definition::ItemDefinitionIndex,
         local_player_head_model: Option<crate::model::Model>,
+        character_preview_model: Option<crate::model::Model>,
+        model_cache: &std::cell::RefCell<crate::collection::Cache<crate::model::Model>>,
+        var_bits: &[crate::definition::VarBit],
+        interface_settings: &[i32],
     ) -> Option<crate::model::Model> {
-        match model_type {
+        if model_type == 3 {
+            return local_player_head_model;
+        }
+        if model_type == 5 {
+            return character_preview_model;
+        }
+        let key = ((model_type as i64) << 16) + model_id as i64;
+        if let Some(model) = model_cache.borrow_mut().get(key) {
+            return Some(model.clone());
+        }
+        let model = match model_type {
             1 => crate::model::Model::get_model(model_id),
             2 => entities
                 .get_definition(model_id)
-                .get_head_model(entities, &[], &[]),
-            3 => local_player_head_model,
+                .get_head_model(entities, var_bits, interface_settings),
             4 => crate::definition::item_definition::get_inventory_model(
                 items,
                 &items.get_definition(model_id),
                 50,
             ),
             _ => None,
-        }
+        }?;
+        model_cache.borrow_mut().put(key, model.clone());
+        Some(model)
     }
 }
 
@@ -436,9 +451,7 @@ pub fn unpack(stream_loader: &Archive, media_archive: Option<&Archive>) -> Vec<R
     cache
 }
 
-// Sprite decompression (bzip2) is the expensive part of loading an interface's sprites, not the
-// buffer parsing above, so the actual Sprite::from_archive calls are deferred to here and run
-// across threads, deduplicated by the same hash+id key get_image used to use.
+// Sprite decoding is deferred here and run across threads, deduplicated by hash+id key.
 fn resolve_sprites(
     cache: &mut [RSInterface],
     media_archive: &Archive,

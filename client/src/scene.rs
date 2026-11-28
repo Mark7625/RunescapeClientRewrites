@@ -7,10 +7,6 @@ use crate::scene_object::{
 };
 use crate::scene_tile::{PlainTile, ShapedTile, SharedEntity, Tile};
 
-// WorldController.java's tileShapePoints/tileShapeIndices - used only by draw_minimap_tile().
-// 13 entries (shape 0..=12), matching ShapedTile.shape's real range (clippingPath 1..=12, plus
-// the unused all-zero shape 0 slot) - a transcription miscount previously dropped the last row,
-// which made any shape==12 tile panic (index out of bounds) and abort render() partway through.
 const TILE_SHAPE_POINTS: [[i32; 16]; 13] = [
     [0; 16],
     [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
@@ -34,16 +30,11 @@ const TILE_SHAPE_INDICES: [[i32; 16]; 4] = [
     [3, 7, 11, 15, 2, 6, 10, 14, 1, 5, 9, 13, 0, 4, 8, 12],
 ];
 
-// WorldController.java's faceOffsetX2/Y2/X3/Y3 - the two-sided wall-decoration offset tables
-// used by renderTile's "configBits & 0x100/0x200" branch (a decoration rendered on whichever
-// side of its wall the camera is currently on).
 const FACE_OFFSET_X2: [i32; 4] = [53, -53, -53, 53];
 const FACE_OFFSET_Y2: [i32; 4] = [-53, -53, 53, 53];
 const FACE_OFFSET_X3: [i32; 4] = [-45, 45, 45, -45];
 const FACE_OFFSET_Y3: [i32; 4] = [45, 45, -45, -45];
 
-// WorldController.java's anIntArray478..484 - wall-occlusion-direction lookup tables indexed by
-// `j1` (0..8, the camera's quadrant relative to the current tile, computed in renderTile).
 const AN_INT_ARRAY_478: [i32; 9] = [19, 55, 38, 155, 255, 110, 137, 205, 76];
 const AN_INT_ARRAY_479: [i32; 9] = [160, 192, 80, 96, 0, 144, 80, 48, 160];
 const AN_INT_ARRAY_480: [i32; 9] = [76, 8, 137, 4, 0, 1, 38, 2, 19];
@@ -52,7 +43,17 @@ const AN_INT_ARRAY_482: [i32; 9] = [2, 0, 0, 2, 0, 0, 0, 4, 4];
 const AN_INT_ARRAY_483: [i32; 9] = [0, 4, 4, 8, 0, 0, 8, 0, 0];
 const AN_INT_ARRAY_484: [i32; 9] = [1, 1, 0, 0, 0, 8, 0, 0, 8];
 
-// Port of CollisionMap.java.
+const TEXTURE_RGB: [i32; 50] = [
+    41, 39248, 41, 4643, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 43086, 41, 41, 41, 41, 41,
+    41, 41, 8602, 41, 28992, 41, 41, 41, 41, 41, 5056, 41, 41, 41, 7079, 41, 41, 41, 41, 41, 41,
+    41, 41, 41, 41, 3131, 41, 41, 41,
+];
+
+fn mix_colours(colour_a: i32, colour_b: i32) -> i32 {
+    let colour_b = ((127 - colour_b) * (colour_a & 0x7f) / 160).clamp(2, 126);
+    (colour_a & 0xff80) + colour_b
+}
+
 pub struct CollisionMap {
     inset_x: i32,
     inset_y: i32,
@@ -813,18 +814,6 @@ impl CollisionMap {
     }
 }
 
-// Port of scene::WorldController.java. addWall/addWallDecoration/addGroundDecoration/addEntityB
-// populate Tile.wall/wall_decoration/ground_decoration/interactive_objects from Region's static
-// map-load placement (see region.rs's render_object), each holding a real Animable now (Model or
-// GameObject - see model.rs's AnimableKind). walk_tile's per-frame traversal (the real target of
-// Java's private renderTile(Tile,boolean)) calls render_at_point on all of them - walls, wall
-// decorations (including the two-sided "which side is the camera on" case), ground decorations,
-// the wall-cull-direction re-draw, and the multi-object depth-sort - all real now too. What's NOT
-// ported: dynamic single-object spawn/despawn server packets (Region.forceRenderObject,
-// removeWall/removeWallDecoration/...), GroundItemTile rendering (dynamic ground items are
-// World's own opcode-driven feature, not Region's static placement - nothing constructs a
-// GroundItemTile yet, so that branch is skipped rather than wired to always-empty data), and
-// mouse-tile-picking (request2DTrace/isMouseWithinTriangle).
 pub struct WorldController {
     map_size_z: i32,
     map_size_x: i32,
@@ -832,11 +821,6 @@ pub struct WorldController {
     tile_array: Vec<Option<Tile>>,
     an_int_array_array_array_445: Vec<i32>,
     an_int_448: i32,
-    // Java's interactiveObjectCache[5000]/interactiveObjectCacheCurrentPos - every dynamically
-    // added entity (players/NPCs/projectiles/stationary graphics, added fresh each frame via
-    // add_entity) this frame, so clear_interactive_object_cache can fully remove them again
-    // afterward. A growable Vec instead of a fixed-size scratch array + counter - same "local Vec
-    // replaces Java's reused static array" simplification as RenderScratch/walk_tile's sort_list.
     interactive_object_cache: Vec<SharedEntity>,
     an_int_array_486: Vec<i32>,
     an_int_array_487: Vec<i32>,
@@ -863,42 +847,25 @@ pub struct WorldController {
     bottom: i32,
     mid_x: i32,
     mid_y: i32,
-    // Java's TILE_VISIBILITY_MAPS[9][32][53][53] (setupViewport's precomputed per-angle-bucket
-    // frustum table) and TILE_VISIBILITY_MAP (the current frame's [53][53] slice of it) -
-    // flattened to one Vec, indexed via tile_visibility_map_offset's helper.
+    // Java's TILE_VISIBILITY_MAPS flattened into one Vec.
     tile_visibility_maps: Vec<bool>,
     tile_visibility_map_offset: usize,
 
     culling_clusters: Vec<Vec<CullingCluster>>,
     culling_cluster_pointer: [i32; 4],
-    // Indices into culling_clusters[plane] - Java holds direct references instead.
+    // Indices into culling_clusters[plane]; Java holds direct references.
     processed_culling_clusters: Vec<usize>,
 
     tile_list: VecDeque<(i32, i32, i32)>,
     an_int_446: i32,
 
-    // Port of WorldController's mouse-tile-picking state (`clicked`/`clickX`/`clickY`/
-    // `clickedTileX`/`clickedTileY`) - set by request_2d_trace, consumed by the terrain-tile
-    // triangle tests in render_plain_tile/render_shaped_tile during the next render() call, then
-    // cleared again at the end of that same render() call (matching Java's own `clicked = false`
-    // at the end of its two tile-traversal loops, including the time-budget early-exit case).
     clicked: bool,
     click_x: i32,
     click_y: i32,
     clicked_tile_x: i32,
     clicked_tile_y: i32,
-    // Port of `Model.cursorX`/`cursorY`/`aBoolean1684` - unlike clicked/clickX/clickY above
-    // (one-shot, only active for the render() call right after a real click), Java sets these
-    // (and aBoolean1684=true) unconditionally every single frame right before calling render(),
-    // so every object actually drawn gets mouse-pick-tested continuously, not just on click -
-    // feeds whatever currently-hovered-object highlighting/right-click-menu-building Client.java
-    // does with `Model.resourceId[]`/`resourceCount` afterward. See `update_cursor_position`.
     cursor_x: i32,
     cursor_y: i32,
-    // Port of `Model.resourceId[]`/`resourceCount` - a growable Vec instead of Java's fixed array
-    // + counter pair, same simplification used throughout this port. Cleared at the start of each
-    // render() call (matching Client.java zeroing `Model.resourceCount` immediately before its
-    // own `worldController.render(...)` call).
     pick_resource_ids: Vec<i32>,
 }
 
@@ -1018,9 +985,6 @@ impl WorldController {
         self.interactive_object_cache.clear();
     }
 
-    // Port of WorldController.remove() - fully detaches one dynamic entity from every tile it
-    // occupies (shifting later slots down, recomputing interactive_objects_size_or), identified
-    // by Rc pointer identity matching Java's reference `!=` comparison.
     fn remove_entity(&mut self, entity: &SharedEntity) {
         let (z, tile_left, tile_right, tile_top, tile_bottom) = {
             let e = entity.borrow();
@@ -1058,10 +1022,6 @@ impl WorldController {
         }
     }
 
-    // Port of WorldController.clearInteractiveObjectCache() - removes every entity added this
-    // frame via add_entity (players/NPCs/projectiles/stationary graphics), called once right
-    // after render()'s traversal so the next frame starts from a clean slate (matching Java's
-    // per-frame "re-add everything dynamic, render, then tear it all back down again" cycle).
     pub fn clear_interactive_object_cache(&mut self) {
         let entities = std::mem::take(&mut self.interactive_object_cache);
         for entity in &entities {
@@ -1320,9 +1280,6 @@ impl WorldController {
         self.tile_array[dest].as_mut().unwrap().ground_decoration = Some(ground_decoration);
     }
 
-    // Port of WorldController.addGroundItemTile() - the dynamic (opcode-driven) counterpart to
-    // add_ground_decoration above; World::spawn_ground_item (game_screen.rs) resolves which up-to-
-    // three items on a tile this wraps and calls this once per tile change.
     #[allow(clippy::too_many_arguments)]
     pub fn add_ground_item_tile(
         &mut self,
@@ -1366,7 +1323,6 @@ impl WorldController {
         });
     }
 
-    // Port of WorldController.removeGroundItemTile().
     pub fn remove_ground_item_tile(&mut self, x: i32, y: i32, z: i32) {
         let idx = self.idx(z, x, y);
         if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
@@ -1420,8 +1376,7 @@ impl WorldController {
             uid,
             obj_conf,
         };
-        // One entity shared (not copied) across every tile slot it occupies - see
-        // scene_object.rs's InteractiveObject doc comment for why.
+        // Entity shared (not copied) across every tile slot it occupies.
         let entity = std::rc::Rc::new(std::cell::RefCell::new(entity));
 
         for x in min_x..min_x + tile_height {
@@ -1496,12 +1451,6 @@ impl WorldController {
         )
     }
 
-    // Port of the 11-arg `addEntity(x, y, z, worldX, worldY, worldZ, rotation, tileWidth,
-    // tileHeight, entity, uid)` overload - used only by renderPlayers' modified-appearance
-    // override branch (`game_screen.rs::render_players`), where `x`/`y` are the player's own
-    // already-resolved `local_x`/`local_y` tile-left/tile-top bounds (not deltas from a centre
-    // point, unlike every other addEntity overload) and `tileWidth`/`tileHeight` are the matching
-    // tile-right/tile-bottom bounds (`player_tile_width`/`player_tile_height`).
     pub fn add_entity_local_bounds(
         &mut self,
         x: i32,
@@ -1536,10 +1485,6 @@ impl WorldController {
         )
     }
 
-    // Port of the common `addEntity(z, worldX, worldY, worldZ, yaw, entity, uid, delta,
-    // accountForYaw)` overload - used by Java's renderPlayers/renderNPCs/renderProjectiles/
-    // renderStationaryGraphics to register every dynamic (per-frame) entity before render()'s
-    // traversal, which clear_interactive_object_cache() then undoes right after.
     #[allow(clippy::too_many_arguments)]
     pub fn add_entity(
         &mut self,
@@ -1674,9 +1619,6 @@ impl WorldController {
             .map_or(0, |wd| wd.uid)
     }
 
-    // Port of WorldController.removeGroundDecoration()/removeWallDecoration()/removeWallObject() -
-    // the dynamic (opcode-driven) counterparts to the add_* placement methods, used by
-    // despawn_game_object (game_object.rs) when an object is replaced/removed after region load.
     pub fn remove_ground_decoration(&mut self, x: i32, y: i32, z: i32) {
         let idx = self.idx(z, x, y);
         if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
@@ -1698,9 +1640,6 @@ impl WorldController {
         }
     }
 
-    // Port of WorldController.removeInteractiveObject() - finds the one real (uid type bits ==
-    // 2, i.e. placed by Region's static object placement, not a per-frame dynamic entity) object
-    // whose own top-left tile is (x,y) and fully detaches it via remove_entity.
     pub fn remove_interactive_object(&mut self, x: i32, y: i32, z: i32) {
         let idx = self.idx(z, x, y);
         let Some(Some(tile)) = self.tile_array.get(idx) else {
@@ -1721,12 +1660,6 @@ impl WorldController {
         }
     }
 
-    // Value-returning counterparts to the four hash getters above - Java's
-    // getWallObject/getWallDecoration/getGroundDecoration/getInteractiveObject, used by mouse
-    // click/examine handling (not ported yet - see scene.rs's module doc on mouse-tile-picking).
-    // Wall/WallDecoration/GroundDecoration are plain Clone (each owned by exactly one tile slot,
-    // no sharing concern); InteractiveObject returns the shared Rc itself, same as everywhere
-    // else in this file.
     pub fn get_wall_object(&self, x: i32, y: i32, z: i32) -> Option<Wall> {
         self.tile_at(z, x, y).as_ref()?.wall.clone()
     }
@@ -1739,10 +1672,6 @@ impl WorldController {
         self.tile_at(z, x, y).as_ref()?.ground_decoration.clone()
     }
 
-    // In-place renderable setters for opcode 160's animate-object swap (Client.java mutates
-    // wallObject.primary/secondary/wallDecoration.renderable/groundDecoration.renderable
-    // directly on the live object it looked up - these do the same thing from GameScreen, which
-    // can't reach tile_array directly). No-op if nothing of that kind occupies the tile.
     pub fn set_wall_primary(&mut self, x: i32, y: i32, z: i32, renderable: Option<Animable>) {
         let idx = self.idx(z, x, y);
         if let Some(Some(tile)) = self.tile_array.get_mut(idx) {
@@ -1806,9 +1735,6 @@ impl WorldController {
         None
     }
 
-    // Port of drawMinimapTile(). tileShapePoints/tileShapeIndices are WorldController's own
-    // minimap-raster lookup tables (distinct from ShapedTile's triangle-mesh ones in
-    // scene_tile.rs), so they're module consts below rather than reused from there.
     pub fn draw_minimap_tile(
         &self,
         x: i32,
@@ -1882,9 +1808,6 @@ impl WorldController {
         self.interactive_object_cache.clear();
     }
 
-    // Java's method320 - true if the tile at (x,y,z) is NOT hidden behind an active
-    // CullingCluster this frame (all four corners pass is_point_occluded), memoised per-frame
-    // via an_int_448 (an epoch counter bumped once per render() call).
     fn is_tile_occluded(
         &mut self,
         vertex_heights: &[Vec<Vec<i32>>],
@@ -1927,8 +1850,7 @@ impl WorldController {
         occluded
     }
 
-    // Java's method321 - wall-occlusion test (dead code in this port: only called with a real
-    // `Tile.wall`, which is always None - see module doc).
+    // Dead code in this port - only called with a real `Tile.wall`, which is always None.
     fn is_wall_occluded(
         &mut self,
         vertex_heights: &[Vec<Vec<i32>>],
@@ -2047,7 +1969,7 @@ impl WorldController {
         true
     }
 
-    // Java's method322 - wall-decoration-occlusion test (dead code in this port - see module doc).
+    // Dead code in this port.
     fn is_wall_decoration_occluded(
         &mut self,
         vertex_heights: &[Vec<Vec<i32>>],
@@ -2080,8 +2002,7 @@ impl WorldController {
         )
     }
 
-    // Java's method323 - multi-tile entity-occlusion test (dead code in this port - see module
-    // doc; only ever called with a real `InteractiveObject`, which nothing constructs yet).
+    // Dead code in this port - nothing constructs a real `InteractiveObject` yet.
     #[allow(clippy::too_many_arguments)]
     fn is_region_occluded(
         &mut self,
@@ -2140,8 +2061,6 @@ impl WorldController {
         self.is_point_occluded(_x, y, _z) && self.is_point_occluded(x, y, _z)
     }
 
-    // Java's method324 - the CullingCluster point test process_culling's results get queried
-    // against.
     fn is_point_occluded(&self, x: i32, y: i32, z: i32) -> bool {
         let clusters = &self.culling_clusters[self.plane as usize];
         for &c in &self.processed_culling_clusters {
@@ -2500,7 +2419,6 @@ impl WorldController {
         let screen_y_c = rasterizer.centre_y + ((z_d << 9) / y_c);
         rasterizer.alpha = 0;
 
-        // Textured fill (drawTexturedTriangle) not ported yet - only gouraud draws.
         if (screen_x_d - screen_x_c) * (screen_y_b - screen_y_c)
             - (screen_y_d - screen_y_c) * (screen_x_b - screen_x_c)
             > 0
@@ -2526,8 +2444,30 @@ impl WorldController {
                 self.clicked_tile_x = tile_x;
                 self.clicked_tile_y = tile_y;
             }
-            if plain_tile.texture == -1 && plain_tile.colour_d != 0xbc614e {
-                rasterizer.draw_shaded_triangle(
+            if plain_tile.texture == -1 {
+                if plain_tile.colour_d != 0xbc614e {
+                    rasterizer.draw_shaded_triangle(
+                        drawing_area,
+                        screen_y_d,
+                        screen_y_c,
+                        screen_y_b,
+                        screen_x_d,
+                        screen_x_c,
+                        screen_x_b,
+                        plain_tile.colour_d,
+                        plain_tile.colour_c,
+                        plain_tile.colour_b,
+                    );
+                }
+            } else if !rasterizer.low_memory {
+                let (tex_x_a, tex_x_b, tex_x_c, tex_z_a, tex_z_b, tex_z_c, tex_y_a, tex_y_b, tex_y_c) =
+                    if plain_tile.flat {
+                        (x_a, x_b, x_c, z_a, z_b, z_d, y_a, y_b, y_c)
+                    } else {
+                        (x_d, x_c, x_b, z_c, z_d, z_b, y_d, y_c, y_b)
+                    };
+                rasterizer.ensure_texture_loaded(plain_tile.texture as usize);
+                rasterizer.draw_textured_triangle(
                     drawing_area,
                     screen_y_d,
                     screen_y_c,
@@ -2538,6 +2478,30 @@ impl WorldController {
                     plain_tile.colour_d,
                     plain_tile.colour_c,
                     plain_tile.colour_b,
+                    tex_x_a,
+                    tex_x_b,
+                    tex_x_c,
+                    tex_z_a,
+                    tex_z_b,
+                    tex_z_c,
+                    tex_y_a,
+                    tex_y_b,
+                    tex_y_c,
+                    plain_tile.texture as usize,
+                );
+            } else {
+                let rgb = TEXTURE_RGB[plain_tile.texture as usize];
+                rasterizer.draw_shaded_triangle(
+                    drawing_area,
+                    screen_y_d,
+                    screen_y_c,
+                    screen_y_b,
+                    screen_x_d,
+                    screen_x_c,
+                    screen_x_b,
+                    mix_colours(rgb, plain_tile.colour_d),
+                    mix_colours(rgb, plain_tile.colour_c),
+                    mix_colours(rgb, plain_tile.colour_b),
                 );
             }
         }
@@ -2566,8 +2530,24 @@ impl WorldController {
                 self.clicked_tile_x = tile_x;
                 self.clicked_tile_y = tile_y;
             }
-            if plain_tile.texture == -1 && plain_tile.colour_a != 0xbc614e {
-                rasterizer.draw_shaded_triangle(
+            if plain_tile.texture == -1 {
+                if plain_tile.colour_a != 0xbc614e {
+                    rasterizer.draw_shaded_triangle(
+                        drawing_area,
+                        screen_y_a,
+                        screen_y_b,
+                        screen_y_c,
+                        screen_x_a,
+                        screen_x_b,
+                        screen_x_c,
+                        plain_tile.colour_a,
+                        plain_tile.colour_b,
+                        plain_tile.colour_c,
+                    );
+                }
+            } else if !rasterizer.low_memory {
+                rasterizer.ensure_texture_loaded(plain_tile.texture as usize);
+                rasterizer.draw_textured_triangle(
                     drawing_area,
                     screen_y_a,
                     screen_y_b,
@@ -2578,6 +2558,30 @@ impl WorldController {
                     plain_tile.colour_a,
                     plain_tile.colour_b,
                     plain_tile.colour_c,
+                    x_a,
+                    x_b,
+                    x_c,
+                    z_a,
+                    z_b,
+                    z_d,
+                    y_a,
+                    y_b,
+                    y_c,
+                    plain_tile.texture as usize,
+                );
+            } else {
+                let rgb = TEXTURE_RGB[plain_tile.texture as usize];
+                rasterizer.draw_shaded_triangle(
+                    drawing_area,
+                    screen_y_a,
+                    screen_y_b,
+                    screen_y_c,
+                    screen_x_a,
+                    screen_x_b,
+                    screen_x_c,
+                    mix_colours(rgb, plain_tile.colour_a),
+                    mix_colours(rgb, plain_tile.colour_b),
+                    mix_colours(rgb, plain_tile.colour_c),
                 );
             }
         }
@@ -2599,6 +2603,9 @@ impl WorldController {
         let vertex_count = shaped_tile.vertex_x.len();
         let mut screen_x = vec![0i32; vertex_count];
         let mut screen_y = vec![0i32; vertex_count];
+        let mut viewspace_x_all = vec![0i32; vertex_count];
+        let mut viewspace_y_all = vec![0i32; vertex_count];
+        let mut viewspace_z_all = vec![0i32; vertex_count];
         for triangle in 0..vertex_count {
             let mut viewspace_x = shaped_tile.vertex_x[triangle] - self.camera_pos_x;
             let mut viewspace_y = shaped_tile.vertex_y[triangle] - self.camera_pos_z;
@@ -2611,6 +2618,11 @@ impl WorldController {
             viewspace_y = temp;
             if viewspace_z < 50 {
                 return;
+            }
+            if shaped_tile.triangle_texture.is_some() {
+                viewspace_x_all[triangle] = viewspace_x;
+                viewspace_y_all[triangle] = viewspace_y;
+                viewspace_z_all[triangle] = viewspace_z;
             }
             screen_x[triangle] = rasterizer.centre_x + ((viewspace_x << 9) / viewspace_z);
             screen_y[triangle] = rasterizer.centre_y + ((viewspace_y << 9) / viewspace_z);
@@ -2653,15 +2665,30 @@ impl WorldController {
                     self.clicked_tile_x = tile_x;
                     self.clicked_tile_y = tile_y;
                 }
-                // Textured overlay path not ported yet (see AGENTS.md/README.md) - only the
-                // gouraud (triangle_texture is None or -1) case draws.
-                let textured = shaped_tile
+                let texture = shaped_tile
                     .triangle_texture
                     .as_ref()
-                    .map(|t| t[triangle] != -1)
-                    .unwrap_or(false);
-                if !textured && shaped_tile.triangle_hsl_a[triangle] != 0xbc614e {
-                    rasterizer.draw_shaded_triangle(
+                    .map(|t| t[triangle])
+                    .unwrap_or(-1);
+                if texture == -1 {
+                    if shaped_tile.triangle_hsl_a[triangle] != 0xbc614e {
+                        rasterizer.draw_shaded_triangle(
+                            drawing_area,
+                            screen_y_a,
+                            screen_y_b,
+                            screen_y_c,
+                            screen_x_a,
+                            screen_x_b,
+                            screen_x_c,
+                            shaped_tile.triangle_hsl_a[triangle],
+                            shaped_tile.triangle_hsl_b[triangle],
+                            shaped_tile.triangle_hsl_c[triangle],
+                        );
+                    }
+                } else if !rasterizer.low_memory {
+                    let (va, vb, vc) = if shaped_tile.flat { (0, 1, 3) } else { (a, b, c) };
+                    rasterizer.ensure_texture_loaded(texture as usize);
+                    rasterizer.draw_textured_triangle(
                         drawing_area,
                         screen_y_a,
                         screen_y_b,
@@ -2672,6 +2699,30 @@ impl WorldController {
                         shaped_tile.triangle_hsl_a[triangle],
                         shaped_tile.triangle_hsl_b[triangle],
                         shaped_tile.triangle_hsl_c[triangle],
+                        viewspace_x_all[va],
+                        viewspace_x_all[vb],
+                        viewspace_x_all[vc],
+                        viewspace_y_all[va],
+                        viewspace_y_all[vb],
+                        viewspace_y_all[vc],
+                        viewspace_z_all[va],
+                        viewspace_z_all[vb],
+                        viewspace_z_all[vc],
+                        texture as usize,
+                    );
+                } else {
+                    let rgb = TEXTURE_RGB[texture as usize];
+                    rasterizer.draw_shaded_triangle(
+                        drawing_area,
+                        screen_y_a,
+                        screen_y_b,
+                        screen_y_c,
+                        screen_x_a,
+                        screen_x_b,
+                        screen_x_c,
+                        mix_colours(rgb, shaped_tile.triangle_hsl_a[triangle]),
+                        mix_colours(rgb, shaped_tile.triangle_hsl_b[triangle]),
+                        mix_colours(rgb, shaped_tile.triangle_hsl_c[triangle]),
                     );
                 }
             }
@@ -2780,10 +2831,6 @@ impl WorldController {
         }
     }
 
-    // Port of WorldController.request2DTrace() - called once per real mouse click, arming the
-    // terrain-tile pick test (render_plain_tile/render_shaped_tile) for the very next render()
-    // call only; render() clears `clicked` again once that call finishes (or bails out early on
-    // the frame time budget), matching Java exactly.
     pub fn request_2d_trace(&mut self, x: i32, y: i32) {
         self.clicked = true;
         self.click_x = x;
@@ -2792,19 +2839,12 @@ impl WorldController {
         self.clicked_tile_y = -1;
     }
 
-    // Port of Client.java setting `Model.cursorX`/`cursorY`/`aBoolean1684 = true` unconditionally
-    // right before every `worldController.render(...)` call - unlike request_2d_trace above, this
-    // isn't one-shot: it's the CURRENT mouse position, re-set every single frame so every object
-    // render_at_point draws gets mouse-pick-tested continuously (hover highlighting / right-click
-    // menu building), not just in response to an actual click. Call once per frame, before
-    // render().
     pub fn update_cursor_position(&mut self, mouse_x: i32, mouse_y: i32) {
         self.cursor_x = mouse_x - 4;
         self.cursor_y = mouse_y - 4;
     }
 
-    // Java's `aBoolean1684` is unconditionally true every frame (see update_cursor_position's own
-    // comment) - every render_at_point call in walk_tile passes this.
+    // Java's `aBoolean1684` is unconditionally true every frame.
     fn pick_request(&self) -> Option<PickRequest> {
         Some(PickRequest {
             cursor_x: self.cursor_x,
@@ -2812,31 +2852,28 @@ impl WorldController {
         })
     }
 
-    // Collects one render_at_point call's result into pick_resource_ids (Java's
-    // `Model.resourceId[resourceCount++] = uid`, done by the caller there too).
     fn collect_pick(&mut self, hit: Option<i32>) {
         if let Some(uid) = hit {
             self.pick_resource_ids.push(uid);
         }
     }
 
-    // Value-returning accessors for the mouse-tile-picking results populated during the last
-    // render() call - Client.java reads WorldController.clickedTileX/Y directly as fields, and
-    // Model.resourceId[0..resourceCount] the same way; not yet consumed by any caller in this
-    // port (no click-to-walk/menu-building system exists here yet), same "real but not yet wired"
-    // status the mechanism itself carried before this.
     pub fn clicked_tile(&self) -> Option<(i32, i32)> {
         (self.clicked_tile_x >= 0 && self.clicked_tile_y >= 0)
             .then_some((self.clicked_tile_x, self.clicked_tile_y))
+    }
+
+    pub fn consume_clicked_tile(&mut self) -> Option<(i32, i32)> {
+        let tile = self.clicked_tile();
+        self.clicked_tile_x = -1;
+        self.clicked_tile_y = -1;
+        tile
     }
 
     pub fn pick_resource_ids(&self) -> &[i32] {
         &self.pick_resource_ids
     }
 
-    // Port of WorldController.isMouseWithinTriangle() - a real barycentric-sign point-in-triangle
-    // test (unlike Model's own simplified `point_in_triangle`/method486), used for terrain tiles
-    // since their mesh is walked directly here rather than through Model::render_at_point.
     #[allow(clippy::too_many_arguments)]
     fn is_mouse_within_triangle(
         &self,
@@ -2870,12 +2907,6 @@ impl WorldController {
         b1 * b3 > 0 && b3 * b2 > 0
     }
 
-    // Port of WorldController.mergeNormals()'s two callers - method306 blends a ground
-    // decoration's normals with its (up to 4) adjacent ground decorations; method307 blends a
-    // wall/entity's normals with neighboring walls/entities across the surrounding tile band.
-    // Both only ever run once, from shade_models below, so there's no per-frame cost to worry
-    // about despite the take-model-out-of-its-tile-slot-and-put-it-back dance each merge needs
-    // to get two independently mutable `&mut Model`s out of the same tile_array/Rc storage.
     fn method306(&mut self, model: &mut Model, x: i32, y: i32, z: i32) {
         if x < self.map_size_x {
             self.merge_ground_decoration_neighbor(model, z, x + 1, y, 128, 0, 0);
@@ -3128,11 +3159,7 @@ impl WorldController {
         }
     }
 
-    // Port of shadeModels - the one-time (post-region-load) pass that blends lighting normals
-    // between adjacent walls/entities/ground-decorations before resolving every delay_shading
-    // object's final per-triangle HSL from the (now neighbor-blended) vertex normals. Parameter
-    // order matches Java's own (y, x, z) - the real call site (region.rs) passes the light
-    // vector's x/y/z positionally the same way Java's does.
+    // Parameter order matches Java's own (y, x, z).
     pub fn shade_models(&mut self, vertex_heights: &[Vec<Vec<i32>>], y: i32, x: i32, z: i32) {
         let lightness = 64;
         let magnitude_multiplier = 768;
@@ -3325,9 +3352,9 @@ impl WorldController {
         game_object_defs: &crate::definition::GameObjectDefinitionIndex,
         animations: &[crate::definition::AnimationSequence],
         current_tick: i32,
+        var_bits: &[crate::definition::VarBit],
+        interface_settings: &[i32],
     ) {
-        // Matches Client.java zeroing `Model.resourceCount` right before calling render() - same
-        // net effect, cleared here instead since nothing else touches it between frames.
         self.pick_resource_ids.clear();
         if camera_pos_x < 0 {
             camera_pos_x = 0;
@@ -3418,6 +3445,8 @@ impl WorldController {
                                         game_object_defs,
                                         animations,
                                         current_tick,
+                                        var_bits,
+                                        interface_settings,
                                         z,
                                         x,
                                         y,
@@ -3438,6 +3467,8 @@ impl WorldController {
                                         game_object_defs,
                                         animations,
                                         current_tick,
+                                        var_bits,
+                                        interface_settings,
                                         z,
                                         x,
                                         y2,
@@ -3460,6 +3491,8 @@ impl WorldController {
                                         game_object_defs,
                                         animations,
                                         current_tick,
+                                        var_bits,
+                                        interface_settings,
                                         z,
                                         x2,
                                         y,
@@ -3480,6 +3513,8 @@ impl WorldController {
                                         game_object_defs,
                                         animations,
                                         current_tick,
+                                        var_bits,
+                                        interface_settings,
                                         z,
                                         x2,
                                         y2,
@@ -3499,7 +3534,6 @@ impl WorldController {
         self.clicked = false;
     }
 
-    // Port of the private renderTile(Tile, boolean) traversal.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     fn walk_tile(
@@ -3510,15 +3544,15 @@ impl WorldController {
         game_object_defs: &crate::definition::GameObjectDefinitionIndex,
         animations: &[crate::definition::AnimationSequence],
         current_tick: i32,
+        var_bits: &[crate::definition::VarBit],
+        interface_settings: &[i32],
         z: i32,
         x: i32,
         y: i32,
         mut flag: bool,
     ) {
-        // Computed once as a plain local (not via self.pick_request(), a &self method call that
-        // would conflict with the many self.tile_array borrows the renderable.render_at_point
-        // call sites below need) - PickRequest is Copy, so every one of those sites can just read
-        // this same value directly instead.
+        // Computed once as a plain local to avoid borrow conflicts with the self.tile_array
+        // borrows the render_at_point call sites below need.
         let pick = Some(PickRequest {
             cursor_x: self.cursor_x,
             cursor_y: self.cursor_y,
@@ -3666,6 +3700,8 @@ impl WorldController {
                                     game_object_defs,
                                     animations,
                                     current_tick,
+                                    var_bits,
+                                    interface_settings,
                                     rasterizer,
                                     drawing_area,
                                     0,
@@ -3706,6 +3742,8 @@ impl WorldController {
                                         game_object_defs,
                                         animations,
                                         current_tick,
+                                        var_bits,
+                                        interface_settings,
                                         rasterizer,
                                         drawing_area,
                                         rotation,
@@ -3844,6 +3882,8 @@ impl WorldController {
                                     game_object_defs,
                                     animations,
                                     current_tick,
+                                    var_bits,
+                                    interface_settings,
                                     rasterizer,
                                     drawing_area,
                                     0,
@@ -3876,6 +3916,8 @@ impl WorldController {
                                     game_object_defs,
                                     animations,
                                     current_tick,
+                                    var_bits,
+                                    interface_settings,
                                     rasterizer,
                                     drawing_area,
                                     0,
@@ -3929,6 +3971,8 @@ impl WorldController {
                                         game_object_defs,
                                         animations,
                                         current_tick,
+                                        var_bits,
+                                        interface_settings,
                                         rasterizer,
                                         drawing_area,
                                         face,
@@ -3967,6 +4011,8 @@ impl WorldController {
                                             game_object_defs,
                                             animations,
                                             current_tick,
+                                            var_bits,
+                                            interface_settings,
                                             rasterizer,
                                             drawing_area,
                                             i8 * 512 + 256,
@@ -3999,6 +4045,8 @@ impl WorldController {
                                             game_object_defs,
                                             animations,
                                             current_tick,
+                                            var_bits,
+                                            interface_settings,
                                             rasterizer,
                                             drawing_area,
                                             (i8 * 512 + 1280) & 0x7ff,
@@ -4037,6 +4085,8 @@ impl WorldController {
                                     game_object_defs,
                                     animations,
                                     current_tick,
+                                    var_bits,
+                                    interface_settings,
                                     rasterizer,
                                     drawing_area,
                                     0,
@@ -4066,10 +4116,8 @@ impl WorldController {
                                     ground_item_tile.y,
                                     ground_item_tile.uid,
                                 );
-                                // Collected into a local first, not pushed via self.collect_pick
-                                // directly inside the loop - ground_item_tile (borrowed from
-                                // self.tile_array) stays alive across the whole loop, which would
-                                // conflict with the &mut self that needs.
+                                // Collected into a local first to avoid a borrow conflict with
+                                // self.tile_array.
                                 let mut hits = Vec::new();
                                 for renderable in [
                                     ground_item_tile.second_ground_item.as_mut(),
@@ -4081,6 +4129,8 @@ impl WorldController {
                                             game_object_defs,
                                             animations,
                                             current_tick,
+                                            var_bits,
+                                            interface_settings,
                                             rasterizer,
                                             drawing_area,
                                             0,
@@ -4206,6 +4256,8 @@ impl WorldController {
                                 game_object_defs,
                                 animations,
                                 current_tick,
+                                var_bits,
+                                interface_settings,
                                 rasterizer,
                                 drawing_area,
                                 0,
@@ -4229,9 +4281,7 @@ impl WorldController {
             if self.tile_array[idx].as_ref().unwrap().draw_entities {
                 let entity_count = self.tile_array[idx].as_ref().unwrap().entity_count;
                 self.tile_array[idx].as_mut().unwrap().draw_entities = false;
-                // Local Vec instead of Java's reused static `interactiveObjects` scratch array -
-                // a pure memory-reuse optimisation with no behavioural difference, matching
-                // RenderScratch's own equivalent simplification in model.rs.
+                // Local Vec instead of Java's reused static `interactiveObjects` scratch array.
                 let mut sort_list: Vec<SharedEntity> = Vec::new();
                 'skip_entity: for e in 0..entity_count as usize {
                     let entity_rc = std::rc::Rc::clone(
@@ -4367,6 +4417,8 @@ impl WorldController {
                                 game_object_defs,
                                 animations,
                                 current_tick,
+                                var_bits,
+                                interface_settings,
                                 rasterizer,
                                 drawing_area,
                                 rotation,
@@ -4454,9 +4506,60 @@ impl WorldController {
             self.tile_at_mut(gz, gx, gy).visible = false;
             self.an_int_446 -= 1;
 
-            // Java's GroundItemTile re-draw here is skipped - see this method's earlier
-            // GroundItemTile comment (nothing constructs one yet).
             let idx = self.idx(gz, gx, gy);
+            let ground_item_an_int_52 = self.tile_array[idx]
+                .as_ref()
+                .unwrap()
+                .ground_item_tile
+                .as_ref()
+                .map(|g| g.an_int_52)
+                .unwrap_or(0);
+            if ground_item_an_int_52 != 0 {
+                let (gi_x, gi_y, gi_z, gi_uid) = {
+                    let g = self.tile_array[idx]
+                        .as_ref()
+                        .unwrap()
+                        .ground_item_tile
+                        .as_ref()
+                        .unwrap();
+                    (g.x, g.y, g.z, g.uid)
+                };
+                for slot in [2usize, 3, 1] {
+                    let Some(item) = self.tile_array[idx]
+                        .as_mut()
+                        .unwrap()
+                        .ground_item_tile
+                        .as_mut()
+                        .and_then(|g| match slot {
+                            2 => g.second_ground_item.as_mut(),
+                            3 => g.third_ground_item.as_mut(),
+                            _ => g.first_ground_item.as_mut(),
+                        })
+                    else {
+                        continue;
+                    };
+                    let hit = item.render_at_point(
+                        game_object_defs,
+                        animations,
+                        current_tick,
+                        var_bits,
+                        interface_settings,
+                        rasterizer,
+                        drawing_area,
+                        0,
+                        self.curve_sine_y,
+                        self.curve_cosine_y,
+                        self.curve_sine_x,
+                        self.curve_cosine_x,
+                        gi_x - self.camera_pos_x,
+                        gi_z - self.camera_pos_z - ground_item_an_int_52,
+                        gi_y - self.camera_pos_y,
+                        gi_uid,
+                        pick,
+                    );
+                    self.collect_pick(hit);
+                }
+            }
             let tile_an_int_1328 = self.tile_array[idx].as_ref().unwrap().an_int_1328;
             if tile_an_int_1328 != 0 {
                 let has_wall_decoration = self.tile_array[idx]
@@ -4499,6 +4602,8 @@ impl WorldController {
                                     game_object_defs,
                                     animations,
                                     current_tick,
+                                    var_bits,
+                                    interface_settings,
                                     rasterizer,
                                     drawing_area,
                                     face,
@@ -4536,6 +4641,8 @@ impl WorldController {
                                         game_object_defs,
                                         animations,
                                         current_tick,
+                                        var_bits,
+                                        interface_settings,
                                         rasterizer,
                                         drawing_area,
                                         face * 512 + 256,
@@ -4568,6 +4675,8 @@ impl WorldController {
                                         game_object_defs,
                                         animations,
                                         current_tick,
+                                        var_bits,
+                                        interface_settings,
                                         rasterizer,
                                         drawing_area,
                                         (face * 512 + 1280) & 0x7ff,
@@ -4621,6 +4730,8 @@ impl WorldController {
                                 game_object_defs,
                                 animations,
                                 current_tick,
+                                var_bits,
+                                interface_settings,
                                 rasterizer,
                                 drawing_area,
                                 0,
@@ -4653,6 +4764,8 @@ impl WorldController {
                                 game_object_defs,
                                 animations,
                                 current_tick,
+                                var_bits,
+                                interface_settings,
                                 rasterizer,
                                 drawing_area,
                                 0,
@@ -4725,10 +4838,7 @@ impl WorldController {
         self.tile_array[i].as_mut().unwrap()
     }
 
-    // Rust-only test helper - counts placed objects that actually got a real Animable (not
-    // Region's own None-cases, e.g. a model-less animated id), to verify end-to-end that
-    // render_object/add_wall/add_entity_b etc are constructing real renderables against the
-    // live cache, independent of whether any of them land inside a given test camera's frustum.
+    // Rust-only test helper - counts placed objects that actually got a real Animable.
     #[cfg(test)]
     pub fn count_placed_renderables(&self) -> usize {
         let mut count = 0;
@@ -4764,5 +4874,23 @@ impl WorldController {
             }
         }
         count
+    }
+}
+
+#[cfg(test)]
+mod size_probe {
+    use super::*;
+    #[test]
+    fn print_sizes() {
+        eprintln!("size_of::<Tile>() = {}", std::mem::size_of::<crate::scene_tile::Tile>());
+        eprintln!("size_of::<Option<Tile>>() = {}", std::mem::size_of::<Option<crate::scene_tile::Tile>>());
+        eprintln!("size_of::<crate::scene_object::Wall>() = {}", std::mem::size_of::<crate::scene_object::Wall>());
+        eprintln!("size_of::<crate::scene_object::WallDecoration>() = {}", std::mem::size_of::<crate::scene_object::WallDecoration>());
+        eprintln!("size_of::<crate::scene_object::GroundDecoration>() = {}", std::mem::size_of::<crate::scene_object::GroundDecoration>());
+        eprintln!("size_of::<crate::scene_object::GroundItemTile>() = {}", std::mem::size_of::<crate::scene_object::GroundItemTile>());
+        eprintln!("size_of::<crate::model::Animable>() = {}", std::mem::size_of::<crate::model::Animable>());
+        eprintln!("size_of::<crate::model::Model>() = {}", std::mem::size_of::<crate::model::Model>());
+        eprintln!("size_of::<crate::scene_tile::PlainTile>() = {}", std::mem::size_of::<crate::scene_tile::PlainTile>());
+        eprintln!("size_of::<crate::scene_tile::ShapedTile>() = {}", std::mem::size_of::<crate::scene_tile::ShapedTile>());
     }
 }

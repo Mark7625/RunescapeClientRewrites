@@ -1,6 +1,4 @@
-// Bit-exact port of java.util.Random's linear congruential generator - only setSeed()/nextInt()
-// are needed (GameFont::draw_alpha_text_with_shadow reseeds it per call for a deterministic
-// per-message "flicker" alpha).
+// Bit-exact port of java.util.Random's LCG (only setSeed()/nextInt() are needed).
 pub struct JavaRandom {
     seed: u64,
 }

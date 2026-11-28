@@ -1,9 +1,6 @@
 use crate::definition::{AnimationSequence, GameObjectDefinitionIndex};
 use crate::model::Model;
 
-// Port of GameObject.java - a placed world-object instance (as opposed to
-// definition::GameObjectDefinition, the shared per-id config record), tracking its own current
-// animation frame.
 #[derive(Clone)]
 pub struct GameObject {
     object_id: i32,
@@ -67,11 +64,6 @@ impl GameObject {
         }
     }
 
-    // Port of GameObject.getChildDefinition(): same VarBit/varp bit-extraction as
-    // GameObjectDefinition::get_child_definition, but against this instance's own cached
-    // var_bit_id/config_id/child_ids (copied from the definition at construction time) rather
-    // than re-fetching the definition. No live interface-settings array is wired up yet (see
-    // AGENTS.md), so real callers pass an empty slice and get None, same as the old stub.
     fn get_child_definition(
         &self,
         index: &GameObjectDefinitionIndex,
@@ -105,10 +97,7 @@ impl GameObject {
         }
     }
 
-    // Port of GameObject.getRotatedModel()'s animation-frame-advance half (real); the actual
-    // model lookup/compositing bottoms out at GameObjectDefinition::get_model_at, which is
-    // stubbed (needs the unported Model pipeline - see model.rs). Returns the resolved
-    // animation-frame id (or -1) the real implementation would hand to get_model_at.
+    // Split out of Java's getRotatedModel(); handles only the animation-frame-advance half.
     pub fn step_animation(&mut self, current_tick: i32, animations: &[AnimationSequence]) -> i32 {
         let Some(animation) = (self.animation_id != -1)
             .then(|| animations.get(self.animation_id as usize))
@@ -146,9 +135,11 @@ impl GameObject {
         &self,
         index: &GameObjectDefinitionIndex,
         animation_id: i32,
+        var_bits: &[crate::definition::VarBit],
+        interface_settings: &[i32],
     ) -> Option<Model> {
         let definition = if self.child_ids.is_some() {
-            self.get_child_definition(index, &[], &[])?
+            self.get_child_definition(index, var_bits, interface_settings)?
         } else {
             index.get_definition(self.object_id)
         };
@@ -165,8 +156,6 @@ impl GameObject {
     }
 }
 
-// Port of GameObjectSpawnRequest.java - a deferred object spawn/respawn scheduled by the scene
-// (not wired up to a real scene yet - see AGENTS.md's WorldController scope note).
 pub struct GameObjectSpawnRequest {
     pub id: i32,
     pub id2: i32,

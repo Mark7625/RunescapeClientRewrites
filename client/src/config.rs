@@ -1,16 +1,18 @@
-// Rust-only: a small settings file for client-side additions that aren't part of the original
-// 317 client (see README's disclaimer), so they can be switched back to original behavior
-// instead of being a silent, permanent deviation. Hand-rolled key=value parsing rather than
-// pulling in a config crate - there's only a couple of settings to read.
+// Rust-only: settings for client-side additions not part of the original 317 client, so they
+// can be switched back to original behavior instead of being a silent, permanent deviation.
 use std::path::Path;
 
 pub struct ClientConfig {
-    // Scroll-wheel minimap zoom: the original 317 client has no mouse-wheel input at all, so
-    // this is purely a Rust-side QoL addition - disable it here to match original behavior.
+    // Scroll-wheel minimap zoom - Rust-only QoL addition, the original client has no mouse wheel.
     pub minimap_scroll_zoom: bool,
-    // Scroll-wheel 3D camera zoom (over the game viewport, not the minimap) - same deal, a
-    // Rust-only addition (see Camera::zoom).
+    // Scroll-wheel 3D camera zoom - same deal (see Camera::zoom).
     pub world_scroll_zoom: bool,
+    // Forces roof culling to always use the player's own plane instead of tracing visibility
+    // toward the camera. The original client has no such option.
+    pub hide_roofs: bool,
+    // Real OnDemandFetcher network streaming (see ondemand.rs). Off by default: with it on, a
+    // cache gap costs a network round-trip; with it off, missing data is just left out.
+    pub on_demand: bool,
 }
 
 impl Default for ClientConfig {
@@ -18,6 +20,8 @@ impl Default for ClientConfig {
         ClientConfig {
             minimap_scroll_zoom: true,
             world_scroll_zoom: true,
+            hide_roofs: false,
+            on_demand: false,
         }
     }
 }
@@ -43,6 +47,8 @@ impl ClientConfig {
                 "world_scroll_zoom" => {
                     config.world_scroll_zoom = value.trim().eq_ignore_ascii_case("true")
                 }
+                "hide_roofs" => config.hide_roofs = value.trim().eq_ignore_ascii_case("true"),
+                "on_demand" => config.on_demand = value.trim().eq_ignore_ascii_case("true"),
                 _ => {}
             }
         }

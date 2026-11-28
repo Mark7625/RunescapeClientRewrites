@@ -88,12 +88,7 @@ impl FileCache {
         Some(decompressed)
     }
 
-    // Port of FileCache.put()/the private put(boolean, int, int, byte[]) it delegates to -
-    // writes a cache entry's sector chain, overwriting it in place if it already exists or
-    // appending a new chain at the end of the data file otherwise. Only meaningful once
-    // something calls it with a real File handle opened for writing - every FileCache this port
-    // constructs today (boot.rs) opens its files read-only, since there's no live on-demand
-    // fetcher (OnDemandFetcher.java) wired up yet to ever call this.
+    // Port of FileCache.put()/the private put(boolean, int, int, byte[]) it delegates to.
     pub fn put(&mut self, index: i32, data: &[u8]) -> bool {
         if self.put_inner(true, index, data) {
             return true;

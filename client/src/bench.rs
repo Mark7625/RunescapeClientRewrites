@@ -3,8 +3,7 @@ use std::time::Instant;
 pub struct BootTimer {
     start: Instant,
     rows: Vec<(i32, String, u128, u64)>,
-    // Rust-only: gates write_csv() so a plain run doesn't dump a bench-results/*.csv on every
-    // boot - only opt-in runs (the `--bench` CLI flag, see main.rs) do.
+    // Gates write_csv() - only opt-in runs (the `--bench` CLI flag) dump a csv.
     enabled: bool,
 }
 
@@ -50,8 +49,53 @@ impl BootTimer {
     }
 }
 
+// F9-triggered: captures N in-game render frames (frame time + working set) then writes a csv,
+// the in-game counterpart to BootTimer's boot-to-login-screen one.
+pub struct InGameBench {
+    frames: Vec<(u128, u64)>,
+    target: usize,
+}
+
+impl InGameBench {
+    pub fn new(target: usize) -> Self {
+        InGameBench {
+            frames: Vec::with_capacity(target),
+            target,
+        }
+    }
+
+    // Returns Some(summary) once `target` frames have been recorded.
+    pub fn record(&mut self, elapsed_ms: u128) -> Option<String> {
+        self.frames.push((elapsed_ms, working_set_kb()));
+        if self.frames.len() < self.target {
+            return None;
+        }
+        let count = self.frames.len() as u128;
+        let total_ms: u128 = self.frames.iter().map(|(ms, _)| ms).sum();
+        let avg_ms = total_ms as f64 / count as f64;
+        let avg_fps = 1000.0 / avg_ms;
+        let avg_memory_kb = self.frames.iter().map(|(_, kb)| *kb).sum::<u64>() / count as u64;
+
+        let mut csv = String::from("frame_index,frame_ms,memory_kb\n");
+        for (i, (ms, kb)) in self.frames.iter().enumerate() {
+            csv.push_str(&format!("{i},{ms},{kb}\n"));
+        }
+        if std::fs::create_dir_all("bench-results").is_ok() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            let file = format!("bench-results/ingame-{now}.csv");
+            let _ = std::fs::write(&file, csv);
+        }
+        Some(format!(
+            "[bench] {count} frames: avg {avg_ms:.2}ms/frame ({avg_fps:.1} fps), avg {avg_memory_kb}KB working set"
+        ))
+    }
+}
+
 #[cfg(windows)]
-fn working_set_kb() -> u64 {
+pub(crate) fn working_set_kb() -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
@@ -69,6 +113,6 @@ fn working_set_kb() -> u64 {
 }
 
 #[cfg(not(windows))]
-fn working_set_kb() -> u64 {
+pub(crate) fn working_set_kb() -> u64 {
     0
 }

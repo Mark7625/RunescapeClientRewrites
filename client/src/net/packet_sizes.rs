@@ -1,6 +1,5 @@
-// Ported from PacketInformation.PACKET_SIZES - a non-negative value is a fixed payload size in
-// bytes, -1 means one more unencrypted byte follows giving the real size, -2 means two more
-// (unsigned little-endian short) bytes follow giving the real size.
+// Ported from PacketInformation.PACKET_SIZES - non-negative is a fixed payload size; -1/-2 mean
+// 1/2 more bytes follow giving the real size.
 pub const PACKET_SIZES: [i32; 257] = [
     0, 0, 0, 0, 6, 0, 0, 0, 4, 0, // 0
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 10

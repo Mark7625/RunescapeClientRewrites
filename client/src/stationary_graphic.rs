@@ -1,8 +1,6 @@
 use crate::definition::SpotAnimation;
 use crate::model::Model;
 
-// Port of StationaryGraphic.java - a spot-animation (graphic) instance played at a fixed world
-// tile, as opposed to definition::SpotAnimation which is the shared per-id config record.
 pub struct StationaryGraphic {
     pub x: i32,
     pub y: i32,
@@ -61,8 +59,6 @@ impl StationaryGraphic {
         }
     }
 
-    // Port of StationaryGraphic.getRotatedModel(). Real recolour/transform/scale/rotate/lighting
-    // chain; bottoms out at SpotAnimation::get_model()'s Model::get_model() stub leaf.
     pub fn get_rotated_model(
         &self,
         spot_animations: &[SpotAnimation],

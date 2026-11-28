@@ -1,7 +1,3 @@
-// Port of Region.java's terrain-loading slice (createRegion, loadTerrainBlock/Subblock/Tile,
-// initiateVertexHeights, their pure noise/colour helpers), the static map-load object placement
-// slice (loadObjectBlock/Subblock, renderObject), and forceRenderObject (the dynamic
-// single-object spawn/despawn server packet, driven by game_screen.rs's despawn_game_object).
 use crate::cache::buffer::Buffer;
 use crate::definition::{
     AnimationSequence, FloorDefinition, GameObjectDefinition, GameObjectDefinitionIndex,
@@ -16,11 +12,6 @@ use crate::scene_tile::{
     get_rotated_map_chunk_y,
 };
 
-// Port of the getModelAt()/new GameObject() branch shared by every renderObject() object type -
-// an animated/childed object always becomes a fresh GameObject (its model resolved fresh every
-// render via its own step_animation/get_rotated_model); otherwise it resolves once, right now, to
-// whatever static Model exists for `model_type` (None if that type has no model variant at all -
-// see GameObjectDefinition::get_model_at's own None cases).
 #[allow(clippy::too_many_arguments)]
 fn make_renderable(
     object_definition: &GameObjectDefinition,
@@ -72,20 +63,16 @@ const WALL_CORNER_ORIENTATION: [i32; 4] = [16, 32, 64, 128];
 const POWERS_OF_TWO: [i32; 4] = [1, 2, 4, 8];
 
 pub struct Region {
-    // Java's static `plane` field - defaults to 0, set by whatever's driving rendering (not by
-    // Region itself) before create_region is called.
+    // Java static field, set externally before create_region.
     pub plane: i32,
-    // Java statics below (lowestPlane/lowMemory/randomiserHue/randomiserLightness) become plain
-    // instance fields, since only one Region is ever "the current one" in this port.
+    // Java statics become instance fields; only one Region exists in this port.
     lowest_plane: i32,
     low_memory: bool,
     randomiser_hue: i32,
     randomiser_lightness: i32,
     region_size_x: i32,
     region_size_y: i32,
-    // pub so Camera (camera.rs) can read terrain height/bridge data for its floor-height-based
-    // minimum-pitch booster, matching Client.java reading its own `vertexHeights`/`tileFlags`
-    // fields directly - Region remains the sole owner/writer.
+    // pub: Camera reads terrain height/bridge data directly, as Client.java does.
     pub vertex_heights: Vec<Vec<Vec<i32>>>,
     pub render_rule_flags: Vec<Vec<Vec<i32>>>,
     underlay_floor_ids: Vec<Vec<Vec<i32>>>,
@@ -103,17 +90,17 @@ pub struct Region {
 }
 
 impl Region {
-    pub fn new(render_rule_flags: Vec<Vec<Vec<i32>>>, vertex_heights: Vec<Vec<Vec<i32>>>) -> Self {
+    pub fn new(
+        render_rule_flags: Vec<Vec<Vec<i32>>>,
+        vertex_heights: Vec<Vec<Vec<i32>>>,
+        low_memory: bool,
+    ) -> Self {
         let region_size_x = 104;
         let region_size_y = 104;
         Region {
             plane: 0,
             lowest_plane: 99,
-            // Java's Client.init() only calls setLowMemory() when the launch parameter "lowmem"
-            // is literally "1"; a normal launch (no param, or any other value) calls
-            // setHighMem(), i.e. this is false by default - matches Rasterizer::new's own default
-            // in boot.rs.
-            low_memory: false,
+            low_memory,
             randomiser_hue: (rand_f64() * 17.0) as i32 - 8,
             randomiser_lightness: (rand_f64() * 33.0) as i32 - 16,
             region_size_x,
@@ -163,6 +150,53 @@ impl Region {
             blended_hue_divisor: vec![0; region_size_y as usize],
             blend_direction_tracker: vec![0; region_size_y as usize],
         }
+    }
+
+    // Java builds a fresh Region per loadRegion() call, so every per-tile field below starts
+    // blank; this port reuses one Region, so a tile the new load doesn't touch (e.g. a missing
+    // map block) would otherwise keep the previous region's stale data.
+    pub fn reset(&mut self) {
+        self.lowest_plane = 99;
+        self.randomiser_hue = (rand_f64() * 17.0) as i32 - 8;
+        self.randomiser_lightness = (rand_f64() * 33.0) as i32 - 16;
+        for plane in self.underlay_floor_ids.iter_mut() {
+            for column in plane.iter_mut() {
+                column.fill(0);
+            }
+        }
+        for plane in self.overlay_floor_ids.iter_mut() {
+            for column in plane.iter_mut() {
+                column.fill(0);
+            }
+        }
+        for plane in self.overlay_clipping_paths.iter_mut() {
+            for column in plane.iter_mut() {
+                column.fill(0);
+            }
+        }
+        for plane in self.overlay_orientations.iter_mut() {
+            for column in plane.iter_mut() {
+                column.fill(0);
+            }
+        }
+        for plane in self.tile_shadow_intensity.iter_mut() {
+            for column in plane.iter_mut() {
+                column.fill(0);
+            }
+        }
+        for plane in self.tile_culling_bitsets.iter_mut() {
+            for column in plane.iter_mut() {
+                column.fill(0);
+            }
+        }
+        for column in self.tile_light_intensity.iter_mut() {
+            column.fill(0);
+        }
+        self.blended_hue.fill(0);
+        self.blended_saturation.fill(0);
+        self.blended_lightness.fill(0);
+        self.blended_hue_divisor.fill(0);
+        self.blend_direction_tracker.fill(0);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -830,12 +864,6 @@ impl Region {
         }
     }
 
-    // Port of Region.regionCached() - checks whether every GameObjectDefinition referenced by
-    // one region's object-placement block already has its model(s) cache-resident; Java uses
-    // this to decide whether to show a loading screen while on-demand prefetch catches up before
-    // building the region. Always true in practice in this port (see model::init's doc comment -
-    // models resolve synchronously against the local cache, not Java's async on-demand fetch),
-    // but ported in full to match Java's real walk/early-outs exactly.
     pub fn region_cached(
         &self,
         region_x: i32,
@@ -889,10 +917,6 @@ impl Region {
         cached
     }
 
-    // Port of Region.passivelyRequestGameObjectModels() - walks the same object-placement block
-    // asking each referenced definition to prefetch its models. No-op in practice (see
-    // GameObjectDefinition::passively_request_models's own doc comment - no live post-boot
-    // fetcher exists in this port to hand ids to), ported for parity with region_cached's walk.
     pub fn passively_request_game_object_models(
         object_data: &[u8],
         game_object_defs: &GameObjectDefinitionIndex,
@@ -918,8 +942,6 @@ impl Region {
         }
     }
 
-    // Port of Region.loadObjectBlock() - decodes the compressed per-region object-placement list
-    // (idx4 map_type 1, the "landscape" file, decompressed the same way as the terrain file).
     #[allow(clippy::too_many_arguments)]
     pub fn load_object_block(
         &mut self,
@@ -983,12 +1005,6 @@ impl Region {
         }
     }
 
-    // Port of Region.loadObjectSubblock() - the construct-map/opcode-241 counterpart to
-    // load_object_block above: reads the same object-stream format but only places objects whose
-    // (plane, regionX, regionY) falls inside this particular 8x8 subblock being remapped into the
-    // instanced region, rotating each object's placement through
-    // get_rotated_landscape_chunk_x/y (already real, just unused until now) and its own
-    // orientation by `rotation`.
     #[allow(clippy::too_many_arguments)]
     pub fn load_object_subblock(
         &mut self,
@@ -1078,11 +1094,6 @@ impl Region {
         }
     }
 
-    // Port of Region.renderObject() - builds the Wall/WallDecoration/GroundDecoration/
-    // InteractiveObject placement for one map object and registers it on WorldController, plus
-    // this object's non-model-dependent contribution to tileShadowIntensity/tileCullingBitsets
-    // (both feed createRegion()'s lighting/occlusion passes) and the type 10/11 solid-object
-    // shadow footprint (needs a real Model's diagonal2DAboveOrigin, now available).
     #[allow(clippy::too_many_arguments)]
     fn render_object(
         &mut self,
@@ -1494,11 +1505,7 @@ impl Region {
             }
             return;
         }
-        // Port of the adjustToTerrain vertex-height rotation by `face` - the type 4-8
-        // wall-decoration model lookups below all pass face=0 (matching Java's own hardcoded
-        // `getModelAt(4, 0, ...)`/`new GameObject(..., 0, 4, ...)` in every one of these
-        // branches), so a terrain-adjusted decoration instead gets a terrain-conforming mesh by
-        // rotating which corner height maps to which vertex before the lookup.
+        // Rotates adjust_to_terrain corner heights by face (Java always passes face=0 here).
         let mut rotated_sw = vertex_height_sw;
         let mut rotated_se = vertex_height_se;
         let mut rotated_ne = vertex_height_ne;
@@ -1863,13 +1870,6 @@ impl Region {
     }
 }
 
-// Port of Region.forceRenderObject() - the dynamic single-object spawn counterpart to
-// Region::render_object's static map-load placement, driven by despawn_game_object
-// (game_object.rs) when the server adds/replaces/removes an object after region load. Unlike
-// render_object, this never touches tile_shadow_intensity/tile_culling_bitsets (those are purely
-// a static-load-time precomputation Java's own forceRenderObject never does either), never checks
-// the low_memory visibility gate, and doesn't track lowest_plane - all genuine differences from
-// render_object, not omissions, confirmed against the real Java source.
 #[allow(clippy::too_many_arguments)]
 pub fn force_render_object(
     world_controller: &mut WorldController,
@@ -2204,12 +2204,6 @@ pub fn force_render_object(
     }
 }
 
-// Port of Region.modelTypeCached() - remaps a type-11 (tall solid object, second rotation) to its
-// type-10 model, and any type 5-8 (wall decoration sub-flavour) to its shared type-4 model, before
-// checking GameObjectDefinition's own model cache - matches every object-type-to-model-type
-// collapse already seen in render_object/force_render_object above. Used by
-// game_screen.rs::spawn_game_objects to gate a spawn/despawn on the target model actually being
-// resolvable yet.
 pub fn model_type_cached(
     game_object_defs: &GameObjectDefinitionIndex,
     object_id: i32,
@@ -2254,8 +2248,6 @@ fn interpolate(a: i32, b: i32, delta: i32, delta_scale: i32, cosine: &[i32]) -> 
     ((a * (0x10000 - f)) >> 16) + ((b * f) >> 16)
 }
 
-// method176 is genuinely unnamed/obfuscated in Java with no inferrable meaning beyond "noise
-// interpolation at a given octave scale" (deltaScale), so the opaque name is kept as-is.
 fn method176(delta_x: i32, delta_y: i32, delta_scale: i32, cosine: &[i32]) -> i32 {
     let x = delta_x / delta_scale;
     let delta_primary = delta_x & (delta_scale - 1);

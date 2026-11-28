@@ -5,11 +5,8 @@ use crate::scene_object::{
     GroundDecoration, GroundItemTile, InteractiveObject, Wall, WallDecoration,
 };
 
-// See scene_object.rs's own InteractiveObject doc comment for why this is shared rather than
-// owned per tile slot.
 pub type SharedEntity = Rc<RefCell<InteractiveObject>>;
 
-// Port of scene::tile::PlainTile.java - a flat (unshaped) tile's render colours/texture.
 #[derive(Clone)]
 pub struct PlainTile {
     pub colour_a: i32,
@@ -83,9 +80,6 @@ const SHAPED_TILE_ELEMENT_DATA: [&[i32]; 13] = [
 
 const TILE_WIDTH: i32 = 128;
 
-// Port of scene::tile::ShapedTile.java - builds a shaped (non-flat) tile's triangle mesh from
-// its 4 corner heights/colours. Pure geometry math with no rendering call of its own (nothing
-// here touches Rasterizer/DrawingArea), so it's ported in full rather than stubbed.
 #[derive(Clone)]
 pub struct ShapedTile {
     pub vertex_x: Vec<i32>,
@@ -333,21 +327,11 @@ impl ShapedTile {
     }
 }
 
-// Port of scene::tile::Tile.java - one map square's full render state (which flavor of
-// floor/wall/decoration/ground-item occupies it, plus up to 5 interactive objects). The
-// polymorphic Animable/Linkable base and the interactive-object slots are placeholders for the
-// same reason as scene_object.rs's own renderable fields - nothing populates a real scene graph
-// yet (WorldController/Region are out of scope, see AGENTS.md).
 #[derive(Clone)]
 pub struct Tile {
     pub z: i32,
     pub x: i32,
     pub y: i32,
-    // Java's anInt1310 - the plane this Tile was originally created at, set once in the
-    // constructor and never touched again, unlike `z` (which applyBridgeMode mutates in place
-    // when a tile moves down a plane). Needed because vertexHeights/renderTile's terrain
-    // dispatch are always indexed by the ORIGINAL plane, not wherever the Tile currently lives
-    // in tileArray.
     pub logic_plane: i32,
     pub plain_tile: Option<PlainTile>,
     pub shaped_tile: Option<ShapedTile>,
@@ -400,8 +384,6 @@ impl Tile {
     }
 }
 
-// Port of TiledUtils.java - pure rotation math for remapping an object's/map-chunk's position
-// within an 8x8 landscape chunk under one of the 4 cardinal map rotations.
 pub fn get_rotated_landscape_chunk_x(
     rotation: i32,
     object_size_y: i32,
