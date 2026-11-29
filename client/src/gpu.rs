@@ -125,8 +125,8 @@ pub(crate) fn world_projection(view: CameraView, width: f32, height: f32, far: f
     let sx = 1024.0 / width;
     let sy = 1024.0 / height;
     let near = 50.0f32;
-    let a = far / (far - near);
-    let b = -far * near / (far - near);
+    let a = near / (near - far);
+    let b = far * near / (far - near);
 
     let dot = |r: [f32; 3]| -> f32 {
         r[0] * view.origin[0] + r[1] * view.origin[1] + r[2] * view.origin[2]
@@ -185,7 +185,7 @@ pub(crate) fn viewport_depth_attachment(
     wgpu::RenderPassDepthStencilAttachment {
         view,
         depth_ops: Some(wgpu::Operations {
-            load: wgpu::LoadOp::Clear(1.0),
+            load: wgpu::LoadOp::Clear(0.0),
             store: wgpu::StoreOp::Store,
         }),
         stencil_ops: None,
@@ -289,7 +289,7 @@ pub(crate) fn viewport_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: VIEWPORT_DEPTH_FORMAT,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
@@ -1218,6 +1218,22 @@ mod offscreen_test {
         assert_eq!(
             a, b,
             "submission order changed the result, so depth testing is not resolving occlusion"
+        );
+
+        let mut rasterizer = crate::rasterizer::Rasterizer::new(false);
+        rasterizer.calculate_palette(0.8);
+        let expected = rasterizer.hsl_to_rgb[near_hsl as usize];
+        let expected = (
+            ((expected >> 16) & 0xff) as i32,
+            ((expected >> 8) & 0xff) as i32,
+            (expected & 0xff) as i32,
+        );
+        let got = (a.0 as i32, a.1 as i32, a.2 as i32);
+        assert!(
+            (got.0 - expected.0).abs() <= 2
+                && (got.1 - expected.1).abs() <= 2
+                && (got.2 - expected.2).abs() <= 2,
+            "the far surface won the depth test, so the depth direction is inverted: got {got:?} expected {expected:?}"
         );
     }
 
