@@ -816,7 +816,7 @@ pub struct WorldController {
     map_size_z: i32,
     map_size_x: i32,
     map_size_y: i32,
-    tile_array: Vec<Option<Tile>>,
+    tile_array: Vec<Option<Box<Tile>>>,
     an_int_array_array_array_445: Vec<i32>,
     an_int_448: i32,
     interactive_object_cache: Vec<SharedEntity>,
@@ -869,6 +869,9 @@ pub struct WorldController {
     cursor_y: i32,
     pick_resource_ids: Vec<i32>,
 }
+
+
+
 
 
 impl WorldController {
@@ -942,14 +945,14 @@ impl WorldController {
         ((z * self.map_size_x * self.map_size_y) + (x * self.map_size_y) + y) as usize
     }
 
-    fn tile_at(&self, z: i32, x: i32, y: i32) -> &Option<Tile> {
+    fn tile_at(&self, z: i32, x: i32, y: i32) -> &Option<Box<Tile>> {
         &self.tile_array[self.idx(z, x, y)]
     }
 
     fn ensure_tile(&mut self, z: i32, x: i32, y: i32) {
         let i = self.idx(z, x, y);
         if self.tile_array[i].is_none() {
-            self.tile_array[i] = Some(Tile::new(z, x, y));
+            self.tile_array[i] = Some(Box::new(Tile::new(z, x, y)));
         }
     }
 
@@ -1210,7 +1213,7 @@ impl WorldController {
         }
         self.ensure_tile(0, x, y);
         let i0 = self.idx(0, x, y);
-        self.tile_array[i0].as_mut().unwrap().tile_below = tile.map(Box::new);
+        self.tile_array[i0].as_mut().unwrap().tile_below = tile;
         let i3 = self.idx(3, x, y);
         self.tile_array[i3] = None;
     }
@@ -2907,7 +2910,7 @@ impl WorldController {
             self.ensure_tile(z, x, y);
         }
         let dest = self.idx(plane, x, y);
-        self.tile_array[dest].as_mut().unwrap().shaped_tile = Some(tile);
+        self.tile_array[dest].as_mut().unwrap().shaped_tile = Some(std::rc::Rc::new(tile));
     }
 
     pub fn set_height_level(&mut self, z: i32) {

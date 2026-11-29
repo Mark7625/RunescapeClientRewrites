@@ -334,7 +334,7 @@ pub struct Tile {
     pub y: i32,
     pub logic_plane: i32,
     pub plain_tile: Option<PlainTile>,
-    pub shaped_tile: Option<ShapedTile>,
+    pub shaped_tile: Option<std::rc::Rc<ShapedTile>>,
     pub wall: Option<Wall>,
     pub wall_decoration: Option<WallDecoration>,
     pub ground_decoration: Option<GroundDecoration>,
