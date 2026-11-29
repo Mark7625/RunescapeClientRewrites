@@ -124,14 +124,8 @@ mod triangle_fill_test {
         use std::fs::OpenOptions;
 
         let cache_dir = std::path::Path::new("cache");
-        let data_file = OpenOptions::new()
-            .read(true)
-            .open(cache_dir.join("main_file_cache.dat"))
-            .unwrap();
-        let index_file = OpenOptions::new()
-            .read(true)
-            .open(cache_dir.join("main_file_cache.idx0"))
-            .unwrap();
+        let data_file = crate::cache::cache_file::open(cache_dir, "main_file_cache.dat").unwrap();
+        let index_file = crate::cache::cache_file::open(cache_dir, "main_file_cache.idx0").unwrap();
         let mut config_cache = FileCache::new(data_file, index_file, 1);
         let textures_data = config_cache
             .decompress(6)

@@ -192,7 +192,7 @@ pub struct GameScreen {
     move_item_slot_start: i32,
     last_mouse_x: i32,
     last_mouse_y: i32,
-    drag_start_instant: std::time::Instant,
+    drag_start_instant: crate::platform::Instant,
     move_item_slot_end: i32,
     last_active_inventory_interface: i32,
     bank_insert_mode: i32,
@@ -353,7 +353,7 @@ impl GameScreen {
             move_item_slot_start: 0,
             last_mouse_x: 0,
             last_mouse_y: 0,
-            drag_start_instant: std::time::Instant::now(),
+            drag_start_instant: crate::platform::Instant::now(),
             move_item_slot_end: 0,
             last_active_inventory_interface: -1,
             bank_insert_mode: 0,
@@ -6794,7 +6794,7 @@ impl GameScreen {
         if !rs_interface.item_swappable && !rs_interface.item_deletes_dragged {
             return false;
         }
-        self.drag_start_instant = std::time::Instant::now();
+        self.drag_start_instant = crate::platform::Instant::now();
         self.move_item_interface_id = interface_id;
         self.move_item_slot_start = slot;
         self.active_interface_type = 2;
@@ -7281,15 +7281,10 @@ fn ease_toward(current: &mut i32, target: i32, speed: i32, progress: i32) {
 }
 
 fn open_title_cache(cache_dir: &Path) -> FileCache {
-    use std::fs::OpenOptions;
-    let data_file = OpenOptions::new()
-        .read(true)
-        .open(cache_dir.join("main_file_cache.dat"))
-        .expect("cache dat missing");
-    let index_file = OpenOptions::new()
-        .read(true)
-        .open(cache_dir.join("main_file_cache.idx0"))
-        .expect("cache idx0 missing");
+    let data_file =
+        crate::cache::cache_file::open(cache_dir, "main_file_cache.dat").expect("cache dat missing");
+    let index_file =
+        crate::cache::cache_file::open(cache_dir, "main_file_cache.idx0").expect("cache idx0 missing");
     FileCache::new(data_file, index_file, 1)
 }
 
@@ -7329,7 +7324,7 @@ fn fetch_map_blocks(cache_dir: &Path, blocks: &[MapBlock]) -> Vec<MapBlockData> 
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<MapBlockData>> = Mutex::new(vec![(None, None); blocks.len()]);
 
-    std::thread::scope(|scope| {
+    crate::platform::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| {
                 let mut cache = open_map_cache(cache_dir);
@@ -7351,27 +7346,17 @@ fn fetch_map_blocks(cache_dir: &Path, blocks: &[MapBlock]) -> Vec<MapBlockData> 
 }
 
 fn open_map_cache(cache_dir: &Path) -> FileCache {
-    use std::fs::OpenOptions;
-    let data_file = OpenOptions::new()
-        .read(true)
-        .open(cache_dir.join("main_file_cache.dat"))
-        .expect("cache dat missing");
-    let index_file = OpenOptions::new()
-        .read(true)
-        .open(cache_dir.join("main_file_cache.idx4"))
+    let data_file =
+        crate::cache::cache_file::open(cache_dir, "main_file_cache.dat").expect("cache dat missing");
+    let index_file = crate::cache::cache_file::open(cache_dir, "main_file_cache.idx4")
         .expect("cache idx4 missing");
     FileCache::new(data_file, index_file, 5)
 }
 
 fn open_midi_cache(cache_dir: &Path) -> FileCache {
-    use std::fs::OpenOptions;
-    let data_file = OpenOptions::new()
-        .read(true)
-        .open(cache_dir.join("main_file_cache.dat"))
-        .expect("cache dat missing");
-    let index_file = OpenOptions::new()
-        .read(true)
-        .open(cache_dir.join("main_file_cache.idx3"))
+    let data_file =
+        crate::cache::cache_file::open(cache_dir, "main_file_cache.dat").expect("cache dat missing");
+    let index_file = crate::cache::cache_file::open(cache_dir, "main_file_cache.idx3")
         .expect("cache idx3 missing");
     FileCache::new(data_file, index_file, 4)
 }

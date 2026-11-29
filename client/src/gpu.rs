@@ -164,7 +164,30 @@ pub(crate) fn world_projection(view: CameraView, width: f32, height: f32, far: f
     ]
 }
 
-pub(crate) const VIEWPORT_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+// The client's pixels are 0xAARRGGBB, which is a Bgra8Unorm texel read back out little-endian -
+// so the desktop uploads them as they are. WebGL2 has no BGRA format at all, so the web build
+// uses Rgba8Unorm and puts the channels in that order on the way out (see frame_pixel).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+pub(crate) const VIEWPORT_TARGET_FORMAT: wgpu::TextureFormat = FRAME_FORMAT;
+
+// One of the client's pixels, in whatever channel order this build's frame format wants, with
+// `alpha` already in place.
+#[inline]
+fn frame_pixel(pixel: i32, alpha: u32) -> u32 {
+    let pixel = pixel as u32;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        (pixel & 0x00ff_ffff) | alpha
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        ((pixel & 0xff) << 16) | (pixel & 0xff00) | ((pixel >> 16) & 0xff) | alpha
+    }
+}
 
 // Mirrors the Viewport struct in viewport.wgsl; the shader reads the matrix, the palette
 // brightness and the extended-renderer settings out of this one buffer.
@@ -606,8 +629,11 @@ pub(crate) fn viewport_pipeline(
 }
 
 impl GpuPresenter {
+    // Async because the browser's answer to "give me an adapter" arrives on a later turn of the
+    // event loop and there is no thread to park in the meantime. The desktop caller blocks on
+    // it; see main::gpu_presenter.
     #[allow(clippy::too_many_arguments)]
-    pub fn try_with_backends(
+    pub async fn try_with_backends(
         window: Arc<Window>,
         width: u32,
         height: u32,
@@ -625,24 +651,54 @@ impl GpuPresenter {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let surface = instance.create_surface(window).ok()?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .ok()?;
+        let surface = match instance.create_surface(window) {
+            Ok(surface) => surface,
+            Err(error) => {
+                crate::platform::log(&format!("[gpu] no surface on {backends:?}: {error}"));
+                return None;
+            }
+        };
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await;
+        let adapter = match adapter {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                crate::platform::log(&format!("[gpu] no adapter on {backends:?}: {error}"));
+                return None;
+            }
+        };
         let adapter_info = adapter.get_info();
         // Without this the sample counts a format reports are the ones WebGPU guarantees (1 and
         // 4), so MSAA x2/x8/x16 would be refused even where the adapter supports them.
         let required_features = adapter.features()
             & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features,
-            ..Default::default()
-        }))
-        .ok()?;
+        // WebGL2 cannot meet the limits WebGPU asks for as a matter of course, so the web build
+        // asks for the downlevel set instead, raised to whatever this adapter does offer.
+        let required_limits = if cfg!(target_arch = "wasm32") {
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
+        } else {
+            wgpu::Limits::default()
+        };
+        let device = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features,
+                required_limits,
+                ..Default::default()
+            })
+            .await;
+        let (device, queue) = match device {
+            Ok(pair) => pair,
+            Err(error) => {
+                crate::platform::log(&format!("[gpu] no device on {backends:?}: {error}"));
+                return None;
+            }
+        };
         let format_flags = adapter
             .get_texture_format_features(VIEWPORT_TARGET_FORMAT)
             .flags;
@@ -759,7 +815,7 @@ impl GpuPresenter {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8Unorm,
+            format: FRAME_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -783,7 +839,7 @@ impl GpuPresenter {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8Unorm,
+            format: FRAME_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
@@ -909,7 +965,7 @@ impl GpuPresenter {
         let width = self.width as usize;
         if !key_viewport_hole {
             for (dst, &src) in self.upload_scratch.iter_mut().zip(pixels.iter()) {
-                *dst = (src as u32 & 0x00FF_FFFF) | 0xFF00_0000;
+                *dst = frame_pixel(src, 0xFF00_0000);
             }
         } else {
             for y in 0..self.height {
@@ -918,7 +974,7 @@ impl GpuPresenter {
                 let src_row = &pixels[start..start + width];
                 if y < vy || y >= vy + vh {
                     for (dst, &src) in dst_row.iter_mut().zip(src_row.iter()) {
-                        *dst = (src as u32 & 0x00FF_FFFF) | 0xFF00_0000;
+                        *dst = frame_pixel(src, 0xFF00_0000);
                     }
                     continue;
                 }
@@ -927,7 +983,7 @@ impl GpuPresenter {
                 for (x, (dst, &src)) in dst_row.iter_mut().zip(src_row.iter()).enumerate() {
                     let hole =
                         x >= hole_start && x < hole_end && src & GPU_VIEWPORT_UNDRAWN != 0;
-                    *dst = (src as u32 & 0x00FF_FFFF) | if hole { 0 } else { 0xFF00_0000 };
+                    *dst = frame_pixel(src, if hole { 0 } else { 0xFF00_0000 });
                 }
             }
         }

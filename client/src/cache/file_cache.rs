@@ -1,16 +1,15 @@
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::thread;
-use std::time::Duration;
+
+use super::CacheFile;
 
 pub struct FileCache {
-    data_file: File,
-    index_file: File,
+    data_file: CacheFile,
+    index_file: CacheFile,
     store_id: i32,
 }
 
 impl FileCache {
-    pub fn new(data_file: File, index_file: File, store_id: i32) -> Self {
+    pub fn new(data_file: CacheFile, index_file: CacheFile, store_id: i32) -> Self {
         FileCache {
             data_file,
             index_file,
@@ -33,7 +32,7 @@ impl FileCache {
             return None;
         }
 
-        let data_len = self.data_file.metadata().ok()?.len() as i64;
+        let data_len = self.data_file.len()? as i64;
         if sector <= 0 || sector as i64 > data_len / 520 {
             return None;
         }
@@ -71,7 +70,7 @@ impl FileCache {
                 return None;
             }
 
-            let data_len = self.data_file.metadata().ok()?.len() as i64;
+            let data_len = self.data_file.len()? as i64;
             if decompressed_sector < 0 || decompressed_sector as i64 > data_len / 520 {
                 return None;
             }
@@ -106,7 +105,7 @@ impl FileCache {
                 return false;
             }
             let sector = ((buffer[3] as i32) << 16) + ((buffer[4] as i32) << 8) + buffer[5] as i32;
-            let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else {
+            let Some(data_len) = self.data_file.len().map(|len| len as i64) else {
                 return false;
             };
             if sector <= 0 || sector as i64 > data_len / 520 {
@@ -114,7 +113,7 @@ impl FileCache {
             }
             sector
         } else {
-            let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else {
+            let Some(data_len) = self.data_file.len().map(|len| len as i64) else {
                 return false;
             };
             let mut sector = ((data_len + 519) / 520) as i32;
@@ -153,7 +152,7 @@ impl FileCache {
                     {
                         return false;
                     }
-                    let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else {
+                    let Some(data_len) = self.data_file.len().map(|len| len as i64) else {
                         return false;
                     };
                     if decompressed_sector < 0 || decompressed_sector as i64 > data_len / 520 {
@@ -164,7 +163,7 @@ impl FileCache {
 
             if decompressed_sector == 0 {
                 exists = false;
-                let Ok(data_len) = self.data_file.metadata().map(|m| m.len() as i64) else {
+                let Some(data_len) = self.data_file.len().map(|len| len as i64) else {
                     return false;
                 };
                 decompressed_sector = ((data_len + 519) / 520) as i32;
@@ -212,11 +211,14 @@ impl FileCache {
     }
 }
 
-fn seek(file: &mut File, mut position: i64) {
+fn seek(file: &mut CacheFile, mut position: i64) {
     if position < 0 || position > 0x3c00000 {
-        println!("Badseek - pos:{}", position);
+        crate::platform::log(&format!("Badseek - pos:{position}"));
         position = 0x3c00000;
-        thread::sleep(Duration::from_millis(1000));
+        // The original sleeps a second here to make the misread obvious. Only a thread with a
+        // stack of its own may sleep, which the browser's is not.
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::sleep(std::time::Duration::from_millis(1000));
     }
     let _ = file.seek(SeekFrom::Start(position as u64));
 }

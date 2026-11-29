@@ -134,13 +134,21 @@ fn with_fog(colour: vec3<f32>, amount: f32) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    // Sampled before anything branches on the texture id, and from a layer clamped into range
+    // for the untextured case. textureSample works out which mip to read from the rate the uv
+    // changes between neighbouring pixels, which it can only do where every pixel in the group
+    // reaches it - so WGSL only allows it from uniform control flow, and the texture id is not
+    // uniform across a draw. Chrome enforces that; naga lets it pass, so the desktop and WebGL
+    // builds were happy with a version WebGPU refused to compile at all.
+    let layer = max(in.texture_id, 0);
+    // The keyed-out texels are flagged by a zero alpha in mip 0 rather than being tested for
+    // black here, so that mipmapped and filtered samples can't blend the key into the edges.
+    let keyed = textureSampleLevel(textures, texture_sampler, in.uv, layer, 0.0);
+    let texel = textureSample(textures, texture_sampler, in.uv, layer);
+
     if (in.texture_id < 0) {
         return with_fog(in.color.rgb, in.fog_amount);
     }
-    // The keyed-out texels are flagged by a zero alpha in mip 0 rather than being tested for
-    // black here, so that mipmapped and filtered samples can't blend the key into the edges.
-    let keyed = textureSampleLevel(textures, texture_sampler, in.uv, in.texture_id, 0.0);
-    let texel = textureSample(textures, texture_sampler, in.uv, in.texture_id);
     if (keyed.a < 0.5) {
         discard;
     }

@@ -1,8 +1,9 @@
-use std::io::{Read, Write};
-use std::net::TcpStream;
+#[cfg(target_arch = "wasm32")]
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
+
+use crate::platform::Socket;
 
 use crate::cache::buffer::Buffer;
 use crate::mouse_detection::MouseDetection;
@@ -17,13 +18,16 @@ pub struct Session {
     pub flagged: bool,
     pub world: Arc<Mutex<World>>,
     connected: Arc<AtomicBool>,
-    writer: Mutex<(TcpStream, IsaacRng)>,
+    writer: Mutex<(Socket, IsaacRng)>,
     ticks_since_packet: AtomicI32,
+    // Web only: the desktop's packet reader owns its own thread and its own state.
+    #[cfg(target_arch = "wasm32")]
+    reader: RefCell<PacketReader>,
 }
 
 impl Session {
     pub fn new(
-        stream: TcpStream,
+        stream: Socket,
         encryptor: IsaacRng,
         decryptor: IsaacRng,
         rights: i32,
@@ -43,18 +47,55 @@ impl Session {
 
         let reader_stream = stream
             .try_clone()
-            .expect("failed to clone socket for the packet-reader thread");
+            .expect("failed to clone the socket for the packet reader");
         let reader_world = world.clone();
         let reader_connected = connected.clone();
-        thread::spawn(move || read_loop(reader_stream, decryptor, reader_world, reader_connected));
 
-        Session {
-            rights,
-            flagged,
-            world,
-            connected,
-            writer: Mutex::new((stream, encryptor)),
-            ticks_since_packet: AtomicI32::new(0),
+        // A thread of its own, blocking on the socket the way the original client's does.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::thread::spawn(move || {
+                read_loop(reader_stream, decryptor, reader_world, reader_connected)
+            });
+            Session {
+                rights,
+                flagged,
+                world,
+                connected,
+                writer: Mutex::new((stream, encryptor)),
+                ticks_since_packet: AtomicI32::new(0),
+                #[cfg(target_arch = "wasm32")]
+                reader: RefCell::new(PacketReader::new(reader_stream, decryptor)),
+            }
+        }
+        // No thread to give it, so the packets are taken a frame at a time instead; see
+        // Session::pump, which the client calls once per frame.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (&reader_world, &reader_connected);
+            Session {
+                rights,
+                flagged,
+                world,
+                connected,
+                writer: Mutex::new((stream, encryptor)),
+                ticks_since_packet: AtomicI32::new(0),
+                reader: RefCell::new(PacketReader::new(reader_stream, decryptor)),
+            }
+        }
+    }
+
+    // Web only: takes whatever the bridge has delivered since the last frame and hands the
+    // packets in it to the same dispatch the desktop's reader thread uses. Returns with the
+    // leftovers buffered the moment there isn't a whole packet left.
+    #[cfg(target_arch = "wasm32")]
+    pub fn pump(&self) {
+        if !self.is_connected() {
+            return;
+        }
+        let mut reader = self.reader.borrow_mut();
+        if !reader.pump(&self.world) {
+            self.connected.store(false, Ordering::Relaxed);
         }
     }
 
@@ -294,33 +335,133 @@ impl Session {
     }
 }
 
+// Web only: the desktop's reader keeps its place in the stream on its own stack, parked in a
+// blocking read. With no thread to park, that place has to be kept somewhere, which is here.
+#[cfg(target_arch = "wasm32")]
+pub struct PacketReader {
+    stream: Socket,
+    decryptor: IsaacRng,
+    pending: std::collections::VecDeque<u8>,
+    scratch: Vec<u8>,
+    // Where the reader had got to when the bytes ran out. The cipher advances exactly once per
+    // packet, when its first byte is taken, so what it decoded has to be kept until the rest of
+    // the packet turns up.
+    opcode: Option<i32>,
+    length: Option<i32>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl PacketReader {
+    fn new(stream: Socket, decryptor: IsaacRng) -> Self {
+        PacketReader {
+            stream,
+            decryptor,
+            pending: std::collections::VecDeque::new(),
+            scratch: vec![0u8; 8192],
+            opcode: None,
+            length: None,
+        }
+    }
+
+    // False once the connection is finished with, for whatever reason.
+    fn pump(&mut self, world: &Arc<Mutex<World>>) -> bool {
+        loop {
+            match self.stream.read_available(&mut self.scratch) {
+                Ok(0) => break,
+                Ok(read) => self.pending.extend(&self.scratch[..read]),
+                Err(_) => return false,
+            }
+        }
+
+        loop {
+            // The opcode, which is also what says how long the rest of the packet is.
+            let opcode = match self.opcode {
+                Some(opcode) => opcode,
+                None => {
+                    let Some(first) = self.pending.pop_front() else {
+                        return true;
+                    };
+                    let opcode = ((first as i32).wrapping_sub(self.decryptor.value())) & 0xff;
+                    self.opcode = Some(opcode);
+                    opcode
+                }
+            };
+            let Some(&table_length) = PACKET_SIZES.get(opcode as usize) else {
+                crate::client_log!("[net] opcode {opcode} out of PACKET_SIZES range, disconnecting");
+                return false;
+            };
+
+            // A packet split across two of the bridge's messages simply waits here for the rest.
+            let length = match self.length {
+                Some(length) => length,
+                None => {
+                    let length = match table_length {
+                        -1 => {
+                            if self.pending.is_empty() {
+                                return true;
+                            }
+                            self.pending.pop_front().unwrap_or(0) as i32
+                        }
+                        -2 => {
+                            if self.pending.len() < 2 {
+                                return true;
+                            }
+                            let high = self.pending.pop_front().unwrap_or(0) as i32;
+                            let low = self.pending.pop_front().unwrap_or(0) as i32;
+                            (high << 8) + low
+                        }
+                        fixed => fixed,
+                    };
+                    self.length = Some(length);
+                    length
+                }
+            };
+            if self.pending.len() < length as usize {
+                return true;
+            }
+
+            let payload: Vec<u8> = self.pending.drain(..length as usize).collect();
+            self.opcode = None;
+            self.length = None;
+            // Opcode 109 is the server logging the client out.
+            if opcode == 109 {
+                return false;
+            }
+            let mut buffer = Buffer::new(&payload);
+            let mut world = world.lock().unwrap();
+            dispatch(opcode, length, &mut buffer, &mut world);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn read_loop(
-    mut stream: TcpStream,
+    mut stream: Socket,
     mut decryptor: IsaacRng,
     world: Arc<Mutex<World>>,
     connected: Arc<AtomicBool>,
 ) {
     loop {
         let mut opcode_byte = [0u8; 1];
-        if stream.read_exact(&mut opcode_byte).is_err() {
+        if crate::platform::block_on(stream.read_exact(&mut opcode_byte)).is_err() {
             break;
         }
         let opcode = ((opcode_byte[0] as i32).wrapping_sub(decryptor.value())) & 0xff;
 
         let Some(&table_length) = PACKET_SIZES.get(opcode as usize) else {
-            eprintln!("[net] opcode {opcode} out of PACKET_SIZES range, disconnecting");
+            crate::client_log!("[net] opcode {opcode} out of PACKET_SIZES range, disconnecting");
             break;
         };
 
         let length = if table_length == -1 {
             let mut len_byte = [0u8; 1];
-            if stream.read_exact(&mut len_byte).is_err() {
+            if crate::platform::block_on(stream.read_exact(&mut len_byte)).is_err() {
                 break;
             }
             len_byte[0] as i32
         } else if table_length == -2 {
             let mut len_bytes = [0u8; 2];
-            if stream.read_exact(&mut len_bytes).is_err() {
+            if crate::platform::block_on(stream.read_exact(&mut len_bytes)).is_err() {
                 break;
             }
             ((len_bytes[0] as i32) << 8) + len_bytes[1] as i32
@@ -329,92 +470,104 @@ fn read_loop(
         };
 
         let mut payload = vec![0u8; length as usize];
-        if !payload.is_empty() && stream.read_exact(&mut payload).is_err() {
+        if !payload.is_empty()
+            && crate::platform::block_on(stream.read_exact(&mut payload)).is_err()
+        {
             break;
         }
 
+        // Opcode 109: server logout - ends this thread's read loop instead of Java's `return false`.
+        if opcode == 109 {
+            break;
+        }
         let mut buffer = Buffer::new(&payload);
         let mut world = world.lock().unwrap();
-        // World::tick is advanced in GameScreen::tick(), not here.
+        dispatch(opcode, length, &mut buffer, &mut world);
+    }
+    connected.store(false, Ordering::Relaxed);
+}
+
+// World::tick is advanced in GameScreen::tick(), not here.
+fn dispatch(opcode: i32, length: i32, buffer: &mut Buffer, world: &mut World) {
+    {
         match opcode {
             81 => {
-                world.update_players(length, &mut buffer);
+                world.update_players(length, buffer);
             }
-            65 => world.update_npcs(length, &mut buffer),
-            71 => world.set_tab_interface(&mut buffer),
-            99 => world.set_minimap_state(&mut buffer),
-            4 => world.add_stationary_graphic(&mut buffer),
-            117 => world.add_projectile(&mut buffer),
-            151 => world.add_object(&mut buffer),
-            101 => world.remove_object(&mut buffer),
-            147 => world.set_modified_appearance(&mut buffer),
-            84 => world.set_ground_item_count(&mut buffer),
-            44 => world.add_ground_item(&mut buffer),
-            215 => world.add_ground_item_dropped(&mut buffer),
-            156 => world.remove_ground_item(&mut buffer),
-            254 => world.set_hint_icon(&mut buffer),
-            50 => world.update_friend(&mut buffer),
-            142 => world.open_overlay_interface(&mut buffer),
-            164 => world.open_chatbox_interface(&mut buffer),
-            208 => world.set_walkable_interface(&mut buffer),
-            218 => world.set_dialog(&mut buffer),
-            248 => world.open_interface(&mut buffer),
-            97 => world.open_viewport_interface(&mut buffer),
+            65 => world.update_npcs(length, buffer),
+            71 => world.set_tab_interface(buffer),
+            99 => world.set_minimap_state(buffer),
+            4 => world.add_stationary_graphic(buffer),
+            117 => world.add_projectile(buffer),
+            151 => world.add_object(buffer),
+            101 => world.remove_object(buffer),
+            147 => world.set_modified_appearance(buffer),
+            84 => world.set_ground_item_count(buffer),
+            44 => world.add_ground_item(buffer),
+            215 => world.add_ground_item_dropped(buffer),
+            156 => world.remove_ground_item(buffer),
+            254 => world.set_hint_icon(buffer),
+            50 => world.update_friend(buffer),
+            142 => world.open_overlay_interface(buffer),
+            164 => world.open_chatbox_interface(buffer),
+            208 => world.set_walkable_interface(buffer),
+            218 => world.set_dialog(buffer),
+            248 => world.open_interface(buffer),
+            97 => world.open_viewport_interface(buffer),
             219 => world.close_all_interfaces(),
-            106 => world.set_current_tab(&mut buffer),
-            24 => world.set_flashing_sidebar(&mut buffer),
-            126 => world.set_interface_text(&mut buffer),
-            79 => world.set_interface_scroll(&mut buffer),
-            171 => world.set_interface_hover_only(&mut buffer),
-            122 => world.set_interface_colour(&mut buffer),
-            8 => world.set_interface_model(&mut buffer),
-            75 => world.set_interface_secondary_model(&mut buffer),
-            230 => world.set_interface_model_transform(&mut buffer),
-            200 => world.set_interface_animation(&mut buffer),
-            246 => world.set_interface_item_model(&mut buffer),
-            53 => world.set_interface_items(&mut buffer),
-            34 => world.update_interface_items(&mut buffer, length),
-            73 => world.set_region(&mut buffer),
-            241 => world.set_construct_map(&mut buffer),
+            106 => world.set_current_tab(buffer),
+            24 => world.set_flashing_sidebar(buffer),
+            126 => world.set_interface_text(buffer),
+            79 => world.set_interface_scroll(buffer),
+            171 => world.set_interface_hover_only(buffer),
+            122 => world.set_interface_colour(buffer),
+            8 => world.set_interface_model(buffer),
+            75 => world.set_interface_secondary_model(buffer),
+            230 => world.set_interface_model_transform(buffer),
+            200 => world.set_interface_animation(buffer),
+            246 => world.set_interface_item_model(buffer),
+            53 => world.set_interface_items(buffer),
+            34 => world.update_interface_items(buffer, length),
+            73 => world.set_region(buffer),
+            241 => world.set_construct_map(buffer),
             1 => world.reset_animations(),
             27 => world.open_amount_input_dialog(),
-            35 => world.set_camera_shake(&mut buffer),
-            36 => world.set_interface_config_byte(&mut buffer),
-            60 => world.parse_batch_packet(&mut buffer, length),
-            61 => world.set_multicombat_zone(&mut buffer),
-            64 => world.clear_region_ground_items(&mut buffer),
+            35 => world.set_camera_shake(buffer),
+            36 => world.set_interface_config_byte(buffer),
+            60 => world.parse_batch_packet(buffer, length),
+            61 => world.set_multicombat_zone(buffer),
+            64 => world.clear_region_ground_items(buffer),
             68 => world.reset_interface_defaults(),
-            70 => world.reposition_interface(&mut buffer),
-            72 => world.clear_interface_inventory_slots(&mut buffer),
-            74 => world.change_music_track(&mut buffer),
+            70 => world.reposition_interface(buffer),
+            72 => world.clear_interface_inventory_slots(buffer),
+            74 => world.change_music_track(buffer),
             78 => world.cancel_walk_destination(),
-            85 => world.set_player_local_position(&mut buffer),
-            87 => world.set_interface_config_int(&mut buffer),
-            104 => world.set_player_action_text(&mut buffer),
-            105 => world.add_track_effect(&mut buffer),
+            85 => world.set_player_local_position(buffer),
+            87 => world.set_interface_config_int(buffer),
+            104 => world.set_player_action_text(buffer),
+            105 => world.add_track_effect(buffer),
             107 => world.end_cutscene(),
-            // Opcode 109: server logout - ends this thread's read loop instead of Java's `return false`.
-            109 => break,
-            110 => world.update_run_energy(&mut buffer),
-            114 => world.set_system_update_timer(&mut buffer),
-            121 => world.queue_music_track(&mut buffer),
-            134 => world.update_skill(&mut buffer),
-            160 => world.animate_object(&mut buffer),
-            166 => world.set_cutscene_camera_position(&mut buffer),
-            174 => world.add_sound_effect(&mut buffer),
-            176 => world.set_recovery_status(&mut buffer),
-            177 => world.set_cutscene_camera_rotation(&mut buffer),
-            185 => world.set_self_appearance_model(&mut buffer),
+            // Opcode 109 is the server logging the client out, and is handled by whichever
+            // reader got here rather than by a packet handler.
+            110 => world.update_run_energy(buffer),
+            114 => world.set_system_update_timer(buffer),
+            121 => world.queue_music_track(buffer),
+            134 => world.update_skill(buffer),
+            160 => world.animate_object(buffer),
+            166 => world.set_cutscene_camera_position(buffer),
+            174 => world.add_sound_effect(buffer),
+            176 => world.set_recovery_status(buffer),
+            177 => world.set_cutscene_camera_rotation(buffer),
+            185 => world.set_self_appearance_model(buffer),
             187 => world.open_name_input_dialog(),
-            196 => world.add_private_chat_message(&mut buffer, length),
-            206 => world.set_chat_privacy_settings(&mut buffer),
-            214 => world.load_ignore_list(&mut buffer, length),
-            221 => world.set_friend_list_status(&mut buffer),
-            240 => world.update_weight(&mut buffer),
-            249 => world.set_membership_status(&mut buffer),
-            253 => world.add_public_chat_message(&mut buffer),
+            196 => world.add_private_chat_message(buffer, length),
+            206 => world.set_chat_privacy_settings(buffer),
+            214 => world.load_ignore_list(buffer, length),
+            221 => world.set_friend_list_status(buffer),
+            240 => world.update_weight(buffer),
+            249 => world.set_membership_status(buffer),
+            253 => world.add_public_chat_message(buffer),
             _ => {}
         }
     }
-    connected.store(false, Ordering::Relaxed);
 }

@@ -1,6 +1,6 @@
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::time::Duration;
+
+use crate::platform::Socket;
 
 use super::isaac::IsaacRng;
 use super::out_buffer::OutBuffer;
@@ -76,7 +76,7 @@ fn response_message(code: i32) -> Option<LoginOutcome> {
 // `reconnect` matches Java's Client.login(..., recoveredConnection) - only changes the login
 // block's leading opcode byte (18 instead of 16); this port always passes false today.
 #[allow(clippy::too_many_arguments)]
-pub fn login_with_mode(
+pub async fn login_with_mode(
     host: &str,
     port: u16,
     username: &str,
@@ -101,14 +101,16 @@ pub fn login_with_mode(
         uid,
         item_definition_index,
         rs_interfaces,
-    ) {
+    )
+    .await
+    {
         Ok(outcome) => outcome,
         Err(_) => failed("", "Error connecting to server."),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn login_inner(
+async fn login_inner(
     host: &str,
     port: u16,
     username: &str,
@@ -124,21 +126,19 @@ fn login_inner(
     let mut initial_response_failures = 0;
 
     loop {
-        let mut stream = TcpStream::connect((host, port))?;
-        stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let mut stream = Socket::connect(host, port).await?;
 
         let name_hash = ((name_to_long(username) >> 16) & 31) as i32;
         stream.write_all(&[14u8, name_hash as u8])?;
 
         let mut header = [0u8; 9];
-        stream.read_exact(&mut header)?;
+        stream.read_exact(&mut header).await?;
         let initial_response_code = header[8] as i32;
 
         let mut response_code = initial_response_code;
         if response_code == 0 {
             let mut session_key_bytes = [0u8; 8];
-            stream.read_exact(&mut session_key_bytes)?;
+            stream.read_exact(&mut session_key_bytes).await?;
             let server_session_key = i64::from_be_bytes(session_key_bytes);
 
             let seed = [
@@ -179,16 +179,16 @@ fn login_inner(
             stream.write_all(&login_packet.buffer[0..login_packet.position])?;
 
             let mut code_byte = [0u8; 1];
-            stream.read_exact(&mut code_byte)?;
+            stream.read_exact(&mut code_byte).await?;
             response_code = code_byte[0] as i32;
 
             if response_code == 1 {
-                std::thread::sleep(Duration::from_secs(2));
+                crate::platform::sleep(Duration::from_secs(2)).await;
                 continue;
             }
             if response_code == 2 || response_code == 15 {
                 let mut rest = [0u8; 2];
-                stream.read_exact(&mut rest)?;
+                stream.read_exact(&mut rest).await?;
                 let rights = rest[0] as i32;
                 let flagged = rest[1] == 1;
                 return Ok(LoginOutcome::Success(Session::new(
@@ -205,8 +205,8 @@ fn login_inner(
             }
             if response_code == 21 {
                 let mut count_byte = [0u8; 1];
-                stream.read_exact(&mut count_byte)?;
-                std::thread::sleep(Duration::from_secs(count_byte[0] as u64));
+                stream.read_exact(&mut count_byte).await?;
+                crate::platform::sleep(Duration::from_secs(count_byte[0] as u64)).await;
                 continue;
             }
         }
@@ -214,7 +214,7 @@ fn login_inner(
         if response_code == -1 {
             if initial_response_code == 0 && initial_response_failures < 2 {
                 initial_response_failures += 1;
-                std::thread::sleep(Duration::from_secs(2));
+                crate::platform::sleep(Duration::from_secs(2)).await;
                 continue;
             }
             return Ok(if initial_response_code == 0 {
@@ -261,7 +261,7 @@ mod login_integration_test {
             tlds: Vec::new(),
             tld_types: Vec::new(),
         };
-        match login_with_mode(
+        match crate::platform::block_on(login_with_mode(
             "127.0.0.1",
             43594,
             "rusttestuser",
@@ -278,7 +278,7 @@ mod login_integration_test {
                 members_world: true,
             },
             Vec::new(),
-        ) {
+        )) {
             LoginOutcome::Success(session) => {
                 println!(
                     "login ok: rights={} flagged={}",
@@ -332,7 +332,7 @@ mod login_integration_test {
         let animation_sequences = assets.animation_sequences.clone();
         let rs_interfaces = std::mem::take(&mut assets.rs_interfaces);
 
-        match login_with_mode(
+        match crate::platform::block_on(login_with_mode(
             "127.0.0.1",
             43594,
             "rsscrntest",
@@ -344,7 +344,7 @@ mod login_integration_test {
             assets.uid,
             assets.item_definition_index.clone(),
             rs_interfaces,
-        ) {
+        )) {
             LoginOutcome::Success(session) => {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 let mut game_screen = GameScreen::new(

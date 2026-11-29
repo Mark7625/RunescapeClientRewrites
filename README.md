@@ -8,6 +8,14 @@ Logic and structure are being ported with reference to [Jameskmonger/317refactor
 
 The original decompiled Java client lives in [`reference-java`](reference-java) (run via `reference-java/run.cmd`). A working 317 test server, [dozmus/runesource](https://github.com/dozmus/runesource), is vendored in [`server`](server) so the client has something to log in to.
 
+| Directory | What it is |
+|---|---|
+| [`client`](client) | The client itself. Builds for the desktop and for wasm. |
+| [`bridge`](bridge) | Serves the web client and carries its WebSocket into the game server's TCP port. See [Web client](#web-client). |
+| [`web`](web) | The page the web client is loaded by, and the script that builds it. |
+| [`server`](server) | The vendored test server. |
+| [`reference-java`](reference-java) | The decompiled Java client this is ported from. |
+
 ## Rendering backends
 
 The client picks a renderer at startup, trying each in turn until one works: primary GPU, then secondary GPU, then the software blitter.
@@ -77,6 +85,56 @@ frame time is the real cost and its FPS is not comparable with the other two col
 backend carries the Vulkan device, swapchain and texture arrays, so it holds more memory than
 the software blitter despite drawing faster. All runs used `extended_map_chunks=0` and
 `draw_distance=0`.
+
+## Web client
+
+The same client crate, compiled to wasm and run in a browser. It logs in and plays.
+
+A browser cannot open the raw TCP socket the 317 protocol is spoken over, and it cannot read the
+cache off disk either, so [`bridge`](bridge) stands in for both. It is a small Rust server that
+serves the page, the wasm and the cache over HTTP, and carries a WebSocket byte for byte into a
+TCP connection to the game server. It understands nothing about the protocol: a WebSocket message
+is a chunk of the byte stream and nothing more.
+
+Build it once:
+
+```
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130   # match the wasm-bindgen in client/Cargo.lock
+web/build.sh
+```
+
+Then serve it, with the game server running as usual:
+
+```
+cargo run --manifest-path bridge/Cargo.toml --release
+```
+
+and open <http://localhost:8080>. `--port`, `--game-host`, `--game-port`, `--web-dir` and
+`--cache-dir` all override the defaults.
+
+`web/check.mjs` loads the page in a headless browser, reports what it logged and leaves a
+screenshot, which is how the web build is checked without a person at a keyboard. It will drive
+a login and click into the world too:
+
+```
+node web/check.mjs http://localhost:8080 20 --login myname mypassword --world
+```
+
+### What differs from the desktop build
+
+| | Desktop | Web |
+|---|---|---|
+| Renderer | Vulkan/Metal/DX12, then GL/DX11, then the software blitter | WebGPU where the browser has it, WebGL2 otherwise. No software blitter. |
+| Cache | Read from `client/cache` as the client asks for it | Fetched whole over HTTP before the client starts, 13 MB, held in memory |
+| Asset loading | Decoded across several threads | Decoded on the one thread a browser gives you |
+| Sound | The OS audio device | Web Audio, which a browser only unmutes once the page has been clicked on |
+| Networking | TCP, on a thread of its own that blocks on the socket | A WebSocket to the bridge, read a frame at a time off the client's own loop |
+| Frame pixels | BGRA, uploaded as they are | RGBA, since WebGL2 has no BGRA format |
+
+The F12 overlay works the same on both, bar the renderer list: the browser offers WebGPU and
+WebGL and no software blitter, and switching between them builds a new canvas, because a canvas
+gives out one drawing context and never a second.
 
 ## Disclaimer
 

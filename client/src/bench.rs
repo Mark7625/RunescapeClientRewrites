@@ -1,4 +1,4 @@
-use std::time::Instant;
+use crate::platform::Instant;
 
 pub struct BootTimer {
     start: Instant,
@@ -19,7 +19,7 @@ impl BootTimer {
     pub fn record(&mut self, stage_percent: i32, label: &str) {
         let elapsed_ms = self.start.elapsed().as_millis();
         let memory_kb = working_set_kb();
-        println!("[bench] {label}: {elapsed_ms}ms, {memory_kb}KB working set");
+        crate::client_log!("[bench] {label}: {elapsed_ms}ms, {memory_kb}KB working set");
         self.rows
             .push((stage_percent, label.to_string(), elapsed_ms, memory_kb));
     }
@@ -34,17 +34,17 @@ impl BootTimer {
         }
 
         if let Err(e) = std::fs::create_dir_all("bench-results") {
-            eprintln!("[bench] failed to create bench-results: {e}");
+            crate::client_log!("[bench] failed to create bench-results: {e}");
             return;
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = crate::platform::SystemTime::now()
+            .duration_since(crate::platform::UNIX_EPOCH)
             .unwrap()
             .as_millis();
         let file = format!("bench-results/boot-{now}.csv");
         match std::fs::write(&file, csv) {
-            Ok(()) => println!("[bench] wrote boot timeline to {file}"),
-            Err(e) => eprintln!("[bench] failed to write {file}: {e}"),
+            Ok(()) => crate::client_log!("[bench] wrote boot timeline to {file}"),
+            Err(e) => crate::client_log!("[bench] failed to write {file}: {e}"),
         }
     }
 }
@@ -81,8 +81,8 @@ impl InGameBench {
             csv.push_str(&format!("{i},{ms},{kb}\n"));
         }
         if std::fs::create_dir_all("bench-results").is_ok() {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            let now = crate::platform::SystemTime::now()
+                .duration_since(crate::platform::UNIX_EPOCH)
                 .unwrap()
                 .as_millis();
             let file = format!("bench-results/ingame-{now}.csv");

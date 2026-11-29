@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::platform::{SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 
@@ -493,7 +493,7 @@ impl OnDemandFetcher {
             if let Some(idx) = self.current {
                 self.loop_cycle = 0;
                 if l1 == 0 {
-                    eprintln!("Rej: {l},{j1}");
+                    crate::client_log!("Rej: {l},{j1}");
                     self.requested[idx].buffer = None;
                     if self.requested[idx].incomplete {
                         let item = self.requested.remove(idx);
@@ -764,7 +764,7 @@ pub fn global() -> Option<Arc<Mutex<OnDemandFetcher>>> {
 pub fn fetch_blocking(data_type: i32, id: i32, timeout: std::time::Duration) -> Option<Vec<u8>> {
     let fetcher = global()?;
     fetcher.lock().unwrap().request_with_type(data_type, id);
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = crate::platform::Instant::now() + timeout;
     loop {
         let item = fetcher.lock().unwrap().get_next_node();
         match item {
@@ -775,7 +775,7 @@ pub fn fetch_blocking(data_type: i32, id: i32, timeout: std::time::Duration) -> 
                 }
             }
             None => {
-                if std::time::Instant::now() >= deadline {
+                if crate::platform::Instant::now() >= deadline {
                     return None;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));

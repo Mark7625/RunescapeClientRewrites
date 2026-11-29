@@ -26,7 +26,7 @@ impl JavaRandom {
 
 pub fn rand_f64() -> f64 {
     use std::cell::Cell;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use crate::platform::{SystemTime, UNIX_EPOCH};
 
     thread_local! {
         static SEED: Cell<u64> = Cell::new(

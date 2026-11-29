@@ -53,9 +53,9 @@ impl Minimap {
         minimap_edge_image.trim();
 
         let map_scene_image =
-            parallel_load_until_failure(100, |i| IndexedImage::new(archive_media, "mapscene", i));
+            parallel_load_until_failure(100, |i| IndexedImage::try_new(archive_media, "mapscene", i));
         let map_function_image = parallel_load_until_failure(100, |i| {
-            Sprite::from_archive(archive_media, "mapfunction", i)
+            Sprite::try_from_archive(archive_media, "mapfunction", i)
         });
 
         let random_red = (rand_i32(21)) - 10;

@@ -12,19 +12,36 @@ pub struct Sprite {
     pub max_height: i32,
 }
 
+// See IndexedImage's copy: whether the buffer still holds what is about to be read out of it.
+fn holds(buffer: &Buffer, bytes: usize) -> Option<()> {
+    (buffer.position + bytes <= buffer.data.len()).then_some(())
+}
+
 impl Sprite {
     pub fn from_archive(stream_loader: &Archive, target: &str, archive_id: i32) -> Self {
-        let data = stream_loader
-            .decompress_file(&format!("{target}.dat"))
-            .unwrap();
-        let index_data = stream_loader.decompress_file("index.dat").unwrap();
+        Self::try_from_archive(stream_loader, target, archive_id)
+            .unwrap_or_else(|| panic!("sprite {target}[{archive_id}] is not in the archive"))
+    }
+
+    // See IndexedImage::try_new: running off the end of the archive is how the client counts the
+    // images a name holds, and in a browser that answer has to come back as a value.
+    pub fn try_from_archive(
+        stream_loader: &Archive,
+        target: &str,
+        archive_id: i32,
+    ) -> Option<Self> {
+        let data = stream_loader.decompress_file(&format!("{target}.dat"))?;
+        let index_data = stream_loader.decompress_file("index.dat")?;
         let mut data_stream = Buffer::new(&data);
         let mut index_stream = Buffer::new(&index_data);
+        holds(&data_stream, 2)?;
         index_stream.position = data_stream.get_unsigned_le_short() as usize;
+        holds(&index_stream, 5)?;
         let max_width = index_stream.get_unsigned_le_short();
         let max_height = index_stream.get_unsigned_le_short();
         let length = index_stream.get_unsigned_byte();
         let mut palette = vec![0i32; length as usize];
+        holds(&index_stream, (length.max(1) as usize - 1) * 3)?;
         for p in 0..length - 1 {
             palette[(p + 1) as usize] = index_stream.get_3_bytes();
             if palette[(p + 1) as usize] == 0 {
@@ -33,19 +50,26 @@ impl Sprite {
         }
 
         for _ in 0..archive_id {
+            holds(&index_stream, 7)?;
             index_stream.position += 2;
             let w = index_stream.get_unsigned_le_short();
             let h = index_stream.get_unsigned_le_short();
             data_stream.position += (w * h) as usize;
             index_stream.position += 1;
         }
+        holds(&index_stream, 7)?;
 
         let offset_x = index_stream.get_unsigned_byte();
         let offset_y = index_stream.get_unsigned_byte();
         let width = index_stream.get_unsigned_le_short();
         let height = index_stream.get_unsigned_le_short();
         let img_type = index_stream.get_unsigned_byte();
-        let pixel_count = (width * height) as usize;
+        if width < 0 || height < 0 {
+            return None;
+        }
+        // See IndexedImage: in usize, so a garbage size can't overflow into a plausible one.
+        let pixel_count = width as usize * height as usize;
+        holds(&data_stream, pixel_count)?;
         let mut pixels = vec![0i32; pixel_count];
         if img_type == 0 {
             for p in 0..pixel_count {
@@ -60,7 +84,7 @@ impl Sprite {
             }
         }
 
-        Sprite {
+        Some(Sprite {
             pixels,
             width,
             height,
@@ -68,7 +92,7 @@ impl Sprite {
             offset_y,
             max_width,
             max_height,
-        }
+        })
     }
 
     // Java only catches the decode failure and prints a message; this also resets to a degenerate 0x0 sprite.

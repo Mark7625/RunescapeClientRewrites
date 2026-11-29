@@ -1,4 +1,6 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::platform::Instant;
 
 use super::flame_colours::FlameColours;
 use crate::cache::Archive;
@@ -71,7 +73,7 @@ impl TitleScreen {
             title_button_image,
             title_flame_rune_images,
             (title_flames, title_flames_temp),
-        ) = std::thread::scope(|scope| {
+        ) = crate::platform::scope(|scope| {
             let h_title = scope.spawn(|| {
                 let title_data = archive.decompress_file("title.dat").unwrap();
                 let title_sprite = Sprite::from_jpeg(&title_data);

@@ -4,3 +4,6 @@
 /client/cache
 /client/game_screen_test.png
 /client/gpu_scene_test.png
+/bridge/target
+/client/target
+/web/node_modules

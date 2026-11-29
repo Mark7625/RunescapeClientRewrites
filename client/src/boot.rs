@@ -108,17 +108,10 @@ fn get_uid(cache_dir: &Path) -> i32 {
 }
 
 fn open_cache(cache_dir: &Path, idx_name: &str, store_id: i32) -> FileCache {
-    let dat_path = cache_dir.join("main_file_cache.dat");
-    let idx_path = cache_dir.join(idx_name);
-
-    let data_file: File = OpenOptions::new()
-        .read(true)
-        .open(&dat_path)
-        .unwrap_or_else(|e| panic!("failed to open {}: {}", dat_path.display(), e));
-    let index_file: File = OpenOptions::new()
-        .read(true)
-        .open(&idx_path)
-        .unwrap_or_else(|e| panic!("failed to open {}: {}", idx_path.display(), e));
+    let data_file = crate::cache::cache_file::open(cache_dir, "main_file_cache.dat")
+        .unwrap_or_else(|| panic!("failed to open main_file_cache.dat"));
+    let index_file = crate::cache::cache_file::open(cache_dir, idx_name)
+        .unwrap_or_else(|| panic!("failed to open {idx_name}"));
 
     FileCache::new(data_file, index_file, store_id)
 }
@@ -290,7 +283,7 @@ impl BootSequence {
                     archive_wordenc,
                     archive_sounds,
                     archive_versions,
-                ) = std::thread::scope(|scope| {
+                ) = crate::platform::scope(|scope| {
                     let h_config = scope.spawn(|| {
                         load_archive(
                             &mut open_cache(cache_dir, "main_file_cache.idx0", 1),
@@ -355,7 +348,7 @@ impl BootSequence {
                 // Independent config archive entries, so load them in parallel.
                 let archive_config_ref = &archive_config;
                 let low_memory = self.low_memory;
-                std::thread::scope(|scope| {
+                crate::platform::scope(|scope| {
                     let h_anim =
                         scope.spawn(|| AnimationSequence::unpack_config(archive_config_ref));
                     let h_object = scope
@@ -479,7 +472,7 @@ impl BootSequence {
                 #[allow(clippy::type_complexity)]
                 let (group_a, group_b, group_c, group_d, group_e, group_f, rs_interfaces) =
                     crate::util::with_silent_panics(|| {
-                        std::thread::scope(|scope| {
+                        crate::platform::scope(|scope| {
                             let h_a = scope.spawn(|| {
                                 let inventory_background_image =
                                     IndexedImage::new(archive_media, "invback", 0);
@@ -508,11 +501,11 @@ impl BootSequence {
                             let h_c = scope.spawn(|| {
                                 let hit_mark_image =
                                     crate::util::parallel_load_until_failure(20, |i| {
-                                        Sprite::from_archive(archive_media, "hitmarks", i)
+                                        Sprite::try_from_archive(archive_media, "hitmarks", i)
                                     });
                                 let head_icons =
                                     crate::util::parallel_load_until_failure(20, |i| {
-                                        Sprite::from_archive(archive_media, "headicons", i)
+                                        Sprite::try_from_archive(archive_media, "headicons", i)
                                     });
                                 (hit_mark_image, head_icons)
                             });
@@ -773,7 +766,7 @@ impl BootSequence {
                     .max(1)
                     .min(model_count.max(1));
                 let chunk_size = model_count.div_ceil(workers.max(1)).max(1);
-                let (requested, fetched): (i32, i32) = std::thread::scope(|scope| {
+                let (requested, fetched): (i32, i32) = crate::platform::scope(|scope| {
                     (0..model_count)
                         .step_by(chunk_size)
                         .map(|start| {
@@ -829,7 +822,7 @@ impl BootSequence {
                     .max(1)
                     .min(anim_count.max(1));
                 let chunk_size = anim_count.div_ceil(workers.max(1)).max(1);
-                let fetched_data: Vec<(usize, Vec<u8>)> = std::thread::scope(|scope| {
+                let fetched_data: Vec<(usize, Vec<u8>)> = crate::platform::scope(|scope| {
                     (0..anim_count)
                         .step_by(chunk_size)
                         .map(|start| {
@@ -964,7 +957,7 @@ mod effect_synthesis_test {
                 encoded_count += 1;
             }
         }
-        println!("encoded {encoded_count} effects without panicking");
+        crate::client_log!("encoded {encoded_count} effects without panicking");
         assert!(
             encoded_count > 0,
             "expected at least one real sound effect in the local cache"
@@ -1001,7 +994,7 @@ mod effect_synthesis_test {
         ];
         for sample in samples {
             let result = crate::censor::censor(&assets.censor_data, sample);
-            println!("{sample:?} -> {result:?}");
+            crate::client_log!("{sample:?} -> {result:?}");
         }
     }
 }

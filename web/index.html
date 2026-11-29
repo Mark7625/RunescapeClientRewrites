@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>317 RuneScape</title>
+    <!-- The same icon the desktop window carries, copied from client/assets by web/build.sh. -->
+    <link rel="icon" type="image/png" href="favicon.png" />
+    <link rel="alternate icon" href="favicon.ico" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        color: #c8c0a9;
+        font: 14px/1.4 sans-serif;
+      }
+      main {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        gap: 12px;
+      }
+      /* The client draws at a fixed 765x503 and assumes one canvas pixel per pixel it draws,
+         so the canvas is never scaled or stretched. */
+      canvas#client {
+        display: block;
+        width: 765px;
+        height: 503px;
+        background: #000;
+        outline: none;
+      }
+      #status:empty {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <canvas id="client" width="765" height="503" tabindex="0"></canvas>
+      <p id="status">Starting...</p>
+    </main>
+    <script type="module">
+      import init from "./client.js";
+
+      const status = document.getElementById("status");
+      try {
+        await init();
+      } catch (error) {
+        // An exception thrown out of the event loop is how winit unwinds on the web and is not
+        // a failure; anything else is worth putting in front of whoever is looking.
+        if (!`${error}`.includes("Using exceptions for control flow")) {
+          status.textContent = `Failed to start: ${error}`;
+          throw error;
+        }
+      }
+    </script>
+  </body>
+</html>

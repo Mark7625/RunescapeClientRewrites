@@ -10,7 +10,22 @@ pub enum BackendChoice {
     Software,
 }
 
+// What this build can present through, and what to call each. The browser has two, both of
+// them the GPU, and no software blitter to fall back on.
+#[cfg(not(target_arch = "wasm32"))]
+pub const BACKEND_CHOICES: &[(BackendChoice, &str)] = &[
+    (BackendChoice::Primary, "Primary (Vulkan/Metal/DX12)"),
+    (BackendChoice::Secondary, "Secondary (GL/DX11)"),
+    (BackendChoice::Software, "Software (CPU)"),
+];
+#[cfg(target_arch = "wasm32")]
+pub const BACKEND_CHOICES: &[(BackendChoice, &str)] = &[
+    (BackendChoice::Primary, "WebGPU"),
+    (BackendChoice::Secondary, "WebGL"),
+];
+
 pub struct OverlayStats {
+    pub backends: &'static [(BackendChoice, &'static str)],
     pub fps: i32,
     pub memory_kb: u64,
     pub fps_limit: u32,
@@ -226,14 +241,10 @@ impl DebugOverlay {
 
                 ui.separator();
                 ui.label("Switch renderer:");
-                if ui.button("Primary (Vulkan/Metal/DX12)").clicked() {
-                    requests.backend = Some(BackendChoice::Primary);
-                }
-                if ui.button("Secondary (GL/DX11)").clicked() {
-                    requests.backend = Some(BackendChoice::Secondary);
-                }
-                if ui.button("Software (CPU)").clicked() {
-                    requests.backend = Some(BackendChoice::Software);
+                for (choice, name) in stats.backends {
+                    if ui.button(*name).clicked() {
+                        requests.backend = Some(*choice);
+                    }
                 }
             });
         });

@@ -21,6 +21,7 @@ mod mouse_detection;
 mod net;
 mod ondemand;
 mod ondemand_data;
+mod platform;
 mod projectile;
 mod rand_util;
 mod rasterizer;
@@ -45,11 +46,14 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use platform::Instant;
 
 use net::{LoginOutcome, Session};
 
 use config::ClientConfig;
+#[cfg(not(target_arch = "wasm32"))]
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -72,19 +76,29 @@ const LOGIN_PORT: u16 = 43594;
 
 enum Presenter {
     Gpu(gpu::GpuPresenter),
+    #[cfg(not(target_arch = "wasm32"))]
     Software(Surface<Arc<Window>, Arc<Window>>),
-    // Only in place for the moment between dropping the old presenter and building its
-    // replacement; render() still draws the frame, it just has nowhere to present it.
+    // In place for the moment between dropping the old presenter and building its replacement,
+    // and for as long as the web build is still waiting for its adapter; render() still draws
+    // the frame, it just has nowhere to present it.
     None,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn software_presenter(window: &Arc<Window>) -> Presenter {
     let context = Context::new(window.clone()).unwrap();
     let surface = Surface::new(&context, window.clone()).unwrap();
     Presenter::Software(surface)
 }
 
-fn gpu_presenter(
+// There is no software blitter to fall back to in the browser, so a frame with no adapter has
+// nowhere to go at all.
+#[cfg(target_arch = "wasm32")]
+fn software_presenter(_window: &Arc<Window>) -> Presenter {
+    Presenter::None
+}
+
+async fn gpu_presenter(
     window: &Arc<Window>,
     backends: wgpu::Backends,
     texture_array_size: u32,
@@ -102,12 +116,25 @@ fn gpu_presenter(
         backends,
         gpu_settings,
     )
+    .await
+}
+
+// Waits for the adapter on the spot. Only the desktop may: see App::resumed for how the web
+// build gets its presenter without blocking.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_presenter_now(
+    window: &Arc<Window>,
+    choice: Option<debug_overlay::BackendChoice>,
+    texture_array_size: u32,
+    gpu_settings: config::GpuSettings,
+) -> (Presenter, debug_overlay::BackendChoice) {
+    platform::block_on(create_presenter(window, choice, texture_array_size, gpu_settings))
 }
 
 // `choice` of None means "whatever works": primary backends first, then secondary, then the
 // software blitter. Returns the choice actually in use, which differs from the request whenever
 // the requested backend has no usable adapter.
-fn create_presenter(
+async fn create_presenter(
     window: &Arc<Window>,
     choice: Option<debug_overlay::BackendChoice>,
     texture_array_size: u32,
@@ -116,7 +143,7 @@ fn create_presenter(
     use debug_overlay::BackendChoice;
     match choice {
         Some(BackendChoice::Software) => {
-            println!("[gpu] software presentation");
+            platform::log(&format!("[gpu] software presentation"));
             (software_presenter(window), BackendChoice::Software)
         }
         Some(choice) => {
@@ -125,34 +152,43 @@ fn create_presenter(
                 BackendChoice::Secondary => wgpu::Backends::SECONDARY,
                 BackendChoice::Software => unreachable!(),
             };
-            match gpu_presenter(window, backends, texture_array_size, gpu_settings) {
+            match gpu_presenter(window, backends, texture_array_size, gpu_settings).await {
                 Some(presenter) => {
-                    println!("[gpu] presenting via {}", presenter.backend_name);
+                    platform::log(&format!("[gpu] presenting via {}", presenter.backend_name));
                     (Presenter::Gpu(presenter), choice)
                 }
                 None => {
-                    println!(
-                        "[gpu] requested backend unavailable - falling back to software presentation"
+                    platform::log(
+                        "[gpu] requested backend unavailable - falling back to software presentation",
                     );
                     (software_presenter(window), BackendChoice::Software)
                 }
             }
         }
         None => {
-            for (choice, backends) in [
+            // Only the backend the browser has is attempted, because the first attempt takes
+            // the canvas' one drawing context with it whether it succeeds or not.
+            #[cfg(target_arch = "wasm32")]
+            let attempts = if platform::webgpu_available().await {
+                [(BackendChoice::Primary, wgpu::Backends::BROWSER_WEBGPU)]
+            } else {
+                platform::log("[gpu] no WebGPU in this browser - using WebGL");
+                [(BackendChoice::Secondary, wgpu::Backends::GL)]
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let attempts = [
                 (BackendChoice::Primary, wgpu::Backends::PRIMARY),
                 (BackendChoice::Secondary, wgpu::Backends::SECONDARY),
-            ] {
+            ];
+            for (choice, backends) in attempts {
                 if let Some(presenter) =
-                    gpu_presenter(window, backends, texture_array_size, gpu_settings)
+                    gpu_presenter(window, backends, texture_array_size, gpu_settings).await
                 {
-                    println!("[gpu] presenting via {}", presenter.backend_name);
+                    platform::log(&format!("[gpu] presenting via {}", presenter.backend_name));
                     return (Presenter::Gpu(presenter), choice);
                 }
             }
-            println!(
-                "[gpu] no usable adapter on any backend - falling back to software presentation"
-            );
+            platform::log("[gpu] no usable adapter on any backend - falling back to software presentation");
             (software_presenter(window), BackendChoice::Software)
         }
     }
@@ -214,6 +250,12 @@ impl RenderState {
     }
 
     fn run_due_ticks(&mut self) {
+        // The desktop reads packets on a thread of its own. The browser has none to give, so
+        // whatever the bridge has delivered is taken here instead, before the tick that reads it.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(session) = &self.session {
+            session.pump();
+        }
         if self.boot.is_some() {
             return;
         }
@@ -265,7 +307,7 @@ impl RenderState {
 
         if let Some(capture) = &mut self.bench_capture {
             if let Some(summary) = capture.record(frame_time.as_millis().max(1)) {
-                println!("{summary}");
+                crate::client_log!("{summary}");
                 self.bench_capture = None;
             }
         }
@@ -278,7 +320,7 @@ impl RenderState {
                 StepOutcome::Done => {
                     let boot = self.boot.take().unwrap();
                     let (title_screen, game_assets) = boot.finish();
-                    println!(
+                    crate::client_log!(
                         "[bench] models {}/{} animations {}/{} maps {}/{} midi {}",
                         game_assets.models_fetched,
                         game_assets.models_requested,
@@ -337,6 +379,7 @@ impl RenderState {
             _ => vec![0],
         };
         let stats = debug_overlay::OverlayStats {
+            backends: debug_overlay::BACKEND_CHOICES,
             fps: self.fps,
             memory_kb: crate::bench::working_set_kb(),
             fps_limit: self.fps_limit,
@@ -365,6 +408,7 @@ impl RenderState {
                 }
                 requests = presenter.take_overlay_requests();
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Presenter::Software(surface) => {
                 surface
                     .resize(
@@ -449,7 +493,9 @@ impl RenderState {
         // Taken (not cloned) before the login thread starts, so World is constructed with the
         // interface tree already in place instead of racing the reader thread to populate it.
         let rs_interfaces = std::mem::take(&mut game_assets.rs_interfaces);
-        std::thread::spawn(move || {
+        // A thread on the desktop, a task in the browser. Either way the handshake runs away
+        // from the client's own loop and the outcome comes back through the channel.
+        platform::spawn_login(async move {
             let outcome = net::login_with_mode(
                 LOGIN_HOST,
                 LOGIN_PORT,
@@ -462,7 +508,8 @@ impl RenderState {
                 uid,
                 item_definition_index,
                 rs_interfaces,
-            );
+            )
+            .await;
             let _ = sender.send(outcome);
         });
         self.login_receiver = Some(receiver);
@@ -489,7 +536,7 @@ impl RenderState {
                 self.login_receiver = None;
                 match outcome {
                     LoginOutcome::Success(session) => {
-                        println!(
+                        crate::client_log!(
                             "[net] logged in, rights={} flagged={}",
                             session.rights, session.flagged
                         );
@@ -520,7 +567,7 @@ impl RenderState {
 
         let Some(session) = &self.session else { return };
         if !session.is_connected() {
-            println!("[net] disconnected");
+            crate::client_log!("[net] disconnected");
             // Reclaim the interface tree before World is dropped - it was moved out of
             // GameAssets on login, so without this a relogin would start with none at all.
             let rs_interfaces = std::mem::take(&mut session.world.lock().unwrap().rs_interfaces);
@@ -561,7 +608,7 @@ impl RenderState {
         {
             self.last_player_count = world.local_player_count;
             self.last_npc_count = world.npc_count;
-            println!(
+            crate::client_log!(
                 "[net] nearby players: {}, nearby npcs: {}",
                 self.last_player_count, self.last_npc_count
             );
@@ -606,6 +653,60 @@ impl App {
     // re-enters window_event/render while RenderState is already mutably borrowed would panic.
     // The old presenter also has to be fully dropped before the replacement is built - its
     // swapchain owns the window surface, and a second one can't be created alongside it.
+    // A canvas gives out one drawing context and never a second, so every switch here needs a
+    // new canvas - the same bind-once problem the desktop has with GL and its window, and handled
+    // the same way. The presenter that goes with it is built from a task, since the browser
+    // cannot be made to wait for an adapter.
+    #[cfg(target_arch = "wasm32")]
+    fn apply_pending_switch(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        let Some(choice) = state.borrow_mut().pending_switch.take() else {
+            return;
+        };
+        let (texture_array_size, gpu_settings, overlay_visible, vsync) = {
+            let state = state.borrow();
+            if state.backend_choice == choice {
+                return;
+            }
+            (
+                state.texture_array_size,
+                state.config.gpu,
+                state.overlay_visible,
+                state.vsync,
+            )
+        };
+
+        // The old presenter owns the old canvas' context, so it goes first.
+        let old = std::mem::replace(&mut state.borrow_mut().presenter, Presenter::None);
+        if let Presenter::Gpu(presenter) = &old {
+            presenter.wait_for_gpu_idle();
+        }
+        drop(old);
+        platform::replace_canvas();
+
+        let window = Arc::new(event_loop.create_window(window_attributes(None)).unwrap());
+        state.borrow_mut().window = window.clone();
+        self.window = Some(window.clone());
+
+        let state = state.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let (mut presenter, backend_choice) =
+                create_presenter(&window, Some(choice), texture_array_size, gpu_settings).await;
+            if let Presenter::Gpu(presenter) = &mut presenter {
+                presenter.set_overlay_visible(overlay_visible);
+                presenter.set_vsync(vsync);
+            }
+            let mut state = state.borrow_mut();
+            state.overlay_visible = overlay_visible && matches!(presenter, Presenter::Gpu(_));
+            state.presenter = presenter;
+            state.backend_choice = backend_choice;
+            state.render();
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn apply_pending_switch(&mut self, event_loop: &ActiveEventLoop) {
         let Some(state) = self.state.clone() else {
             return;
@@ -644,7 +745,7 @@ impl App {
         drop(old);
 
         if leaving_gl || entering_gl {
-            println!("[gpu] GL backend requires a fresh window - recreating it");
+            crate::client_log!("[gpu] GL backend requires a fresh window - recreating it");
             let position = window.outer_position().ok();
             let new_window = Arc::new(
                 event_loop
@@ -663,7 +764,7 @@ impl App {
         }
 
         let (mut presenter, backend_choice) =
-            create_presenter(&window, Some(choice), texture_array_size, gpu_settings);
+            create_presenter_now(&window, Some(choice), texture_array_size, gpu_settings);
         if let Presenter::Gpu(presenter) = &mut presenter {
             presenter.set_overlay_visible(overlay_visible);
             presenter.set_vsync(vsync);
@@ -707,8 +808,15 @@ impl ApplicationHandler for App {
         let config_draw_distance =
             crate::config::resolve_draw_distance(config.extended_map_chunks, config.draw_distance);
         let config_draw_distance_max = crate::config::max_draw_distance(config.extended_map_chunks);
+        #[cfg(not(target_arch = "wasm32"))]
         let (mut presenter, backend_choice) =
-            create_presenter(&window, forced_backend, texture_array_size, config_gpu);
+            create_presenter_now(&window, forced_backend, texture_array_size, config_gpu);
+        // The adapter is asked for below, once there is a state for it to be installed into.
+        #[cfg(target_arch = "wasm32")]
+        let (mut presenter, backend_choice) = (
+            Presenter::None,
+            forced_backend.unwrap_or(debug_overlay::BackendChoice::Primary),
+        );
         if let Presenter::Gpu(presenter) = &mut presenter {
             presenter.set_vsync(config_vsync);
         }
@@ -768,6 +876,23 @@ impl ApplicationHandler for App {
             &window,
             Rc::new(RefCell::new(move || drag_frame(&render_state))),
         );
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let state = state.clone();
+            let window = window.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let (mut presenter, backend_choice) =
+                    create_presenter(&window, forced_backend, texture_array_size, config_gpu).await;
+                if let Presenter::Gpu(presenter) = &mut presenter {
+                    presenter.set_vsync(config_vsync);
+                }
+                let mut state = state.borrow_mut();
+                state.presenter = presenter;
+                state.backend_choice = backend_choice;
+                state.render();
+            });
+        }
 
         state.borrow_mut().render();
         window.set_visible(true);
@@ -942,7 +1067,7 @@ impl ApplicationHandler for App {
                         if let Some(state) = &self.state {
                             let mut state = state.borrow_mut();
                             if state.game_screen.is_some() && state.bench_capture.is_none() {
-                                println!("[bench] capturing 50 in-game frames...");
+                                crate::client_log!("[bench] capturing 50 in-game frames...");
                                 state.bench_capture = Some(crate::bench::InGameBench::new(50));
                             }
                         }
@@ -1059,6 +1184,15 @@ fn window_attributes(
     if let Some(position) = position {
         attributes = attributes.with_position(position);
     }
+    // winit builds its own canvas and leaves attaching it to the page to the caller, so the
+    // client takes the one already on the page instead - the one the page has sized and styled.
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::WindowAttributesExtWebSys;
+        attributes = attributes
+            .with_canvas(platform::page_canvas())
+            .with_visible(true);
+    }
     attributes
 }
 
@@ -1097,95 +1231,29 @@ fn key_to_character(key: &Key, text: Option<&str>) -> Option<i32> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     let event_loop = EventLoop::new().unwrap();
     let mut app = App::new();
     event_loop.run_app(&mut app).unwrap();
 }
 
-#[cfg(windows)]
-mod platform {
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
-
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, GWLP_WNDPROC, GetWindowLongPtrW, KillTimer, SetTimer, SetWindowLongPtrW,
-        WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_TIMER,
-    };
-    use winit::window::Window;
-
-    const DRAG_TIMER_ID: usize = 1;
-
-    type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
-
-    thread_local! {
-        static REDRAW: RefCell<Option<Rc<RefCell<dyn FnMut()>>>> = const { RefCell::new(None) };
-        static ORIGINAL_WNDPROC: Cell<isize> = const { Cell::new(0) };
-    }
-
-    // Windows blocks winit's event loop during a drag/resize modal loop, but a WM_TIMER still
-    // fires inside it - subclass the window to render from WM_TIMER during drag/resize only.
-    pub fn install_drag_timer(window: &Window, redraw: Rc<RefCell<dyn FnMut()>>) {
-        let Ok(handle) = window.window_handle() else {
+// The web client starts the same way, one step later: the cache it reads is on the far side of
+// a network fetch, and run_app would have to block the one thread the browser has to wait for
+// it. spawn_app hands the event loop to the browser instead and returns.
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    console_error_panic_hook::set_once();
+    wasm_bindgen_futures::spawn_local(async {
+        platform::set_status("Loading cache...");
+        if !platform::fetch_cache().await {
+            platform::set_status("Could not load the cache. Is the bridge running?");
             return;
-        };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return;
-        };
-        let hwnd = handle.hwnd.get() as HWND;
-
-        REDRAW.with(|r| *r.borrow_mut() = Some(redraw));
-
-        unsafe {
-            let original = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
-            ORIGINAL_WNDPROC.with(|o| o.set(original));
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, subclass_proc as *const () as isize);
         }
-    }
+        platform::set_status("");
 
-    unsafe extern "system" fn subclass_proc(
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        if msg == WM_ENTERSIZEMOVE {
-            unsafe {
-                SetTimer(hwnd, DRAG_TIMER_ID, 20, None);
-            }
-        } else if msg == WM_EXITSIZEMOVE {
-            unsafe {
-                let _ = KillTimer(hwnd, DRAG_TIMER_ID);
-            }
-        } else if msg == WM_TIMER && wparam == DRAG_TIMER_ID {
-            REDRAW.with(|r| {
-                if let Some(redraw) = r.borrow().as_ref() {
-                    (redraw.borrow_mut())();
-                }
-            });
-            return 0;
-        }
-
-        let original = ORIGINAL_WNDPROC.with(|o| o.get());
-        if original != 0 {
-            unsafe {
-                let proc: WndProc = std::mem::transmute(original);
-                CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
-            }
-        } else {
-            0
-        }
-    }
-}
-
-#[cfg(not(windows))]
-mod platform {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    use winit::window::Window;
-
-    pub fn install_drag_timer(_window: &Window, _redraw: Rc<RefCell<dyn FnMut()>>) {}
+        use winit::platform::web::EventLoopExtWebSys;
+        let event_loop = EventLoop::new().unwrap();
+        event_loop.spawn_app(App::new());
+    });
 }

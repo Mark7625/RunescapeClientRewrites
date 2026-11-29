@@ -14,24 +14,43 @@ pub struct IndexedImage {
     resize_height: i32,
 }
 
+// Whether `buffer` still holds the bytes about to be read out of it. The archives are walked
+// past the end on purpose - that is how the client finds out how many images a name has - so
+// running out is an answer rather than a fault.
+fn holds(buffer: &Buffer, bytes: usize) -> Option<()> {
+    (buffer.position + bytes <= buffer.data.len()).then_some(())
+}
+
 impl IndexedImage {
     pub fn new(archive: &Archive, name: &str, id: i32) -> Self {
-        let image_data = archive.decompress_file(&format!("{name}.dat")).unwrap();
-        let metadata_data = archive.decompress_file("index.dat").unwrap();
+        Self::try_new(archive, name, id)
+            .unwrap_or_else(|| panic!("image {name}[{id}] is not in the archive"))
+    }
+
+    // The original finds out how many images a name holds by reading one more than there are and
+    // letting the exception say so. That answer can't be caught in a browser - wasm has no
+    // unwinding, so a panic takes the client with it - hence the checks and an Option.
+    pub fn try_new(archive: &Archive, name: &str, id: i32) -> Option<Self> {
+        let image_data = archive.decompress_file(&format!("{name}.dat"))?;
+        let metadata_data = archive.decompress_file("index.dat")?;
         let mut image_buffer = Buffer::new(&image_data);
         let mut metadata_buffer = Buffer::new(&metadata_data);
 
+        holds(&image_buffer, 2)?;
         metadata_buffer.position = image_buffer.get_unsigned_le_short() as usize;
+        holds(&metadata_buffer, 5)?;
         let resize_width = metadata_buffer.get_unsigned_le_short();
         let resize_height = metadata_buffer.get_unsigned_le_short();
 
         let colour_count = metadata_buffer.get_unsigned_byte();
         let mut palette = vec![0i32; colour_count as usize];
+        holds(&metadata_buffer, (colour_count.max(1) as usize - 1) * 3)?;
         for c in 0..colour_count - 1 {
             palette[(c + 1) as usize] = metadata_buffer.get_3_bytes();
         }
 
         for _ in 0..id {
+            holds(&metadata_buffer, 7)?;
             metadata_buffer.position += 2;
             let w = metadata_buffer.get_unsigned_le_short();
             let h = metadata_buffer.get_unsigned_le_short();
@@ -39,12 +58,19 @@ impl IndexedImage {
             metadata_buffer.position += 1;
         }
 
+        holds(&metadata_buffer, 7)?;
         let draw_offset_x = metadata_buffer.get_unsigned_byte();
         let draw_offset_y = metadata_buffer.get_unsigned_byte();
         let width = metadata_buffer.get_unsigned_le_short();
         let height = metadata_buffer.get_unsigned_le_short();
         let img_type = metadata_buffer.get_unsigned_byte();
-        let pixel_count = (width * height) as usize;
+        if width < 0 || height < 0 {
+            return None;
+        }
+        // In usize, because the product of two garbage shorts read past the end of the archive
+        // overflows an i32 and would come out as a length no allocator will entertain.
+        let pixel_count = width as usize * height as usize;
+        holds(&image_buffer, pixel_count)?;
         let mut pixels = vec![0i8; pixel_count];
 
         if img_type == 0 {
@@ -59,7 +85,7 @@ impl IndexedImage {
             }
         }
 
-        IndexedImage {
+        Some(IndexedImage {
             pixels,
             palette,
             width,
@@ -68,7 +94,7 @@ impl IndexedImage {
             draw_offset_y,
             resize_width,
             resize_height,
-        }
+        })
     }
 
     pub fn draw(&self, fb: &mut DrawingArea, x: i32, y: i32) {

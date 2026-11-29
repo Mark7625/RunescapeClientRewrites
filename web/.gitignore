@@ -1,0 +1,9 @@
+# Build output: web/build.sh regenerates both from the client crate.
+client.js
+client_bg.wasm
+favicon.png
+favicon.ico
+# The browser check's own leavings.
+check.png
+node_modules/
+package-lock.json

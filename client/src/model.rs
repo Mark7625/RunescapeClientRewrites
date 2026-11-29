@@ -2775,16 +2775,12 @@ struct ModelIndexState {
 impl ModelIndexState {
     fn file_cache(&mut self) -> &mut FileCache {
         self.file_cache.get_or_insert_with(|| {
-            let dat_path = self.cache_dir.join("main_file_cache.dat");
-            let idx_path = self.cache_dir.join("main_file_cache.idx1");
-            let data_file = OpenOptions::new()
-                .read(true)
-                .open(&dat_path)
-                .unwrap_or_else(|e| panic!("failed to open {}: {}", dat_path.display(), e));
-            let index_file = OpenOptions::new()
-                .read(true)
-                .open(&idx_path)
-                .unwrap_or_else(|e| panic!("failed to open {}: {}", idx_path.display(), e));
+            let data_file =
+                crate::cache::cache_file::open(&self.cache_dir, "main_file_cache.dat")
+                    .expect("failed to open main_file_cache.dat");
+            let index_file =
+                crate::cache::cache_file::open(&self.cache_dir, "main_file_cache.idx1")
+                    .expect("failed to open main_file_cache.idx1");
             FileCache::new(data_file, index_file, 2)
         })
     }
@@ -2965,14 +2961,8 @@ mod model_decode_test {
         use std::fs::OpenOptions;
 
         let cache_dir = Path::new("cache");
-        let data_file = OpenOptions::new()
-            .read(true)
-            .open(cache_dir.join("main_file_cache.dat"))
-            .unwrap();
-        let index_file = OpenOptions::new()
-            .read(true)
-            .open(cache_dir.join("main_file_cache.idx2"))
-            .unwrap();
+        let data_file = crate::cache::cache_file::open(cache_dir, "main_file_cache.dat").unwrap();
+        let index_file = crate::cache::cache_file::open(cache_dir, "main_file_cache.idx2").unwrap();
         let mut anim_cache = FileCache::new(data_file, index_file, 3);
         let mut animation_table = AnimationTable::init(20000);
         let mut decoded_any = false;
@@ -3140,14 +3130,8 @@ mod model_decode_test {
         init(Path::new("cache"), 20000);
 
         let cache_dir = Path::new("cache");
-        let data_file = OpenOptions::new()
-            .read(true)
-            .open(cache_dir.join("main_file_cache.dat"))
-            .unwrap();
-        let index_file = OpenOptions::new()
-            .read(true)
-            .open(cache_dir.join("main_file_cache.idx0"))
-            .unwrap();
+        let data_file = crate::cache::cache_file::open(cache_dir, "main_file_cache.dat").unwrap();
+        let index_file = crate::cache::cache_file::open(cache_dir, "main_file_cache.idx0").unwrap();
         let mut config_cache = FileCache::new(data_file, index_file, 1);
         let textures_data = config_cache
             .decompress(6)

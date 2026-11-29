@@ -5,17 +5,64 @@ edition = "2024"
 
 [dependencies]
 winit = "0.30"
-softbuffer = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 raw-window-handle = "0.6"
 flate2 = "1.1.11"
-cpal = "0.15"
 wgpu = "30.0.2"
-pollster = "1.0.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 egui = { version = "0.37.0", features = ["default_fonts"] }
 egui-wgpu = "0.37.0"
+
+# Desktop only. The software blitter presents through the windowing system, the audio backend
+# opens a device, and blocking on the gpu adapter is something only a thread with a stack of its
+# own may do - none of which the browser offers. See platform/.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+softbuffer = "0.4"
+cpal = "0.15"
+pollster = "1.0.3"
 egui-winit = "0.37.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# WebGPU is all wgpu reaches for on the web by default. WebGL2 is what the secondary backend
+# means in a browser, and on a machine without WebGPU it is the only one there is.
+wgpu = { version = "30.0.2", features = ["webgl"] }
+# Without default features egui-winit leaves out the clipboard, which is an X11/Wayland/Win32
+# affair that doesn't build for wasm at all.
+egui-winit = { version = "0.37.0", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+# std::time::Instant has no clock to read on wasm and panics; this one reads the page's.
+web-time = "1.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+version = "0.3"
+features = [
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioParam",
+    "BaseAudioContext",
+    "GainNode",
+    "console",
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "Location",
+    "Node",
+    "Window",
+    "Response",
+    "RequestInit",
+    "Blob",
+    "BinaryType",
+    "WebSocket",
+    "MessageEvent",
+    "CloseEvent",
+    "ErrorEvent",
+]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Media_Multimedia"] }
