@@ -232,16 +232,18 @@ impl Session {
         if max_path_size == 0 {
             return;
         }
-        let (x, y) = path[max_path_size - 1];
+        let mut index = path.len() - 1;
+        let (x, y) = path[index];
         let mut guard = self.writer.lock().unwrap();
         let (stream, cipher) = &mut *guard;
         let mut out = OutBuffer::new();
         out.put_opcode(cipher, opcode);
         out.put((max_path_size * 2 + 3 + extra_len) as i32);
         out.put_le_short_a(x + base_x);
-        for &(px, py) in path[0..max_path_size - 1].iter().rev() {
-            out.put(px - x);
-            out.put(py - y);
+        for _ in 1..max_path_size {
+            index -= 1;
+            out.put(path[index].0 - x);
+            out.put(path[index].1 - y);
         }
         out.put_le_short(y + base_y);
         out.put_byte_c(if run { 1 } else { 0 });

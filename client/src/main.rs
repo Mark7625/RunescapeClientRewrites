@@ -184,6 +184,8 @@ struct RenderState {
     fps_sample_frames: u32,
     fps_limit: u32,
     vsync: bool,
+    draw_distance: i32,
+    draw_distance_max: i32,
     tick_accumulator: Duration,
     last_tick_instant: Instant,
     last_player_count: usize,
@@ -329,6 +331,8 @@ impl RenderState {
             memory_kb: crate::bench::working_set_kb(),
             fps_limit: self.fps_limit,
             vsync: self.vsync,
+            draw_distance: self.draw_distance,
+            draw_distance_max: self.draw_distance_max,
         };
         let mut requests = debug_overlay::OverlayRequests::default();
         match &mut self.presenter {
@@ -363,6 +367,12 @@ impl RenderState {
 
         if let Some(fps_limit) = requests.fps_limit {
             self.fps_limit = fps_limit;
+        }
+        if let Some(draw_distance) = requests.draw_distance {
+            self.draw_distance = draw_distance.clamp(0, self.draw_distance_max);
+            if let Some(game_screen) = &mut self.game_screen {
+                game_screen.set_draw_distance(self.draw_distance);
+            }
         }
         if let Some(vsync) = requests.vsync {
             self.vsync = vsync;
@@ -466,6 +476,8 @@ impl RenderState {
                                 assets,
                                 player_name,
                                 self.config.hide_roofs,
+                                self.config.extended_map_chunks,
+                                self.draw_distance,
                             ));
                         }
                     }
@@ -661,7 +673,11 @@ impl ApplicationHandler for App {
         let cache_dir = Path::new("cache").to_path_buf();
         let bench_enabled = std::env::args().any(|arg| arg == "--bench");
         let config = ClientConfig::load(Path::new("config.txt"));
+        crate::config::set_active_scene(config.extended_map_chunks);
         let (config_fps_limit, config_vsync) = (config.fps_limit, config.vsync);
+        let config_draw_distance =
+            crate::config::resolve_draw_distance(config.extended_map_chunks, config.draw_distance);
+        let config_draw_distance_max = crate::config::max_draw_distance(config.extended_map_chunks);
         let (mut presenter, backend_choice) =
             create_presenter(&window, forced_backend, texture_array_size);
         if let Presenter::Gpu(presenter) = &mut presenter {
@@ -673,6 +689,7 @@ impl ApplicationHandler for App {
             low_memory,
             LOGIN_HOST,
             config.on_demand,
+            crate::config::scene_size(config.extended_map_chunks),
         );
 
         let state = Rc::new(RefCell::new(RenderState {
@@ -701,6 +718,8 @@ impl ApplicationHandler for App {
             fps_sample_frames: 0,
             fps_limit: config_fps_limit,
             vsync: config_vsync,
+            draw_distance: config_draw_distance,
+            draw_distance_max: config_draw_distance_max,
             tick_accumulator: Duration::ZERO,
             last_tick_instant: Instant::now(),
             last_click_time: Instant::now(),

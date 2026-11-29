@@ -179,7 +179,8 @@ impl Camera {
             vertex_heights,
         );
         let mut maximum_draw_height = 0;
-        if maximum_x > 3 && maximum_y > 3 && maximum_x < 100 && maximum_y < 100 {
+        let sample_limit = render_rule_flags[0].len() as i32 - 4;
+        if maximum_x > 3 && maximum_y > 3 && maximum_x < sample_limit && maximum_y < sample_limit {
             for _x in maximum_x - 4..=maximum_x + 4 {
                 for _y in maximum_y - 4..=maximum_y + 4 {
                     let mut _z = plane;
@@ -295,8 +296,9 @@ pub(crate) fn get_camera_plane_cutscene(
     let camera_tile_x = camera_position_x >> 7;
     let camera_tile_y = camera_position_y >> 7;
     // See get_world_draw_plane's own comment on why this needs a bounds guard Java's never did.
-    let roof_visible = (0..104).contains(&camera_tile_x)
-        && (0..104).contains(&camera_tile_y)
+    let size = render_rule_flags[0].len() as i32;
+    let roof_visible = (0..size).contains(&camera_tile_x)
+        && (0..size).contains(&camera_tile_y)
         && (render_rule_flags[plane as usize][camera_tile_x as usize][camera_tile_y as usize] & 4)
             != 0;
     if terrain_draw_height - camera_position_z < 800 && roof_visible {
@@ -317,9 +319,10 @@ pub(crate) fn get_world_draw_plane(
 ) -> i32 {
     // Java's tileFlags lookup here has no bounds guard; this port's scroll-wheel zoom can push
     // the camera tile out of range, so add one.
+    let size = render_rule_flags[0].len() as i32;
     let visible = |x: i32, y: i32| {
-        (0..104).contains(&x)
-            && (0..104).contains(&y)
+        (0..size).contains(&x)
+            && (0..size).contains(&y)
             && render_rule_flags[plane as usize][x as usize][y as usize] & 4 != 0
     };
     let mut world_draw_plane = 3;
@@ -443,7 +446,8 @@ pub(crate) fn get_floor_draw_height(
 ) -> i32 {
     let ground_x = x >> 7;
     let ground_y = y >> 7;
-    if ground_x < 0 || ground_y < 0 || ground_x > 103 || ground_y > 103 {
+    let size = render_rule_flags[0].len() as i32;
+    if ground_x < 0 || ground_y < 0 || ground_x >= size || ground_y >= size {
         return 0;
     }
     let mut ground_z = z;

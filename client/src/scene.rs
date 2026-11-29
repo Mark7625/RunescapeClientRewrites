@@ -63,9 +63,7 @@ pub struct CollisionMap {
 }
 
 impl CollisionMap {
-    pub fn new() -> Self {
-        let width = 104;
-        let height = 104;
+    pub fn new(width: i32, height: i32) -> Self {
         let clipping_data = vec![vec![0i32; height as usize]; width as usize];
         let mut map = CollisionMap {
             inset_x: 0,
@@ -849,6 +847,9 @@ pub struct WorldController {
     mid_y: i32,
     // Java's TILE_VISIBILITY_MAPS flattened into one Vec.
     tile_visibility_maps: Vec<bool>,
+    draw_distance: i32,
+    visibility_span: usize,
+    zoom: i32,
     tile_visibility_map_offset: usize,
 
     culling_clusters: Vec<Vec<CullingCluster>>,
@@ -869,11 +870,12 @@ pub struct WorldController {
     pick_resource_ids: Vec<i32>,
 }
 
+
 impl WorldController {
-    pub fn new() -> Self {
+    pub fn new(map_size_x: i32, map_size_y: i32) -> Self {
         let map_size_z = 4;
-        let map_size_x = 104;
-        let map_size_y = 104;
+        let draw_distance =
+            crate::config::BASE_DRAW_DISTANCE + (map_size_x - crate::config::BASE_SCENE_SIZE).max(0) / 2;
         let mut controller = WorldController {
             map_size_z,
             map_size_x,
@@ -911,6 +913,9 @@ impl WorldController {
             mid_x: 0,
             mid_y: 0,
             tile_visibility_maps: Vec::new(),
+            draw_distance,
+            visibility_span: (crate::config::BASE_DRAW_DISTANCE * 2 + 1) as usize,
+            zoom: 0,
             tile_visibility_map_offset: 0,
             culling_clusters: vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             culling_cluster_pointer: [0; 4],
@@ -1034,7 +1039,11 @@ impl WorldController {
         let i1 = (y * self.curve_cosine_x - x * self.curve_sine_x) >> 16;
         let j1 = (z * self.curve_sine_y + i1 * self.curve_cosine_y) >> 16;
         let k1 = (z * self.curve_cosine_y - i1 * self.curve_sine_y) >> 16;
-        if j1 < 50 || j1 > 3500 {
+        if j1 < 50
+            || j1 > crate::config::BASE_DRAW_DISTANCE * 128
+                + crate::config::FAR_CLIP_MARGIN
+                + crate::config::WORLD_ZOOM_MAX
+        {
             return false;
         }
         let l1 = self.mid_x + ((l << 9) / j1);
@@ -1059,8 +1068,12 @@ impl WorldController {
         self.mid_x = viewport_width / 2;
         self.mid_y = viewport_height / 2;
 
-        let mut tile_on_screen = vec![false; 9 * 32 * 53 * 53];
-        let tos_idx = |ay: usize, ax: usize, x: usize, y: usize| ((ay * 32 + ax) * 53 + x) * 53 + y;
+        let draw_distance = crate::config::BASE_DRAW_DISTANCE;
+        let tos_span = (draw_distance * 2 + 3) as usize;
+        let tvm_span = self.visibility_span;
+        let mut tile_on_screen = vec![false; 9 * 32 * tos_span * tos_span];
+        let tos_idx =
+            |ay: usize, ax: usize, x: usize, y: usize| ((ay * 32 + ax) * tos_span + x) * tos_span + y;
 
         let mut angle_y = 128;
         while angle_y <= 384 {
@@ -1072,8 +1085,8 @@ impl WorldController {
                 self.curve_cosine_x = cosine[angle_x as usize];
                 let angle_pointer_y = ((angle_y - 128) / 32) as usize;
                 let angle_pointer_x = (angle_x / 64) as usize;
-                for x in -26..=26 {
-                    for y in -26..=26 {
+                for x in -(draw_distance + 1)..=(draw_distance + 1) {
+                    for y in -(draw_distance + 1)..=(draw_distance + 1) {
                         let world_x = x * 128;
                         let world_y = y * 128;
                         let mut visible = false;
@@ -1088,8 +1101,8 @@ impl WorldController {
                         tile_on_screen[tos_idx(
                             angle_pointer_y,
                             angle_pointer_x,
-                            (x + 25 + 1) as usize,
-                            (y + 25 + 1) as usize,
+                            (x + draw_distance + 1) as usize,
+                            (y + draw_distance + 1) as usize,
                         )] = visible;
                     }
                 }
@@ -1098,39 +1111,40 @@ impl WorldController {
             angle_y += 32;
         }
 
-        self.tile_visibility_maps = vec![false; 8 * 32 * 51 * 51];
-        let tvm_idx = |ay: usize, ax: usize, x: usize, y: usize| ((ay * 32 + ax) * 51 + x) * 51 + y;
+        self.tile_visibility_maps = vec![false; 8 * 32 * tvm_span * tvm_span];
+        let tvm_idx =
+            |ay: usize, ax: usize, x: usize, y: usize| ((ay * 32 + ax) * tvm_span + x) * tvm_span + y;
 
         for angle_pointer_y in 0..8usize {
             for angle_pointer_x in 0..32usize {
-                for relative_x in -25..25i32 {
-                    for relative_z in -25..25i32 {
+                for relative_x in -draw_distance..draw_distance {
+                    for relative_z in -draw_distance..draw_distance {
                         let mut visible = false;
                         'label0: for f in -1..=1i32 {
                             for g in -1..=1i32 {
                                 let a = tile_on_screen[tos_idx(
                                     angle_pointer_y,
                                     angle_pointer_x,
-                                    (relative_x + f + 25 + 1) as usize,
-                                    (relative_z + g + 25 + 1) as usize,
+                                    (relative_x + f + draw_distance + 1) as usize,
+                                    (relative_z + g + draw_distance + 1) as usize,
                                 )];
                                 let b = tile_on_screen[tos_idx(
                                     angle_pointer_y,
                                     (angle_pointer_x + 1) % 31,
-                                    (relative_x + f + 25 + 1) as usize,
-                                    (relative_z + g + 25 + 1) as usize,
+                                    (relative_x + f + draw_distance + 1) as usize,
+                                    (relative_z + g + draw_distance + 1) as usize,
                                 )];
                                 let c = tile_on_screen[tos_idx(
                                     angle_pointer_y + 1,
                                     angle_pointer_x,
-                                    (relative_x + f + 25 + 1) as usize,
-                                    (relative_z + g + 25 + 1) as usize,
+                                    (relative_x + f + draw_distance + 1) as usize,
+                                    (relative_z + g + draw_distance + 1) as usize,
                                 )];
                                 let d = tile_on_screen[tos_idx(
                                     angle_pointer_y + 1,
                                     (angle_pointer_x + 1) % 31,
-                                    (relative_x + f + 25 + 1) as usize,
-                                    (relative_z + g + 25 + 1) as usize,
+                                    (relative_x + f + draw_distance + 1) as usize,
+                                    (relative_z + g + draw_distance + 1) as usize,
                                 )];
                                 if a || b || c || d {
                                     visible = true;
@@ -1141,8 +1155,8 @@ impl WorldController {
                         self.tile_visibility_maps[tvm_idx(
                             angle_pointer_y,
                             angle_pointer_x,
-                            (relative_x + 25) as usize,
-                            (relative_z + 25) as usize,
+                            (relative_x + draw_distance) as usize,
+                            (relative_z + draw_distance) as usize,
                         )] = visible;
                     }
                 }
@@ -1150,9 +1164,26 @@ impl WorldController {
         }
     }
 
+    pub fn draw_distance(&self) -> i32 {
+        self.draw_distance
+    }
+
+    pub fn set_zoom(&mut self, zoom: i32) {
+        self.zoom = zoom;
+    }
+
+    pub fn set_draw_distance(&mut self, draw_distance: i32) {
+        self.draw_distance = draw_distance.clamp(0, crate::config::MAX_DRAW_DISTANCE);
+    }
+
     fn tile_visible(&self, angle_pointer_y: usize, angle_pointer_x: usize, x: i32, y: i32) -> bool {
+        let span = self.visibility_span;
+        let filled = (crate::config::BASE_DRAW_DISTANCE * 2) as usize;
+        if x < 0 || y < 0 || x as usize >= filled || y as usize >= filled {
+            return true;
+        }
         self.tile_visibility_maps
-            [((angle_pointer_y * 32 + angle_pointer_x) * 51 + x as usize) * 51 + y as usize]
+            [((angle_pointer_y * 32 + angle_pointer_x) * span + x as usize) * span + y as usize]
     }
 
     pub fn apply_bridge_mode(&mut self, x: i32, y: i32) {
@@ -2160,19 +2191,19 @@ impl WorldController {
             let cluster = self.culling_clusters[plane][c];
             if cluster.search_mask == 1 {
                 let distance_from_camera_start_x =
-                    (cluster.tile_start_x - self.camera_position_tile_x) + 25;
-                if distance_from_camera_start_x < 0 || distance_from_camera_start_x > 50 {
+                    (cluster.tile_start_x - self.camera_position_tile_x) + crate::config::BASE_DRAW_DISTANCE;
+                if distance_from_camera_start_x < 0 || distance_from_camera_start_x > crate::config::BASE_DRAW_DISTANCE * 2 {
                     continue;
                 }
                 let mut distance_from_camera_start_y =
-                    (cluster.tile_start_y - self.camera_position_tile_y) + 25;
+                    (cluster.tile_start_y - self.camera_position_tile_y) + crate::config::BASE_DRAW_DISTANCE;
                 if distance_from_camera_start_y < 0 {
                     distance_from_camera_start_y = 0;
                 }
                 let mut distance_from_camera_end_y =
-                    (cluster.tile_end_y - self.camera_position_tile_y) + 25;
-                if distance_from_camera_end_y > 50 {
-                    distance_from_camera_end_y = 50;
+                    (cluster.tile_end_y - self.camera_position_tile_y) + crate::config::BASE_DRAW_DISTANCE;
+                if distance_from_camera_end_y > crate::config::BASE_DRAW_DISTANCE * 2 {
+                    distance_from_camera_end_y = crate::config::BASE_DRAW_DISTANCE * 2;
                 }
                 let mut visible = false;
                 while distance_from_camera_start_y <= distance_from_camera_end_y {
@@ -2220,19 +2251,19 @@ impl WorldController {
             }
             if cluster.search_mask == 2 {
                 let distance_from_camera_start_y =
-                    (cluster.tile_start_y - self.camera_position_tile_y) + 25;
-                if distance_from_camera_start_y < 0 || distance_from_camera_start_y > 50 {
+                    (cluster.tile_start_y - self.camera_position_tile_y) + crate::config::BASE_DRAW_DISTANCE;
+                if distance_from_camera_start_y < 0 || distance_from_camera_start_y > crate::config::BASE_DRAW_DISTANCE * 2 {
                     continue;
                 }
                 let mut distance_from_camera_start_x =
-                    (cluster.tile_start_x - self.camera_position_tile_x) + 25;
+                    (cluster.tile_start_x - self.camera_position_tile_x) + crate::config::BASE_DRAW_DISTANCE;
                 if distance_from_camera_start_x < 0 {
                     distance_from_camera_start_x = 0;
                 }
                 let mut distance_from_camera_end_x =
-                    (cluster.tile_end_x - self.camera_position_tile_x) + 25;
-                if distance_from_camera_end_x > 50 {
-                    distance_from_camera_end_x = 50;
+                    (cluster.tile_end_x - self.camera_position_tile_x) + crate::config::BASE_DRAW_DISTANCE;
+                if distance_from_camera_end_x > crate::config::BASE_DRAW_DISTANCE * 2 {
+                    distance_from_camera_end_x = crate::config::BASE_DRAW_DISTANCE * 2;
                 }
                 let mut visible = false;
                 while distance_from_camera_start_x <= distance_from_camera_end_x {
@@ -2280,25 +2311,25 @@ impl WorldController {
                 let real_distance_from_camera_start_z = cluster.world_end_z - self.camera_pos_z;
                 if real_distance_from_camera_start_z > 128 {
                     let mut distance_from_camera_start_y =
-                        (cluster.tile_start_y - self.camera_position_tile_y) + 25;
+                        (cluster.tile_start_y - self.camera_position_tile_y) + crate::config::BASE_DRAW_DISTANCE;
                     if distance_from_camera_start_y < 0 {
                         distance_from_camera_start_y = 0;
                     }
                     let mut distance_from_camera_end_y =
-                        (cluster.tile_end_y - self.camera_position_tile_y) + 25;
-                    if distance_from_camera_end_y > 50 {
-                        distance_from_camera_end_y = 50;
+                        (cluster.tile_end_y - self.camera_position_tile_y) + crate::config::BASE_DRAW_DISTANCE;
+                    if distance_from_camera_end_y > crate::config::BASE_DRAW_DISTANCE * 2 {
+                        distance_from_camera_end_y = crate::config::BASE_DRAW_DISTANCE * 2;
                     }
                     if distance_from_camera_start_y <= distance_from_camera_end_y {
                         let mut distance_from_camera_start_x =
-                            (cluster.tile_start_x - self.camera_position_tile_x) + 25;
+                            (cluster.tile_start_x - self.camera_position_tile_x) + crate::config::BASE_DRAW_DISTANCE;
                         if distance_from_camera_start_x < 0 {
                             distance_from_camera_start_x = 0;
                         }
                         let mut distance_from_camera_end_x =
-                            (cluster.tile_end_x - self.camera_position_tile_x) + 25;
-                        if distance_from_camera_end_x > 50 {
-                            distance_from_camera_end_x = 50;
+                            (cluster.tile_end_x - self.camera_position_tile_x) + crate::config::BASE_DRAW_DISTANCE;
+                        if distance_from_camera_end_x > crate::config::BASE_DRAW_DISTANCE * 2 {
+                            distance_from_camera_end_x = crate::config::BASE_DRAW_DISTANCE * 2;
                         }
                         let mut visible = false;
                         'label0: for x in distance_from_camera_start_x..=distance_from_camera_end_x
@@ -3421,12 +3452,15 @@ impl WorldController {
         self.camera_position_tile_x = camera_pos_x / 128;
         self.camera_position_tile_y = camera_pos_y / 128;
         self.plane = plane;
-        self.current_position_x = (self.camera_position_tile_x - 25).max(0);
-        self.current_position_y = (self.camera_position_tile_y - 25).max(0);
-        self.map_bounds_x = (self.camera_position_tile_x + 25).min(self.map_size_x);
-        self.map_bounds_y = (self.camera_position_tile_y + 25).min(self.map_size_y);
+        self.current_position_x = (self.camera_position_tile_x - self.draw_distance).max(0);
+        self.current_position_y = (self.camera_position_tile_y - self.draw_distance).max(0);
+        self.map_bounds_x =
+            (self.camera_position_tile_x + self.draw_distance).min(self.map_size_x);
+        self.map_bounds_y =
+            (self.camera_position_tile_y + self.draw_distance).min(self.map_size_y);
         self.process_culling();
         self.an_int_446 = 0;
+        let trust_visibility_map = self.zoom <= crate::config::VISIBILITY_MAP_ZOOM_LIMIT;
 
         for z in self.current_position_z..self.map_size_z {
             for x in self.current_position_x..self.map_bounds_x {
@@ -3434,12 +3468,15 @@ impl WorldController {
                     let i = self.idx(z, x, y);
                     if self.tile_array[i].is_some() {
                         let logic_height = self.tile_array[i].as_ref().unwrap().logic_height;
-                        let visible_from_map = self.tile_visible(
-                            self.tile_visibility_map_offset / 32,
-                            self.tile_visibility_map_offset % 32,
-                            (x - self.camera_position_tile_x) + 25,
-                            (y - self.camera_position_tile_y) + 25,
-                        );
+                        let visible_from_map = !trust_visibility_map
+                            || self.tile_visible(
+                                self.tile_visibility_map_offset / 32,
+                                self.tile_visibility_map_offset % 32,
+                                (x - self.camera_position_tile_x)
+                                    + crate::config::BASE_DRAW_DISTANCE,
+                                (y - self.camera_position_tile_y)
+                                    + crate::config::BASE_DRAW_DISTANCE,
+                            );
                         if logic_height > plane
                             || (!visible_from_map
                                 && vertex_heights[z as usize][x as usize][y as usize]
@@ -3465,11 +3502,11 @@ impl WorldController {
 
         for pass in 0..2 {
             for z in self.current_position_z..self.map_size_z {
-                for offset_x in -25..=0 {
+                for offset_x in -self.draw_distance..=0 {
                     let x = self.camera_position_tile_x + offset_x;
                     let x2 = self.camera_position_tile_x - offset_x;
                     if x >= self.current_position_x || x2 < self.map_bounds_x {
-                        for offset_y in -25..=0 {
+                        for offset_y in -self.draw_distance..=0 {
                             let y = self.camera_position_tile_y + offset_y;
                             let y2 = self.camera_position_tile_y - offset_y;
                             if x >= self.current_position_x {

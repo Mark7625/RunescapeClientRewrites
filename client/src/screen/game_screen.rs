@@ -6,6 +6,7 @@ use std::sync::Arc;
 use flate2::read::GzDecoder;
 
 use crate::boot::GameAssets;
+use crate::config::BASE_SCENE_SIZE;
 use crate::cache::{Archive, FileCache};
 use crate::camera::Camera;
 use crate::definition::item_definition;
@@ -104,6 +105,8 @@ pub struct GameScreen {
 
     render_count: i32,
     tile_render_count: Vec<Vec<i32>>,
+    scene_size: i32,
+    scene_offset: i32,
     camera_shake_roll: [f64; 5],
     mru_nodes: std::cell::RefCell<crate::collection::Cache<crate::model::Model>>,
     rs_interface_model_cache: std::cell::RefCell<crate::collection::Cache<crate::model::Model>>,
@@ -230,7 +233,18 @@ pub struct GameScreen {
 }
 
 impl GameScreen {
-    pub fn new(cache_dir: &Path, assets: GameAssets, player_name: String, hide_roofs: bool) -> Self {
+    pub fn new(
+        cache_dir: &Path,
+        assets: GameAssets,
+        player_name: String,
+        hide_roofs: bool,
+        extended_map_chunks: u32,
+        draw_distance: i32,
+    ) -> Self {
+        let scene_size = crate::config::scene_size(extended_map_chunks);
+        let scene_offset = crate::config::scene_offset(extended_map_chunks);
+        let mut assets = assets;
+        assets.world_controller.set_draw_distance(draw_distance);
         let archive_title = {
             let mut cache = open_title_cache(cache_dir);
             let data = cache
@@ -255,7 +269,9 @@ impl GameScreen {
             viewport_initialised: false,
             last_minimap_plane: -1,
             render_count: 0,
-            tile_render_count: vec![vec![0; 104]; 104],
+            tile_render_count: vec![vec![0; scene_size as usize]; scene_size as usize],
+            scene_size,
+            scene_offset,
             camera_shake_roll: [0.0; 5],
             mru_nodes: std::cell::RefCell::new(crate::collection::Cache::new(260)),
             rs_interface_model_cache: std::cell::RefCell::new(crate::collection::Cache::new(30)),
@@ -365,6 +381,14 @@ impl GameScreen {
         screen.assets.minimap.setup_image_producer();
         screen.change_gender();
         screen
+    }
+
+    pub fn set_draw_distance(&mut self, draw_distance: i32) {
+        if draw_distance == self.assets.world_controller.draw_distance() {
+            return;
+        }
+        self.assets.world_controller.set_draw_distance(draw_distance);
+        self.viewport_initialised = false;
     }
 
     pub fn stop_midi(&self) {
@@ -1267,13 +1291,20 @@ impl GameScreen {
         plane: i32,
         session: &Session,
     ) {
-        let base_x = (region_x - 6) * 8;
-        let base_y = (region_y - 6) * 8;
+        let base_x = (region_x - 6) * 8 - self.scene_offset;
+        let base_y = (region_y - 6) * 8 - self.scene_offset;
+        let block_min_x = base_x.div_euclid(64);
+        let block_max_x = (base_x + self.scene_size - 1).div_euclid(64);
+        let block_min_y = base_y.div_euclid(64);
+        let block_max_y = (base_y + self.scene_size - 1).div_euclid(64);
 
         if self.region.is_none() {
             self.region = Some(Region::new(
-                vec![vec![vec![0i32; 104]; 104]; 4],
-                vec![vec![vec![0i32; 105]; 105]; 4],
+                vec![vec![vec![0i32; self.scene_size as usize]; self.scene_size as usize]; 4],
+                vec![
+                    vec![vec![0i32; self.scene_size as usize + 1]; self.scene_size as usize + 1];
+                    4
+                ],
                 self.assets.rasterizer.low_memory,
             ));
         }
@@ -1299,39 +1330,44 @@ impl GameScreen {
         let mut map_cache = open_map_cache(&self.cache_dir);
 
         if !world.load_generated_map {
-            let mut missing_blocks = Vec::new();
-            for x in (region_x - 6) / 8..=(region_x + 6) / 8 {
-                for y in (region_y - 6) / 8..=(region_y + 6) / 8 {
-                    let block_x = x * 64 - base_x;
-                    let block_y = y * 64 - base_y;
-                    let terrain_id = self.assets.on_demand.lock().unwrap().get_map_id(0, x, y);
-                    let data = if terrain_id != -1 {
-                        map_cache
-                            .decompress(terrain_id)
-                            .and_then(|d| gunzip(&d))
-                            .or_else(|| {
-                                crate::ondemand::fetch_blocking(
-                                    3,
-                                    terrain_id,
-                                    std::time::Duration::from_secs(5),
-                                )
-                            })
-                    } else {
-                        None
+            let centre_x = (region_x - 6) * 8 + BASE_SCENE_SIZE / 2;
+            let centre_y = (region_y - 6) * 8 + BASE_SCENE_SIZE / 2;
+            let mut blocks: Vec<MapBlock> = Vec::new();
+            for x in block_min_x..=block_max_x {
+                for y in block_min_y..=block_max_y {
+                    let (terrain_id, object_id) = {
+                        let on_demand = self.assets.on_demand.lock().unwrap();
+                        (on_demand.get_map_id(0, x, y), on_demand.get_map_id(1, x, y))
                     };
-                    if let Some(data) = &data {
-                        region.load_terrain_block(
-                            data,
-                            block_y,
-                            block_x,
-                            base_x,
-                            base_y,
-                            &mut self.assets.collision_maps,
-                            &cosine,
-                        );
-                    } else {
-                        missing_blocks.push((block_x, block_y));
-                    }
+                    let distance_x = x * 64 + 32 - centre_x;
+                    let distance_y = y * 64 + 32 - centre_y;
+                    blocks.push(MapBlock {
+                        block_x: x * 64 - base_x,
+                        block_y: y * 64 - base_y,
+                        terrain_id,
+                        object_id,
+                        distance: distance_x * distance_x + distance_y * distance_y,
+                    });
+                }
+            }
+            blocks.sort_by_key(|block| block.distance);
+
+            let fetched = fetch_map_blocks(&self.cache_dir, &blocks);
+
+            let mut missing_blocks = Vec::new();
+            for (block, data) in blocks.iter().zip(fetched.iter()) {
+                if let Some(data) = &data.0 {
+                    region.load_terrain_block(
+                        data,
+                        block.block_y,
+                        block.block_x,
+                        base_x,
+                        base_y,
+                        &mut self.assets.collision_maps,
+                        &cosine,
+                    );
+                } else {
+                    missing_blocks.push((block.block_x, block.block_y));
                 }
             }
             if region_y < 800 {
@@ -1340,36 +1376,18 @@ impl GameScreen {
                 }
             }
 
-            for x in (region_x - 6) / 8..=(region_x + 6) / 8 {
-                for y in (region_y - 6) / 8..=(region_y + 6) / 8 {
-                    let block_x = x * 64 - base_x;
-                    let block_y = y * 64 - base_y;
-                    let object_id = self.assets.on_demand.lock().unwrap().get_map_id(1, x, y);
-                    if object_id == -1 {
-                        continue;
-                    }
-                    let object_data = map_cache
-                        .decompress(object_id)
-                        .and_then(|d| gunzip(&d))
-                        .or_else(|| {
-                            crate::ondemand::fetch_blocking(
-                                3,
-                                object_id,
-                                std::time::Duration::from_secs(5),
-                            )
-                        });
-                    if let Some(data) = object_data {
-                        region.load_object_block(
-                            block_x,
-                            &mut self.assets.collision_maps,
-                            block_y,
-                            &mut self.assets.world_controller,
-                            &data,
-                            &self.assets.game_object_definition_index,
-                            &self.assets.animation_sequences,
-                            self.tick,
-                        );
-                    }
+            for (block, data) in blocks.iter().zip(fetched.iter()) {
+                if let Some(data) = &data.1 {
+                    region.load_object_block(
+                        block.block_x,
+                        &mut self.assets.collision_maps,
+                        block.block_y,
+                        &mut self.assets.world_controller,
+                        data,
+                        &self.assets.game_object_definition_index,
+                        &self.assets.animation_sequences,
+                        self.tick,
+                    );
                 }
             }
         } else {
@@ -1541,7 +1559,7 @@ impl GameScreen {
                 && player.queued_animation_id == player.stand_animation_id;
             let x = player.x >> 7;
             let y = player.y >> 7;
-            if !(0..104).contains(&x) || !(0..104).contains(&y) {
+            if !(0..self.scene_size).contains(&x) || !(0..self.scene_size).contains(&y) {
                 continue;
             }
             if player.player_model.is_some()
@@ -1649,7 +1667,9 @@ impl GameScreen {
             }
             let npc_width = npc.x >> 7;
             let npc_height = npc.y >> 7;
-            if !(0..104).contains(&npc_width) || !(0..104).contains(&npc_height) {
+            if !(0..self.scene_size).contains(&npc_width)
+                || !(0..self.scene_size).contains(&npc_height)
+            {
                 continue;
             }
             if npc.boundary_dimension == 1 && (npc.x & 0x7f) == 64 && (npc.y & 0x7f) == 64 {
@@ -1855,10 +1875,11 @@ impl GameScreen {
                     .assets
                     .game_object_definition_index
                     .get_definition(existing_object_id);
-                if x + object.size_x > 103
-                    || y + object.size_x > 103
-                    || x + object.size_y > 103
-                    || y + object.size_y > 103
+                let limit = self.scene_size - 1;
+                if x + object.size_x > limit
+                    || y + object.size_x > limit
+                    || x + object.size_y > limit
+                    || y + object.size_y > limit
                 {
                     return;
                 }
@@ -2334,6 +2355,11 @@ impl GameScreen {
                     _ => {}
                 }
             }
+            crate::config::set_active_far_clip(
+                self.assets.world_controller.draw_distance(),
+                self.camera.zoom,
+            );
+            self.assets.world_controller.set_zoom(self.camera.zoom);
             self.assets
                 .rasterizer
                 .set_bounds(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
@@ -2525,8 +2551,8 @@ impl GameScreen {
                     .and_then(|n| n.as_ref())
                     .map(|npc| (npc.x / 32 - local_x / 32, npc.y / 32 - local_y / 32)),
                 2 => {
-                    let base_x = (world.region_x - 6) * 8;
-                    let base_y = (world.region_y - 6) * 8;
+                    let base_x = (world.region_x - 6) * 8 - self.scene_offset;
+                    let base_y = (world.region_y - 6) * 8 - self.scene_offset;
                     Some((
                         ((world.hint_icon_x - base_x) * 4 + 2) - local_x / 32,
                         ((world.hint_icon_y - base_y) * 4 + 2) - local_y / 32,
@@ -3281,8 +3307,8 @@ impl GameScreen {
             return;
         }
         let Some(region) = &self.region else { return };
-        let base_x = (world.region_x - 6) * 8;
-        let base_y = (world.region_y - 6) * 8;
+        let base_x = (world.region_x - 6) * 8 - self.scene_offset;
+        let base_y = (world.region_y - 6) * 8 - self.scene_offset;
         let x = ((world.hint_icon_x - base_x) << 7) + world.hint_icon_draw_tile_x;
         let y = ((world.hint_icon_y - base_y) << 7) + world.hint_icon_draw_tile_y;
         let projected = crate::camera::calculate_screen_position(
@@ -4014,8 +4040,8 @@ impl GameScreen {
                             }
                         }
                     }
-                    let base_x = (world.region_x - 6) * 8;
-                    let base_y = (world.region_y - 6) * 8;
+                    let base_x = (world.region_x - 6) * 8 - self.scene_offset;
+                    let base_y = (world.region_y - 6) * 8 - self.scene_offset;
                     self.menu.push(
                         &format!(
                             "Examine @cya@{object_name} @gre@(@whi@{object_id}@gre@) (@whi@{},{}@gre@)",
@@ -4599,9 +4625,16 @@ impl GameScreen {
         cross_type: i32,
         minimap_click: Option<(i32, i32)>,
     ) -> bool {
-        const SIZE: usize = 104;
-        let mut way_points = vec![vec![0i32; SIZE]; SIZE];
-        let mut distance_values = vec![vec![0x5f5e0ffi32; SIZE]; SIZE];
+        let size = self.scene_size as usize;
+        let walk_min = self.scene_offset;
+        let walk_max = self.scene_offset + crate::config::BASE_SCENE_SIZE - 1;
+        if !(walk_min..=walk_max).contains(&start_x) || !(walk_min..=walk_max).contains(&start_y) {
+            return false;
+        }
+        let end_x = end_x.clamp(walk_min, walk_max);
+        let end_y = end_y.clamp(walk_min, walk_max);
+        let mut way_points = vec![vec![0i32; size]; size];
+        let mut distance_values = vec![vec![0x5f5e0ffi32; size]; size];
         way_points[start_x as usize][start_y as usize] = 99;
         distance_values[start_x as usize][start_y as usize] = 0;
         let collision_map = &self.assets.collision_maps[world.plane as usize];
@@ -4661,7 +4694,7 @@ impl GameScreen {
             }
             let new_distance = distance_values[current_x as usize][current_y as usize] + 1;
             let cd = &collision_map.clipping_data;
-            if current_x > 0
+            if current_x > walk_min
                 && way_points[(current_x - 1) as usize][current_y as usize] == 0
                 && (cd[(current_x - 1) as usize][current_y as usize] & 0x1280108) == 0
             {
@@ -4669,7 +4702,7 @@ impl GameScreen {
                 way_points[(current_x - 1) as usize][current_y as usize] = 2;
                 distance_values[(current_x - 1) as usize][current_y as usize] = new_distance;
             }
-            if current_x < SIZE as i32 - 1
+            if current_x < walk_max
                 && way_points[(current_x + 1) as usize][current_y as usize] == 0
                 && (cd[(current_x + 1) as usize][current_y as usize] & 0x1280180) == 0
             {
@@ -4677,7 +4710,7 @@ impl GameScreen {
                 way_points[(current_x + 1) as usize][current_y as usize] = 8;
                 distance_values[(current_x + 1) as usize][current_y as usize] = new_distance;
             }
-            if current_y > 0
+            if current_y > walk_min
                 && way_points[current_x as usize][(current_y - 1) as usize] == 0
                 && (cd[current_x as usize][(current_y - 1) as usize] & 0x1280102) == 0
             {
@@ -4685,7 +4718,7 @@ impl GameScreen {
                 way_points[current_x as usize][(current_y - 1) as usize] = 1;
                 distance_values[current_x as usize][(current_y - 1) as usize] = new_distance;
             }
-            if current_y < SIZE as i32 - 1
+            if current_y < walk_max
                 && way_points[current_x as usize][(current_y + 1) as usize] == 0
                 && (cd[current_x as usize][(current_y + 1) as usize] & 0x1280120) == 0
             {
@@ -4693,8 +4726,8 @@ impl GameScreen {
                 way_points[current_x as usize][(current_y + 1) as usize] = 4;
                 distance_values[current_x as usize][(current_y + 1) as usize] = new_distance;
             }
-            if current_x > 0
-                && current_y > 0
+            if current_x > walk_min
+                && current_y > walk_min
                 && way_points[(current_x - 1) as usize][(current_y - 1) as usize] == 0
                 && (cd[(current_x - 1) as usize][(current_y - 1) as usize] & 0x128010e) == 0
                 && (cd[(current_x - 1) as usize][current_y as usize] & 0x1280108) == 0
@@ -4704,8 +4737,8 @@ impl GameScreen {
                 way_points[(current_x - 1) as usize][(current_y - 1) as usize] = 3;
                 distance_values[(current_x - 1) as usize][(current_y - 1) as usize] = new_distance;
             }
-            if current_x < SIZE as i32 - 1
-                && current_y > 0
+            if current_x < walk_max
+                && current_y > walk_min
                 && way_points[(current_x + 1) as usize][(current_y - 1) as usize] == 0
                 && (cd[(current_x + 1) as usize][(current_y - 1) as usize] & 0x1280183) == 0
                 && (cd[(current_x + 1) as usize][current_y as usize] & 0x1280180) == 0
@@ -4715,8 +4748,8 @@ impl GameScreen {
                 way_points[(current_x + 1) as usize][(current_y - 1) as usize] = 9;
                 distance_values[(current_x + 1) as usize][(current_y - 1) as usize] = new_distance;
             }
-            if current_x > 0
-                && current_y < SIZE as i32 - 1
+            if current_x > walk_min
+                && current_y < walk_max
                 && way_points[(current_x - 1) as usize][(current_y + 1) as usize] == 0
                 && (cd[(current_x - 1) as usize][(current_y + 1) as usize] & 0x1280138) == 0
                 && (cd[(current_x - 1) as usize][current_y as usize] & 0x1280108) == 0
@@ -4726,8 +4759,8 @@ impl GameScreen {
                 way_points[(current_x - 1) as usize][(current_y + 1) as usize] = 6;
                 distance_values[(current_x - 1) as usize][(current_y + 1) as usize] = new_distance;
             }
-            if current_x < SIZE as i32 - 1
-                && current_y < SIZE as i32 - 1
+            if current_x < walk_max
+                && current_y < walk_max
                 && way_points[(current_x + 1) as usize][(current_y + 1) as usize] == 0
                 && (cd[(current_x + 1) as usize][(current_y + 1) as usize] & 0x12801e0) == 0
                 && (cd[(current_x + 1) as usize][current_y as usize] & 0x1280180) == 0
@@ -4744,10 +4777,10 @@ impl GameScreen {
             'deviation: for deviation in 1..2 {
                 for deviation_x in (end_x - deviation)..=(end_x + deviation) {
                     for deviation_y in (end_y - deviation)..=(end_y + deviation) {
-                        if deviation_x >= 0
-                            && deviation_y >= 0
-                            && deviation_x < SIZE as i32
-                            && deviation_y < SIZE as i32
+                        if deviation_x >= walk_min
+                            && deviation_y >= walk_min
+                            && deviation_x <= walk_max
+                            && deviation_y <= walk_max
                             && distance_values[deviation_x as usize][deviation_y as usize]
                                 < max_steps_non_inclusive
                         {
@@ -4794,8 +4827,8 @@ impl GameScreen {
         if path.is_empty() {
             return click_type != 1;
         }
-        let base_x = (world.region_x - 6) * 8;
-        let base_y = (world.region_y - 6) * 8;
+        let base_x = (world.region_x - 6) * 8 - self.scene_offset;
+        let base_y = (world.region_y - 6) * 8 - self.scene_offset;
         self.current_walking_queue_size += path.len().min(25) as i32;
         if self.current_walking_queue_size >= 92 {
             session.send(36, |out| out.put_int(0));
@@ -5235,8 +5268,8 @@ impl GameScreen {
         if action >= 2000 {
             action -= 2000;
         }
-        let base_x = (world.region_x - 6) * 8;
-        let base_y = (world.region_y - 6) * 8;
+        let base_x = (world.region_x - 6) * 8 - self.scene_offset;
+        let base_y = (world.region_y - 6) * 8 - self.scene_offset;
         let player_waypoint_x = world.local_player().waypoint_x[0];
         let player_waypoint_y = world.local_player().waypoint_y[0];
         match action {
@@ -6841,9 +6874,8 @@ impl GameScreen {
         const MINIMAP_ZOOM_MIN: i32 = -150;
         const MINIMAP_ZOOM_MAX: i32 = 100;
         const WORLD_ZOOM_STEP: i32 = 32;
-        const WORLD_ZOOM_MIN: i32 = -500;
-        // Capped at 500 (not higher) so the worst-case camera-to-player distance stays well clear of the 3500-unit object cull distance.
-        const WORLD_ZOOM_MAX: i32 = 500;
+        const WORLD_ZOOM_MIN: i32 = crate::config::WORLD_ZOOM_MIN;
+        const WORLD_ZOOM_MAX: i32 = crate::config::WORLD_ZOOM_MAX;
 
         if Self::over_minimap(cursor_x, cursor_y) {
             if minimap_zoom_enabled {
@@ -7190,6 +7222,62 @@ fn open_title_cache(cache_dir: &Path) -> FileCache {
 }
 
 // OnDemandFetcher's dataType order is [model, anim, midi, map], and caches[dataType+1] in Java, so maps are idx4/store5.
+struct MapBlock {
+    block_x: i32,
+    block_y: i32,
+    terrain_id: i32,
+    object_id: i32,
+    distance: i32,
+}
+
+fn load_map_file(cache: &mut FileCache, id: i32) -> Option<Vec<u8>> {
+    if id == -1 {
+        return None;
+    }
+    cache
+        .decompress(id)
+        .and_then(|data| gunzip(&data))
+        .or_else(|| crate::ondemand::fetch_blocking(3, id, std::time::Duration::from_secs(5)))
+}
+
+type MapBlockData = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn fetch_map_blocks(cache_dir: &Path, blocks: &[MapBlock]) -> Vec<MapBlockData> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if blocks.is_empty() {
+        return Vec::new();
+    }
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(blocks.len())
+        .min(8);
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<MapBlockData>> = Mutex::new(vec![(None, None); blocks.len()]);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                let mut cache = open_map_cache(cache_dir);
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= blocks.len() {
+                        break;
+                    }
+                    let block = &blocks[index];
+                    let terrain = load_map_file(&mut cache, block.terrain_id);
+                    let object = load_map_file(&mut cache, block.object_id);
+                    results.lock().unwrap()[index] = (terrain, object);
+                }
+            });
+        }
+    });
+
+    results.into_inner().unwrap()
+}
+
 fn open_map_cache(cache_dir: &Path) -> FileCache {
     use std::fs::OpenOptions;
     let data_file = OpenOptions::new()

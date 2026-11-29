@@ -208,8 +208,10 @@ impl Minimap {
         }
 
         let angle = (camera_horizontal + self.rotation) & 0x7ff;
-        let centre_x = 48 + local_x / 32;
-        let centre_y = 464 - local_y / 32;
+        let scene_offset = crate::config::active_scene_offset();
+        let scene_size = crate::config::active_scene_size() as usize;
+        let centre_x = 48 + (local_x - scene_offset * 128) / 32;
+        let centre_y = 464 - (local_y - scene_offset * 128) / 32;
         self.minimap_image.rotate(
             &mut self.minimap_image_producer,
             151,
@@ -258,8 +260,8 @@ impl Minimap {
             }
         }
 
-        for x in 0..104 {
-            for y in 0..104 {
+        for x in 0..scene_size {
+            for y in 0..scene_size {
                 if !ground_items[x][y].is_empty() {
                     let map_x = (x as i32 * 4 + 2) - local_x / 32;
                     let map_y = (y as i32 * 4 + 2) - local_y / 32;
@@ -364,23 +366,32 @@ impl Minimap {
             *pixel = 0;
         }
 
+        let offset = crate::config::active_scene_offset();
+
         for y in 1..103 {
             let mut pixel = (24628 + (103 - y) * 512 * 4) as usize;
             for x in 1..103 {
-                if (tile_flags[plane as usize][x as usize][y as usize] & 0x18) == 0 {
+                if (tile_flags[plane as usize][(x + offset) as usize][(y + offset) as usize]
+                    & 0x18)
+                    == 0
+                {
                     world_controller.draw_minimap_tile(
-                        x,
-                        y,
+                        x + offset,
+                        y + offset,
                         plane,
                         &mut self.minimap_image.pixels,
                         pixel,
                     );
                 }
-                if plane < 3 && (tile_flags[(plane + 1) as usize][x as usize][y as usize] & 8) != 0
+                if plane < 3
+                    && (tile_flags[(plane + 1) as usize][(x + offset) as usize]
+                        [(y + offset) as usize]
+                        & 8)
+                        != 0
                 {
                     world_controller.draw_minimap_tile(
-                        x,
-                        y,
+                        x + offset,
+                        y + offset,
                         plane + 1,
                         &mut self.minimap_image.pixels,
                         pixel,
@@ -396,25 +407,32 @@ impl Minimap {
         let secondary_colour = ((238 + rand_i32(21)) - 10) << 16;
         for y in 1..103 {
             for x in 1..103 {
-                if (tile_flags[plane as usize][x as usize][y as usize] & 0x18) == 0 {
-                    self.draw_minimap_scene(
-                        world_controller,
-                        primary_colour,
-                        secondary_colour,
-                        x,
-                        y,
-                        plane,
-                        game_object_defs,
-                    );
-                }
-                if plane < 3 && (tile_flags[(plane + 1) as usize][x as usize][y as usize] & 8) != 0
+                if (tile_flags[plane as usize][(x + offset) as usize][(y + offset) as usize]
+                    & 0x18)
+                    == 0
                 {
                     self.draw_minimap_scene(
                         world_controller,
                         primary_colour,
                         secondary_colour,
-                        x,
-                        y,
+                        x + offset,
+                        y + offset,
+                        plane,
+                        game_object_defs,
+                    );
+                }
+                if plane < 3
+                    && (tile_flags[(plane + 1) as usize][(x + offset) as usize]
+                        [(y + offset) as usize]
+                        & 8)
+                        != 0
+                {
+                    self.draw_minimap_scene(
+                        world_controller,
+                        primary_colour,
+                        secondary_colour,
+                        x + offset,
+                        y + offset,
                         plane + 1,
                         game_object_defs,
                     );
@@ -436,6 +454,9 @@ impl Minimap {
         z: i32,
         game_object_defs: &GameObjectDefinitionIndex,
     ) {
+        let scene_offset = crate::config::active_scene_offset();
+        let window_x = x - scene_offset;
+        let window_y = y - scene_offset;
         let uid = world_controller.get_wall_object_hash(x, y, z);
         if uid != 0 {
             // Walls
@@ -447,7 +468,7 @@ impl Minimap {
             } else {
                 line_colour
             };
-            let pixel = (24624 + x * 4 + (103 - y) * 512 * 4) as usize;
+            let pixel = (24624 + window_x * 4 + (103 - window_y) * 512 * 4) as usize;
             let object_id = (uid >> 14) & 0x7fff;
             let definition = game_object_defs.get_definition(object_id);
             if definition.map_scene != -1 {
@@ -455,8 +476,8 @@ impl Minimap {
                     definition.map_scene,
                     definition.size_x,
                     definition.size_y,
-                    x,
-                    y,
+                    window_x,
+                    window_y,
                 );
             } else {
                 if type_ == 0 || type_ == 2 {
@@ -541,13 +562,13 @@ impl Minimap {
                     definition.map_scene,
                     definition.size_x,
                     definition.size_y,
-                    x,
-                    y,
+                    window_x,
+                    window_y,
                 );
             } else if type_ == 9 {
                 // Diagonal walls and doors
                 let colour = if uid > 0 { 0xee0000 } else { 0xeeeeee };
-                let pixel = (24624 + x * 4 + (103 - y) * 512 * 4) as usize;
+                let pixel = (24624 + window_x * 4 + (103 - window_y) * 512 * 4) as usize;
                 if direction == 0 || direction == 2 {
                     self.minimap_image.pixels[pixel + 1536] = colour;
                     self.minimap_image.pixels[pixel + 1024 + 1] = colour;
@@ -571,8 +592,8 @@ impl Minimap {
                     definition.map_scene,
                     definition.size_x,
                     definition.size_y,
-                    x,
-                    y,
+                    window_x,
+                    window_y,
                 );
             }
         }
@@ -609,8 +630,9 @@ impl Minimap {
         game_object_defs: &GameObjectDefinitionIndex,
     ) {
         self.minimap_hint_count = 0;
-        for x in 0..104 {
-            for y in 0..104 {
+        let scene_size = crate::config::active_scene_size();
+        for x in 0..scene_size {
+            for y in 0..scene_size {
                 let mut hash = world_controller.get_ground_decoration_hash(x, y, plane);
                 if hash != 0 {
                     hash = (hash >> 14) & 0x7fff;
@@ -634,7 +656,7 @@ impl Minimap {
                                     draw_point_x -= 1;
                                 }
                                 if random_direction == 1
-                                    && draw_point_x < 103
+                                    && draw_point_x < scene_size - 1
                                     && draw_point_x < x + 3
                                     && (clipping_flags[(draw_point_x + 1) as usize]
                                         [draw_point_y as usize]
@@ -654,7 +676,7 @@ impl Minimap {
                                     draw_point_y -= 1;
                                 }
                                 if random_direction == 3
-                                    && draw_point_y < 103
+                                    && draw_point_y < scene_size - 1
                                     && draw_point_y < y + 3
                                     && (clipping_flags[draw_point_x as usize]
                                         [(draw_point_y + 1) as usize]

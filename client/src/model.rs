@@ -144,7 +144,7 @@ impl Model {
         let k2 = z * y_camera_sine + j2 * y_camera_cosine >> 16;
         let l2 = self.diagonal_2d_above_origin * y_camera_cosine >> 16;
         let i3 = k2 + l2;
-        if i3 <= 50 || k2 >= 3500 {
+        if i3 <= 50 || k2 >= crate::config::active_far_clip() {
             return None;
         }
         let j3 = y * x_camera_sine + x * x_camera_cosine >> 16;

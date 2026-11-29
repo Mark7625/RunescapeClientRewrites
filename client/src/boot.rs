@@ -168,6 +168,7 @@ pub struct BootSequence {
     low_memory: bool,
     host: String,
     on_demand_enabled: bool,
+    scene_size: i32,
 
     font_bold: Option<GameFont>,
     title_screen: Option<TitleScreen>,
@@ -211,6 +212,7 @@ impl BootSequence {
         low_memory: bool,
         host: &str,
         on_demand_enabled: bool,
+        scene_size: i32,
     ) -> Self {
         let mut timer = BootTimer::new(bench_enabled);
         timer.record(0, "Loading...");
@@ -237,6 +239,7 @@ impl BootSequence {
             low_memory,
             host: host.to_string(),
             on_demand_enabled,
+            scene_size,
             font_bold: Some(font_bold),
             title_screen: Some(title_screen),
             archive_interface: None,
@@ -453,8 +456,11 @@ impl BootSequence {
                 }
             }
             Stage::LoadSounds => {
-                self.world_controller = Some(WorldController::new());
-                self.collision_maps = (0..4).map(|_| CollisionMap::new()).collect();
+                let scene_size = self.scene_size;
+                self.world_controller = Some(WorldController::new(scene_size, scene_size));
+                self.collision_maps = (0..4)
+                    .map(|_| CollisionMap::new(scene_size, scene_size))
+                    .collect();
                 self.timer.record(56, "Scene arrays allocated");
                 self.stage = Stage::AllocateSceneArrays;
                 StepOutcome::InProgress {
@@ -942,7 +948,7 @@ mod effect_synthesis_test {
     #[test]
     #[ignore]
     fn every_effect_encodes_without_panicking() {
-        let mut boot = BootSequence::new(std::path::Path::new("cache"), false, false, "127.0.0.1", false);
+        let mut boot = BootSequence::new(std::path::Path::new("cache"), false, false, "127.0.0.1", false, crate::config::BASE_SCENE_SIZE);
         loop {
             if let StepOutcome::Done = boot.step() {
                 break;
@@ -968,7 +974,7 @@ mod effect_synthesis_test {
     #[test]
     #[ignore]
     fn censor_does_not_panic() {
-        let mut boot = BootSequence::new(std::path::Path::new("cache"), false, false, "127.0.0.1", false);
+        let mut boot = BootSequence::new(std::path::Path::new("cache"), false, false, "127.0.0.1", false, crate::config::BASE_SCENE_SIZE);
         loop {
             if let StepOutcome::Done = boot.step() {
                 break;

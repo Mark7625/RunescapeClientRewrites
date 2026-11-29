@@ -6,3 +6,5 @@ hide_roofs=true
 on_demand=false
 fps_limit=0
 vsync=false
+extended_map_chunks=0
+draw_distance=0

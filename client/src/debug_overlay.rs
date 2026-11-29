@@ -13,6 +13,8 @@ pub struct OverlayStats {
     pub memory_kb: u64,
     pub fps_limit: u32,
     pub vsync: bool,
+    pub draw_distance: i32,
+    pub draw_distance_max: i32,
 }
 
 #[derive(Default)]
@@ -20,6 +22,7 @@ pub struct OverlayRequests {
     pub backend: Option<BackendChoice>,
     pub vsync: Option<bool>,
     pub fps_limit: Option<u32>,
+    pub draw_distance: Option<i32>,
 }
 
 pub struct DebugOverlay {
@@ -118,6 +121,19 @@ impl DebugOverlay {
                 ui.add(egui::Slider::new(&mut fps_limit, 0..=500).text("cap (0 = unlimited)"));
                 if fps_limit != stats.fps_limit {
                     requests.fps_limit = Some(fps_limit);
+                }
+
+                ui.separator();
+                ui.label("Draw distance (tiles):");
+                let mut draw_distance = stats.draw_distance;
+                let response = ui.add(egui::Slider::new(
+                    &mut draw_distance,
+                    0..=stats.draw_distance_max,
+                ));
+                let committed = response.drag_stopped()
+                    || (response.changed() && !response.dragged());
+                if committed && draw_distance != stats.draw_distance {
+                    requests.draw_distance = Some(draw_distance);
                 }
 
                 ui.separator();

@@ -95,8 +95,8 @@ impl Region {
         vertex_heights: Vec<Vec<Vec<i32>>>,
         low_memory: bool,
     ) -> Self {
-        let region_size_x = 104;
-        let region_size_y = 104;
+        let region_size_x = render_rule_flags[0].len() as i32;
+        let region_size_y = render_rule_flags[0][0].len() as i32;
         Region {
             plane: 0,
             lowest_plane: 99,
@@ -208,8 +208,8 @@ impl Region {
         rasterizer: &mut Rasterizer,
     ) {
         for plane in 0..4 {
-            for x in 0..104 {
-                for y in 0..104 {
+            for x in 0..self.region_size_x {
+                for y in 0..self.region_size_y {
                     if (self.render_rule_flags[plane as usize][x as usize][y as usize] & 1) == 1 {
                         let mut marking_plane = plane;
                         if (self.render_rule_flags[1][x as usize][y as usize] & 2) == 2 {
@@ -900,7 +900,7 @@ impl Region {
                     let object_type = stream.get_unsigned_byte() >> 2;
                     let object_x = region_offset_x + region_x;
                     let object_y = region_offset_y + region_y;
-                    if object_x > 0 && object_y > 0 && object_x < 103 && object_y < 103 {
+                    if object_x > 0 && object_y > 0 && object_x < self.region_size_x - 1 && object_y < self.region_size_y - 1 {
                         let object_definition = game_object_defs.get_definition(object_id);
                         if object_type != 22
                             || !self.low_memory
@@ -977,7 +977,7 @@ impl Region {
                 let orientation = hash & 3;
                 let x = tile_x + block_x;
                 let y = tile_y + block_y;
-                if x > 0 && y > 0 && x < 103 && y < 103 {
+                if x > 0 && y > 0 && x < self.region_size_x - 1 && y < self.region_size_y - 1 {
                     let mut marking_plane = tile_plane;
                     if (self.render_rule_flags[1][x as usize][y as usize] & 2) == 2 {
                         marking_plane -= 1;
@@ -1065,7 +1065,7 @@ impl Region {
                             object_definition.size_x,
                             region_x & 7,
                         );
-                    if x > 0 && y > 0 && x < 103 && y < 103 {
+                    if x > 0 && y > 0 && x < self.region_size_x - 1 && y < self.region_size_y - 1 {
                         let mut marking_plane = plane;
                         if (self.render_rule_flags[1][x as usize][y as usize] & 2) == 2 {
                             marking_plane -= 1;
@@ -1679,9 +1679,9 @@ impl Region {
             for tile_x in 0..64 {
                 for tile_y in 0..64 {
                     if block_x + tile_x > 0
-                        && block_x + tile_x < 103
+                        && block_x + tile_x < self.region_size_x - 1
                         && block_y + tile_y > 0
-                        && block_y + tile_y < 103
+                        && block_y + tile_y < self.region_size_y - 1
                     {
                         collision_map[plane as usize].clipping_data[(block_x + tile_x) as usize]
                             [(block_y + tile_y) as usize] &= 0xfeffffffu32 as i32;
@@ -1725,9 +1725,9 @@ impl Region {
         for region_x in 0..8 {
             for region_y in 0..8 {
                 if map_region_x + region_x > 0
-                    && map_region_x + region_x < 103
+                    && map_region_x + region_x < self.region_size_x - 1
                     && map_region_y + region_y > 0
-                    && map_region_y + region_y < 103
+                    && map_region_y + region_y < self.region_size_y - 1
                 {
                     collision_map[block_plane as usize].clipping_data
                         [(map_region_x + region_x) as usize]
@@ -1786,7 +1786,7 @@ impl Region {
         offset_x: i32,
         cosine: &[i32],
     ) {
-        if tile_x >= 0 && tile_x < 104 && tile_y >= 0 && tile_y < 104 {
+        if tile_x >= 0 && tile_x < self.region_size_x && tile_y >= 0 && tile_y < self.region_size_y {
             self.render_rule_flags[tile_z as usize][tile_x as usize][tile_y as usize] = 0;
             loop {
                 // Rust-only guard against truncated terrain data (Java would crash here).

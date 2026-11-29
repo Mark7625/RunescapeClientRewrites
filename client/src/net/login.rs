@@ -306,7 +306,19 @@ mod login_integration_test {
         use crate::screen::GameScreen;
         use std::path::Path;
 
-        let mut boot = BootSequence::new(Path::new("cache"), false, false, "127.0.0.1", false);
+        let extended_map_chunks: u32 = std::env::var("EXT_CHUNKS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        crate::config::set_active_scene(extended_map_chunks);
+        let mut boot = BootSequence::new(
+            Path::new("cache"),
+            false,
+            false,
+            "127.0.0.1",
+            false,
+            crate::config::scene_size(extended_map_chunks),
+        );
         loop {
             if let crate::boot::StepOutcome::Done = boot.step() {
                 break;
@@ -337,6 +349,8 @@ mod login_integration_test {
                     assets,
                     "rsscrntest".to_string(),
                     false,
+                    extended_map_chunks,
+                    crate::config::resolve_draw_distance(extended_map_chunks, 0),
                 );
                 let mut screen = DrawingArea::new(765, 503);
                 for _ in 0..30 {

@@ -349,7 +349,10 @@ impl World {
             region_dirty: false,
             construct_map_tiles: vec![vec![vec![-1; 13]; 13]; 4],
             load_generated_map: false,
-            ground_items: vec![vec![vec![Vec::new(); 104]; 104]; 4],
+            ground_items: {
+                let size = crate::config::active_scene_size() as usize;
+                vec![vec![vec![Vec::new(); size]; size]; 4]
+            },
             ground_item_dirty: Vec::new(),
             hint_icon_type: 0,
             hint_icon_npc_id: 0,
@@ -746,9 +749,10 @@ impl World {
             }
             let x = stream.read_bits(7);
             let y = stream.read_bits(7);
+            let scene_offset = crate::config::active_scene_offset();
             self.players[LOCAL_PLAYER_ID].as_mut().unwrap().set_pos(
-                y,
-                x,
+                y + scene_offset,
+                x + scene_offset,
                 clear_waypoint_queue == 1,
                 &self.animation_sequences,
             );
@@ -1255,7 +1259,7 @@ impl World {
         let player_position_y = self.local_player().y >> 7;
         let x = player_position_x + ((position_offset >> 4) & 7);
         let y = player_position_y + (position_offset & 7);
-        if (0..104).contains(&x) && (0..104).contains(&y) {
+        if (0..crate::config::active_scene_size()).contains(&x) && (0..crate::config::active_scene_size()).contains(&y) {
             self.ground_items[self.plane as usize][x as usize][y as usize]
                 .push((item_id, item_count));
             self.ground_item_dirty.push((x, y));
@@ -1271,7 +1275,7 @@ impl World {
         let target_item_id = stream.get_unsigned_le_short();
         let target_item_amount = stream.get_unsigned_le_short();
         let item_count = stream.get_unsigned_le_short();
-        if (0..104).contains(&x) && (0..104).contains(&y) {
+        if (0..crate::config::active_scene_size()).contains(&x) && (0..crate::config::active_scene_size()).contains(&y) {
             let items = &mut self.ground_items[self.plane as usize][x as usize][y as usize];
             if let Some(entry) = items.iter_mut().find(|&&mut (id, count)| {
                 id == (target_item_id & 0x7fff) && count == target_item_amount
@@ -1291,7 +1295,7 @@ impl World {
         let graphic_id = stream.get_unsigned_le_short();
         let draw_height = stream.get_unsigned_byte();
         let delay = stream.get_unsigned_le_short();
-        if (0..104).contains(&x) && (0..104).contains(&y) {
+        if (0..crate::config::active_scene_size()).contains(&x) && (0..crate::config::active_scene_size()).contains(&y) {
             self.pending_stationary_graphics
                 .push(PendingStationaryGraphic {
                     x: x * 128 + 64,
@@ -1315,7 +1319,7 @@ impl World {
         let object_type = data >> 2;
         let orientation = data & 3;
         let type_ = OBJECT_TYPES[object_type as usize];
-        if (0..104).contains(&x) && (0..104).contains(&y) {
+        if (0..crate::config::active_scene_size()).contains(&x) && (0..crate::config::active_scene_size()).contains(&y) {
             self.pending_object_spawns.push(PendingObjectSpawn {
                 delay_until_respawn: -1,
                 id2: object_id,
@@ -1340,7 +1344,7 @@ impl World {
         let player_position_y = self.local_player().y >> 7;
         let x = player_position_x + ((position_offset >> 4) & 7);
         let y = player_position_y + (position_offset & 7);
-        if (0..104).contains(&x) && (0..104).contains(&y) {
+        if (0..crate::config::active_scene_size()).contains(&x) && (0..crate::config::active_scene_size()).contains(&y) {
             self.pending_object_spawns.push(PendingObjectSpawn {
                 delay_until_respawn: -1,
                 id2: -1,
@@ -1408,10 +1412,10 @@ impl World {
         let speed = stream.get_unsigned_le_short();
         let initial_slope = stream.get_unsigned_byte();
         let distance_from_source = stream.get_unsigned_byte();
-        if (0..104).contains(&x)
-            && (0..104).contains(&y)
-            && (0..104).contains(&offset_x)
-            && (0..104).contains(&offset_y)
+        if (0..crate::config::active_scene_size()).contains(&x)
+            && (0..crate::config::active_scene_size()).contains(&y)
+            && (0..crate::config::active_scene_size()).contains(&offset_x)
+            && (0..crate::config::active_scene_size()).contains(&offset_y)
             && graphic_id != 0xffff
         {
             self.pending_projectiles.push(PendingProjectile {
@@ -1439,7 +1443,7 @@ impl World {
         let player_position_y = self.local_player().y >> 7;
         let x = player_position_x + ((position_offset >> 4) & 7);
         let y = player_position_y + (position_offset & 7);
-        if (0..104).contains(&x) && (0..104).contains(&y) {
+        if (0..crate::config::active_scene_size()).contains(&x) && (0..crate::config::active_scene_size()).contains(&y) {
             let items = &mut self.ground_items[self.plane as usize][x as usize][y as usize];
             if let Some(pos) = items.iter().position(|&(id, _)| id == (item_id & 0x7fff)) {
                 items.remove(pos);
@@ -2012,7 +2016,7 @@ impl World {
         let y0 = stream.get_unsigned_byte_s();
         for x in x0..x0 + 8 {
             for y in y0..y0 + 8 {
-                if (0..104).contains(&x) && (0..104).contains(&y) {
+                if (0..crate::config::active_scene_size()).contains(&x) && (0..crate::config::active_scene_size()).contains(&y) {
                     let items = &mut self.ground_items[self.plane as usize][x as usize][y as usize];
                     if !items.is_empty() {
                         items.clear();
@@ -2150,7 +2154,7 @@ impl World {
         let orientation = object_data & 3;
         let type_ = OBJECT_TYPES[object_type as usize];
         let animation_id = stream.get_unsigned_le_short_a();
-        if (0..103).contains(&x) && (0..103).contains(&y) {
+        if (0..crate::config::active_scene_size() - 1).contains(&x) && (0..crate::config::active_scene_size() - 1).contains(&y) {
             self.pending_animate_objects.push(PendingAnimateObject {
                 x,
                 y,
