@@ -1,6 +1,6 @@
-# RunescapeClientRust
+# RunescapeClientRewrites
 
-Rewriting old RuneScape private server clients in Rust, aiming to run on desktop, mobile, and web from one codebase.
+Rewriting old RuneScape private server clients in Rust/C++, aiming to run on desktop, mobile, and web from one codebase.
 
 ## Goals
 
