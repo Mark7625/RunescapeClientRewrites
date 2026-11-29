@@ -21,6 +21,7 @@ pub struct GpuPresenter {
     frame_texture: wgpu::Texture,
     frame_bind_group: wgpu::BindGroup,
     viewport_target_view: wgpu::TextureView,
+    viewport_depth_view: wgpu::TextureView,
     viewport_bind_group: wgpu::BindGroup,
 
     triangle_pipeline: wgpu::RenderPipeline,
@@ -153,6 +154,43 @@ pub(crate) fn world_projection(view: CameraView, width: f32, height: f32, far: f
 }
 
 pub(crate) const VIEWPORT_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+pub(crate) const VIEWPORT_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+pub(crate) fn viewport_depth_texture(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("viewport_depth"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: VIEWPORT_DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+pub(crate) fn viewport_depth_attachment(
+    view: &wgpu::TextureView,
+) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Clear(1.0),
+            store: wgpu::StoreOp::Store,
+        }),
+        stencil_ops: None,
+    }
+}
 
 pub(crate) const VERTEX_ATTRIBUTES: &[wgpu::VertexAttribute] = &[
     wgpu::VertexAttribute {
@@ -248,7 +286,13 @@ pub(crate) fn viewport_pipeline(
             compilation_options: Default::default(),
         }),
         primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: VIEWPORT_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
@@ -426,6 +470,8 @@ impl GpuPresenter {
         });
         let viewport_target_view =
             viewport_target.create_view(&wgpu::TextureViewDescriptor::default());
+        let viewport_depth_view =
+            viewport_depth_texture(&device, viewport_width, viewport_height);
         let viewport_rect = rect_buffer(&device, 0.0, 0.0, 1.0, 1.0);
         let viewport_bind_group = quad_bind_group(
             &device,
@@ -569,6 +615,7 @@ impl GpuPresenter {
             frame_texture,
             frame_bind_group,
             viewport_target_view,
+            viewport_depth_view,
             viewport_bind_group,
             triangle_pipeline,
             triangle_bind_group,
@@ -849,7 +896,9 @@ impl GpuPresenter {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: Some(viewport_depth_attachment(
+                    &self.viewport_depth_view,
+                )),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -1013,19 +1062,232 @@ mod projection_test {
 mod offscreen_test {
     use super::*;
 
-    fn headless() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+    static HEADLESS: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> =
+        std::sync::OnceLock::new();
+
+    fn headless() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
+        HEADLESS
+            .get_or_init(|| {
+                let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::all(),
+                    ..wgpu::InstanceDescriptor::new_without_display_handle()
+                });
+                let adapter =
+                    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::HighPerformance,
+                        compatible_surface: None,
+                        force_fallback_adapter: false,
+                        apply_limit_buckets: false,
+                    }))
+                    .ok()?;
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+            })
+            .as_ref()
+    }
+
+
+    fn render_centre(vertices: &[GpuVertex]) -> Option<(u8, u8, u8)> {
+        let (device, queue) = headless()?;
+        let (width, height) = (64u32, 64u32);
+        let layout = viewport_bind_group_layout(&device);
+        let pipeline = viewport_pipeline(&device, &layout);
+
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 80,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        let view = CameraView {
+            origin: [0.0, 0.0, 0.0],
+            yaw_sin: 0.0,
+            yaw_cos: 1.0,
+            pitch_sin: 0.0,
+            pitch_cos: 1.0,
+        };
+        let mut uniform = [0.0f32; 20];
+        uniform[..16].copy_from_slice(&world_projection(
+            view,
+            width as f32,
+            height as f32,
+            3500.0,
+        ));
+        uniform[16] = 0.8;
+        queue.write_buffer(&uniform_buffer, 0, bytemuck::cast_slice(&uniform));
+
+        let texture_array = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let texture_view = texture_array.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: VIEWPORT_TARGET_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_view = viewport_depth_texture(&device, width, height);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (width * height * 4) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(viewport_depth_attachment(&depth_view)),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+            pass.draw(0..vertices.len() as u32, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        });
+        let data = slice.get_mapped_range().expect("failed to map readback buffer");
+        let centre = (((height / 2) * width + width / 2) * 4) as usize;
+        let pixel = (data[centre + 2], data[centre + 1], data[centre]);
+        drop(data);
+        Some(pixel)
+    }
+
+    fn quad(depth: f32, hsl: u32) -> [GpuVertex; 3] {
+        let span = 4000.0f32;
+        [
+            GpuVertex {
+                world: [-span, -span, depth],
+                hsl,
+                uv: [0.0; 2],
+                texture_id: -1,
+            },
+            GpuVertex {
+                world: [span, -span, depth],
+                hsl,
+                uv: [0.0; 2],
+                texture_id: -1,
+            },
+            GpuVertex {
+                world: [0.0, span, depth],
+                hsl,
+                uv: [0.0; 2],
+                texture_id: -1,
+            },
+        ]
+    }
+
+    #[test]
+    fn depth_buffer_orders_geometry_regardless_of_submission_order() {
+        let near_hsl = 0x3a5u32;
+        let far_hsl = 0x05fu32;
+
+        let mut near_first = Vec::new();
+        near_first.extend_from_slice(&quad(300.0, near_hsl));
+        near_first.extend_from_slice(&quad(1200.0, far_hsl));
+
+        let mut far_first = Vec::new();
+        far_first.extend_from_slice(&quad(1200.0, far_hsl));
+        far_first.extend_from_slice(&quad(300.0, near_hsl));
+
+        let Some(a) = render_centre(&near_first) else {
+            eprintln!("no gpu adapter available, skipping");
+            return;
+        };
+        let b = render_centre(&far_first).expect("adapter disappeared");
+
+        assert_eq!(
+            a, b,
+            "submission order changed the result, so depth testing is not resolving occlusion"
+        );
     }
 
     #[test]
@@ -1145,6 +1407,7 @@ mod offscreen_test {
             view_formats: &[],
         });
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_view = viewport_depth_texture(&device, width, height);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (width * height * 4) as u64,
@@ -1166,7 +1429,7 @@ mod offscreen_test {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: Some(viewport_depth_attachment(&depth_view)),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -1201,7 +1464,10 @@ mod offscreen_test {
 
         let slice = readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        });
         let data = slice.get_mapped_range().expect("failed to map readback buffer");
         let centre = (((height / 2) * width + width / 2) * 4) as usize;
         let (b, g, r) = (data[centre], data[centre + 1], data[centre + 2]);
