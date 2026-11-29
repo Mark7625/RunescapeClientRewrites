@@ -1,1 +1,8 @@
 /.idea
+/bridge/target
+/client/cache
+/client/target
+/reference-java/build
+/server/.gradle
+/server/build
+/web

@@ -10,11 +10,18 @@ Rewriting old RuneScape private server clients in Rust/C++, aiming to run on des
 - Take advantage of multiple CPU cores / multithreading where the original was single-threaded
 - Target desktop, mobile, and web (WASM) from the same codebase
 
+## Porting a revision
+
+[PORTING.md](PORTING.md) is the playbook, written out of the 317 port: the order the phases want
+to happen in (map the protocol, login screen, login, interfaces, completeness pass, rendering,
+then modernization and web), the conventions that held up, and the specific mistakes that cost
+real time. [AGENTS.md](AGENTS.md) holds the standing rules.
+
 ## Branches
 
 Each revision is developed on its own branch, named after the client's revision number.
 
-- [`317`](../../tree/317) - first test revision, a small and simple early client, used to prove out the approach
+- [`317`](https://github.com/Mark7625/RunescapeClientRewrites/tree/317-rust) - first test revision, a small and simple early client, used to prove out the approach
 
 ## Status
 
