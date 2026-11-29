@@ -107,6 +107,8 @@ pub struct GameScreen {
     tile_render_count: Vec<Vec<i32>>,
     scene_size: i32,
     scene_offset: i32,
+    gpu_triangle_buffer: Vec<crate::gfx::GpuVertex>,
+    gpu_texture_generation: Vec<u32>,
     camera_shake_roll: [f64; 5],
     mru_nodes: std::cell::RefCell<crate::collection::Cache<crate::model::Model>>,
     rs_interface_model_cache: std::cell::RefCell<crate::collection::Cache<crate::model::Model>>,
@@ -116,7 +118,7 @@ pub struct GameScreen {
     spawn_object_list: Vec<crate::game_object::GameObjectSpawnRequest>,
 
     viewport: DrawingArea,
-    gpu_texture_snapshot: Vec<Option<(Vec<i32>, usize)>>,
+    gpu_texture_snapshot: Vec<(usize, Vec<i32>, usize)>,
     tab_image_producer: DrawingArea,
     chatbox_image_producer: DrawingArea,
     top_side_icon_image_producer: DrawingArea,
@@ -232,6 +234,7 @@ pub struct GameScreen {
     player_name: String,
 }
 
+
 impl GameScreen {
     pub fn new(
         cache_dir: &Path,
@@ -272,6 +275,8 @@ impl GameScreen {
             tile_render_count: vec![vec![0; scene_size as usize]; scene_size as usize],
             scene_size,
             scene_offset,
+            gpu_triangle_buffer: Vec::new(),
+            gpu_texture_generation: vec![u32::MAX; 50],
             camera_shake_roll: [0.0; 5],
             mru_nodes: std::cell::RefCell::new(crate::collection::Cache::new(260)),
             rs_interface_model_cache: std::cell::RefCell::new(crate::collection::Cache::new(30)),
@@ -2368,7 +2373,11 @@ impl GameScreen {
                 .set_drawing_area(VIEWPORT_HEIGHT, 0, VIEWPORT_WIDTH, 0);
             // Clear first - unlike Java's canvas, terrain here doesn't cover every pixel yet.
             self.viewport.clear();
-            self.viewport.gpu_triangles = gpu_active.then(Vec::new);
+            self.viewport.gpu_triangles = gpu_active.then(|| {
+                let mut buffer = std::mem::take(&mut self.gpu_triangle_buffer);
+                buffer.clear();
+                buffer
+            });
             if gpu_active {
                 self.viewport.pixels.fill(crate::gpu::GPU_VIEWPORT_UNDRAWN);
             }
@@ -2429,9 +2438,13 @@ impl GameScreen {
             self.update_entities(world);
             self.draw_head_icon(world);
             if gpu_active {
-                self.gpu_texture_snapshot = self.texel_textures_snapshot();
+                let snapshot = self.texel_textures_snapshot();
+                self.gpu_texture_snapshot = snapshot;
             }
             self.animate_texture(texture_id_snapshot);
+            if let Some(buffer) = self.viewport.gpu_triangles.take() {
+                self.gpu_triangle_buffer = buffer;
+            }
         }
 
         if !self.chrome_drawn {
@@ -2609,23 +2622,27 @@ impl GameScreen {
         self.scroll_hold_ticks = 0;
     }
 
-    pub fn take_viewport_triangles(&mut self) -> Vec<crate::gfx::GpuVertex> {
-        self.viewport.gpu_triangles.take().unwrap_or_default()
+    pub fn viewport_triangles(&self) -> &[crate::gfx::GpuVertex] {
+        &self.gpu_triangle_buffer
     }
 
-    pub fn texel_textures(&mut self) -> Vec<Option<(Vec<i32>, usize)>> {
+    pub fn texel_textures(&mut self) -> Vec<(usize, Vec<i32>, usize)> {
         std::mem::take(&mut self.gpu_texture_snapshot)
     }
 
-    fn texel_textures_snapshot(&self) -> Vec<Option<(Vec<i32>, usize)>> {
-        (0..50)
-            .map(|id| {
-                self.assets
-                    .rasterizer
-                    .texel_rgba(id)
-                    .map(|(texels, size)| (texels.to_vec(), size))
-            })
-            .collect()
+    fn texel_textures_snapshot(&mut self) -> Vec<(usize, Vec<i32>, usize)> {
+        let mut changed = Vec::new();
+        for id in 0..50 {
+            let generation = self.assets.rasterizer.texture_generation(id);
+            if generation == self.gpu_texture_generation[id] {
+                continue;
+            }
+            self.gpu_texture_generation[id] = generation;
+            if let Some((texels, size)) = self.assets.rasterizer.texel_rgba(id) {
+                changed.push((id, texels.to_vec(), size));
+            }
+        }
+        changed
     }
 
     #[allow(clippy::too_many_arguments)]

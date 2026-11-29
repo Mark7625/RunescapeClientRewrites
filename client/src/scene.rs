@@ -2651,11 +2651,15 @@ impl WorldController {
         cosine_y: i32,
     ) {
         let vertex_count = shaped_tile.vertex_x.len();
-        let mut screen_x = vec![0i32; vertex_count];
-        let mut screen_y = vec![0i32; vertex_count];
-        let mut viewspace_x_all = vec![0i32; vertex_count];
-        let mut viewspace_y_all = vec![0i32; vertex_count];
-        let mut viewspace_z_all = vec![0i32; vertex_count];
+        const MAX_TILE_VERTICES: usize = 16;
+        let mut screen_x = [0i32; MAX_TILE_VERTICES];
+        let mut screen_y = [0i32; MAX_TILE_VERTICES];
+        let mut viewspace_x_all = [0i32; MAX_TILE_VERTICES];
+        let mut viewspace_y_all = [0i32; MAX_TILE_VERTICES];
+        let mut viewspace_z_all = [0i32; MAX_TILE_VERTICES];
+        if vertex_count > MAX_TILE_VERTICES {
+            return;
+        }
         for triangle in 0..vertex_count {
             let mut viewspace_x = shaped_tile.vertex_x[triangle] - self.camera_pos_x;
             let mut viewspace_y = shaped_tile.vertex_y[triangle] - self.camera_pos_z;

@@ -85,7 +85,10 @@ impl Model {
         let camera_depth = translation_y * sine_x_w + translation_z * cosine_x_w >> 16;
 
         let vertex_count = self.vertex_count as usize;
-        let mut scratch = RenderScratch::new(vertex_count);
+        let mut lease = ScratchLease::take();
+        let model_scratch = lease.get();
+        model_scratch.render.resize(vertex_count);
+        let scratch = &mut model_scratch.render;
         for vertex in 0..vertex_count {
             let mut x = self.vertices_x[vertex];
             let mut y = self.vertices_y[vertex];
@@ -119,7 +122,7 @@ impl Model {
             scratch.vertex_moved_z[vertex] = z;
         }
 
-        self.rasterize_triangles(rasterizer, drawing_area, &scratch, false, false, 0, None);
+        self.rasterize_triangles(rasterizer, drawing_area, lease.get(), false, false, 0, None);
     }
 
     // `pick`/`uid` thread the mouse-pick cursor state explicitly instead of Java's
@@ -215,7 +218,10 @@ impl Model {
         }
 
         let vertex_count = self.vertex_count as usize;
-        let mut scratch = RenderScratch::new(vertex_count);
+        let mut lease = ScratchLease::take();
+        let model_scratch = lease.get();
+        model_scratch.render.resize(vertex_count);
+        let scratch = &mut model_scratch.render;
         for vertex in 0..vertex_count {
             let mut x2 = self.vertices_x[vertex];
             let mut y2 = self.vertices_y[vertex];
@@ -251,7 +257,7 @@ impl Model {
         let triangle_hit = self.rasterize_triangles(
             rasterizer,
             drawing_area,
-            &scratch,
+            lease.get(),
             needs_clip,
             pick_triangle_test,
             uid,
@@ -266,16 +272,32 @@ impl Model {
         &self,
         rasterizer: &mut Rasterizer,
         drawing_area: &mut DrawingArea,
-        scratch: &RenderScratch,
+        model_scratch: &mut ModelScratch,
         needs_clip: bool,
         mut pick_triangle_test: bool,
         uid: i32,
         pick: Option<PickRequest>,
     ) -> Option<i32> {
         let bucket_count = (self.diagonal_3d.max(0) as usize) + 1;
-        let mut buckets: Vec<Vec<i32>> = vec![Vec::new(); bucket_count];
-        let mut clip_triangle = vec![false; self.triangle_count as usize];
-        let mut restrict_edges = vec![false; self.triangle_count as usize];
+        let ModelScratch {
+            render: scratch,
+            buckets,
+            clip_triangle,
+            restrict_edges,
+            priority_triangles,
+            priority_depths,
+        } = model_scratch;
+        let scratch = &*scratch;
+        if buckets.len() < bucket_count {
+            buckets.resize_with(bucket_count, Vec::new);
+        }
+        for bucket in buckets[0..bucket_count].iter_mut() {
+            bucket.clear();
+        }
+        clip_triangle.clear();
+        clip_triangle.resize(self.triangle_count as usize, false);
+        restrict_edges.clear();
+        restrict_edges.resize(self.triangle_count as usize, false);
         let mut pick_hit = None;
 
         for triangle in 0..self.triangle_count as usize {
@@ -359,8 +381,14 @@ impl Model {
 
         let mut priority_counts = [0i32; 12];
         let mut priority_depth_sum = [0i32; 12];
-        let mut priority_triangles: Vec<Vec<i32>> = vec![Vec::new(); 12];
-        let mut priority_depths: Vec<Vec<i32>> = vec![Vec::new(); 12];
+        if priority_triangles.len() < 12 {
+            priority_triangles.resize_with(12, Vec::new);
+            priority_depths.resize_with(12, Vec::new);
+        }
+        for i in 0..12 {
+            priority_triangles[i].clear();
+            priority_depths[i].clear();
+        }
 
         for depth in (0..bucket_count).rev() {
             for &triangle in &buckets[depth] {
@@ -2375,6 +2403,50 @@ fn point_in_triangle(
 }
 
 // Java keeps this as static arrays sized 4096 shared across every Model; allocated per-call here.
+#[derive(Default)]
+struct ModelScratch {
+    render: RenderScratch,
+    buckets: Vec<Vec<i32>>,
+    clip_triangle: Vec<bool>,
+    restrict_edges: Vec<bool>,
+    priority_triangles: Vec<Vec<i32>>,
+    priority_depths: Vec<Vec<i32>>,
+}
+
+thread_local! {
+    static MODEL_SCRATCH: std::cell::RefCell<ModelScratch> =
+        std::cell::RefCell::new(ModelScratch::default());
+}
+
+struct ScratchLease(Option<ModelScratch>);
+
+impl ScratchLease {
+    fn take() -> Self {
+        ScratchLease(Some(MODEL_SCRATCH.with(|s| {
+            s.try_borrow_mut()
+                .map(|mut s| std::mem::take(&mut *s))
+                .unwrap_or_default()
+        })))
+    }
+
+    fn get(&mut self) -> &mut ModelScratch {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for ScratchLease {
+    fn drop(&mut self) {
+        if let Some(scratch) = self.0.take() {
+            MODEL_SCRATCH.with(|s| {
+                if let Ok(mut slot) = s.try_borrow_mut() {
+                    *slot = scratch;
+                }
+            });
+        }
+    }
+}
+
+#[derive(Default)]
 struct RenderScratch {
     vertex_screen_x: Vec<i32>,
     vertex_screen_y: Vec<i32>,
@@ -2385,14 +2457,17 @@ struct RenderScratch {
 }
 
 impl RenderScratch {
-    fn new(vertex_count: usize) -> Self {
-        RenderScratch {
-            vertex_screen_x: vec![0; vertex_count],
-            vertex_screen_y: vec![0; vertex_count],
-            vertex_screen_z: vec![0; vertex_count],
-            vertex_moved_x: vec![0; vertex_count],
-            vertex_moved_y: vec![0; vertex_count],
-            vertex_moved_z: vec![0; vertex_count],
+    fn resize(&mut self, vertex_count: usize) {
+        for buffer in [
+            &mut self.vertex_screen_x,
+            &mut self.vertex_screen_y,
+            &mut self.vertex_screen_z,
+            &mut self.vertex_moved_x,
+            &mut self.vertex_moved_y,
+            &mut self.vertex_moved_z,
+        ] {
+            buffer.clear();
+            buffer.resize(vertex_count, 0);
         }
     }
 }

@@ -37,6 +37,7 @@ pub struct GpuPresenter {
     viewport_width: u32,
     viewport_height: u32,
     upload_scratch: Vec<u32>,
+    texture_upload_scratch: Vec<u8>,
     pub backend: wgpu::Backend,
     pub backend_name: String,
     overlay: DebugOverlay,
@@ -430,6 +431,7 @@ impl GpuPresenter {
             viewport_width,
             viewport_height,
             upload_scratch: vec![0u32; (width * height) as usize],
+            texture_upload_scratch: Vec::new(),
             backend: adapter_info.backend,
             backend_name: format!("{:?}", adapter_info.backend),
             overlay,
@@ -443,21 +445,30 @@ impl GpuPresenter {
             self.viewport_width,
             self.viewport_height,
         );
-        let width = self.width;
-        for (i, dst) in self.upload_scratch.iter_mut().enumerate() {
-            let src = pixels[i];
-            let opaque = if key_viewport_hole {
-                let x = (i as u32) % width;
-                let y = (i as u32) / width;
-                !(x >= vx
-                    && x < vx + vw
-                    && y >= vy
-                    && y < vy + vh
-                    && src & GPU_VIEWPORT_UNDRAWN != 0)
-            } else {
-                true
-            };
-            *dst = (src as u32 & 0x00FF_FFFF) | if opaque { 0xFF00_0000 } else { 0 };
+        let width = self.width as usize;
+        if !key_viewport_hole {
+            for (dst, &src) in self.upload_scratch.iter_mut().zip(pixels.iter()) {
+                *dst = (src as u32 & 0x00FF_FFFF) | 0xFF00_0000;
+            }
+        } else {
+            for y in 0..self.height {
+                let start = y as usize * width;
+                let dst_row = &mut self.upload_scratch[start..start + width];
+                let src_row = &pixels[start..start + width];
+                if y < vy || y >= vy + vh {
+                    for (dst, &src) in dst_row.iter_mut().zip(src_row.iter()) {
+                        *dst = (src as u32 & 0x00FF_FFFF) | 0xFF00_0000;
+                    }
+                    continue;
+                }
+                let hole_start = vx as usize;
+                let hole_end = (vx + vw) as usize;
+                for (x, (dst, &src)) in dst_row.iter_mut().zip(src_row.iter()).enumerate() {
+                    let hole =
+                        x >= hole_start && x < hole_end && src & GPU_VIEWPORT_UNDRAWN != 0;
+                    *dst = (src as u32 & 0x00FF_FFFF) | if hole { 0 } else { 0xFF00_0000 };
+                }
+            }
         }
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -480,13 +491,16 @@ impl GpuPresenter {
         );
     }
 
-    fn upload_textures(&mut self, textures: &[Option<(Vec<i32>, usize)>]) {
+    fn upload_textures(&mut self, textures: &[(usize, Vec<i32>, usize)]) {
+        if textures.is_empty() {
+            return;
+        }
         let size = self.texture_array_size as usize;
-        let mut rgba = vec![0u8; size * size * 4];
-        for (layer, entry) in textures.iter().enumerate() {
-            let Some((texels, texel_size)) = entry else {
-                continue;
-            };
+        let mut rgba = std::mem::take(&mut self.texture_upload_scratch);
+        rgba.clear();
+        rgba.resize(size * size * 4, 0);
+        for (layer, texels, texel_size) in textures.iter() {
+            let layer = *layer;
             if *texel_size != size {
                 continue;
             }
@@ -520,6 +534,7 @@ impl GpuPresenter {
                 },
             );
         }
+        self.texture_upload_scratch = rgba;
     }
 
     fn upload_triangles(&mut self, triangles: &[GpuVertex]) {
@@ -633,7 +648,7 @@ impl GpuPresenter {
         window: &Window,
         pixels: &[i32],
         triangles: &[GpuVertex],
-        textures: &[Option<(Vec<i32>, usize)>],
+        textures: &[(usize, Vec<i32>, usize)],
         stats: &OverlayStats,
     ) {
         self.upload_textures(textures);

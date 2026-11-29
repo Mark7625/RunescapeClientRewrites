@@ -314,10 +314,7 @@ impl RenderState {
                         delta_ticks,
                     );
                     if gpu_active {
-                        viewport_gpu_data = Some((
-                            game_screen.take_viewport_triangles(),
-                            game_screen.texel_textures(),
-                        ));
+                        viewport_gpu_data = Some(game_screen.texel_textures());
                     }
                 }
             } else if let Some(title_screen) = &mut self.title_screen {
@@ -338,10 +335,13 @@ impl RenderState {
         match &mut self.presenter {
             Presenter::Gpu(presenter) => {
                 match viewport_gpu_data {
-                    Some((triangles, textures)) => presenter.present_with_viewport(
+                    Some(textures) => presenter.present_with_viewport(
                         &self.window,
                         &self.drawing_area.pixels,
-                        &triangles,
+                        self.game_screen
+                            .as_ref()
+                            .map(|screen| screen.viewport_triangles())
+                            .unwrap_or_default(),
                         &textures,
                         &stats,
                     ),

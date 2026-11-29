@@ -238,6 +238,7 @@ pub struct Rasterizer {
     transparent: Vec<bool>,
     // pub(crate) so GameScreen::animate_texture can read this.
     pub(crate) texture_last_used: Vec<i32>,
+    pub(crate) texture_generation: Vec<u32>,
     pub(crate) texture_get_count: i32,
 }
 
@@ -286,6 +287,7 @@ impl Rasterizer {
             average_texture_colour: vec![0; 50],
             transparent: vec![false; 50],
             texture_last_used: vec![0; 50],
+            texture_generation: vec![0; 50],
             texture_get_count: 0,
         }
     }
@@ -420,10 +422,15 @@ impl Rasterizer {
         }
     }
 
+    pub fn texture_generation(&self, texture_id: usize) -> u32 {
+        self.texture_generation[texture_id]
+    }
+
     pub(crate) fn reset_texture(&mut self, texture_id: usize) {
         if self.texel_cache[texture_id].is_none() {
             return;
         }
+        self.texture_generation[texture_id] = self.texture_generation[texture_id].wrapping_add(1);
         if let Some(pool) = &mut self.texel_array_pool {
             if let Some(texels) = self.texel_cache[texture_id].take() {
                 pool.push(texels);
@@ -434,6 +441,9 @@ impl Rasterizer {
     pub fn clear_texture_cache(&mut self) {
         self.texel_array_pool = None;
         self.texel_cache = vec![None; 50];
+        for generation in self.texture_generation.iter_mut() {
+            *generation = generation.wrapping_add(1);
+        }
     }
 
     pub fn reset_textures(&mut self) {
@@ -441,6 +451,9 @@ impl Rasterizer {
             let texel_size = if self.low_memory { 16384 } else { 0x10000 };
             self.texel_array_pool = Some((0..20).map(|_| vec![0i32; texel_size]).collect());
             self.texel_cache = vec![None; 50];
+            for generation in self.texture_generation.iter_mut() {
+                *generation = generation.wrapping_add(1);
+            }
         }
     }
 
@@ -988,6 +1001,7 @@ impl Rasterizer {
             }
         }
         self.transparent[texture_id] = transparent;
+        self.texture_generation[texture_id] = self.texture_generation[texture_id].wrapping_add(1);
         self.texel_cache[texture_id] = Some(texels);
     }
 
