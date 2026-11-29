@@ -13,7 +13,7 @@ cpal = "0.15"
 wgpu = "30.0.2"
 pollster = "1.0.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }
-egui = "0.37.0"
+egui = { version = "0.37.0", features = ["default_fonts"] }
 egui-wgpu = "0.37.0"
 egui-winit = "0.37.0"
 

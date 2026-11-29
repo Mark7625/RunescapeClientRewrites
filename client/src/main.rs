@@ -9,6 +9,7 @@ mod client_constants;
 mod collection;
 mod config;
 mod culling_cluster;
+mod debug_overlay;
 mod definition;
 mod game_object;
 mod gfx;
@@ -70,13 +71,99 @@ const LOGIN_PORT: u16 = 43594;
 enum Presenter {
     Gpu(gpu::GpuPresenter),
     Software(Surface<Arc<Window>, Arc<Window>>),
+    // Only in place for the moment between dropping the old presenter and building its
+    // replacement; render() still draws the frame, it just has nowhere to present it.
+    None,
+}
+
+fn software_presenter(window: &Arc<Window>) -> Presenter {
+    let context = Context::new(window.clone()).unwrap();
+    let surface = Surface::new(&context, window.clone()).unwrap();
+    Presenter::Software(surface)
+}
+
+fn gpu_presenter(
+    window: &Arc<Window>,
+    backends: wgpu::Backends,
+    texture_array_size: u32,
+) -> Option<gpu::GpuPresenter> {
+    gpu::GpuPresenter::try_with_backends(
+        window.clone(),
+        WIDTH as u32,
+        HEIGHT as u32,
+        4,
+        4,
+        screen::game_screen::VIEWPORT_WIDTH as u32,
+        screen::game_screen::VIEWPORT_HEIGHT as u32,
+        texture_array_size,
+        backends,
+    )
+}
+
+// `choice` of None means "whatever works": primary backends first, then secondary, then the
+// software blitter. Returns the choice actually in use, which differs from the request whenever
+// the requested backend has no usable adapter.
+fn create_presenter(
+    window: &Arc<Window>,
+    choice: Option<debug_overlay::BackendChoice>,
+    texture_array_size: u32,
+) -> (Presenter, debug_overlay::BackendChoice) {
+    use debug_overlay::BackendChoice;
+    match choice {
+        Some(BackendChoice::Software) => {
+            println!("[gpu] software presentation");
+            (software_presenter(window), BackendChoice::Software)
+        }
+        Some(choice) => {
+            let backends = match choice {
+                BackendChoice::Primary => wgpu::Backends::PRIMARY,
+                BackendChoice::Secondary => wgpu::Backends::SECONDARY,
+                BackendChoice::Software => unreachable!(),
+            };
+            match gpu_presenter(window, backends, texture_array_size) {
+                Some(presenter) => {
+                    println!("[gpu] presenting via {}", presenter.backend_name);
+                    (Presenter::Gpu(presenter), choice)
+                }
+                None => {
+                    println!(
+                        "[gpu] requested backend unavailable - falling back to software presentation"
+                    );
+                    (software_presenter(window), BackendChoice::Software)
+                }
+            }
+        }
+        None => {
+            for (choice, backends) in [
+                (BackendChoice::Primary, wgpu::Backends::PRIMARY),
+                (BackendChoice::Secondary, wgpu::Backends::SECONDARY),
+            ] {
+                if let Some(presenter) = gpu_presenter(window, backends, texture_array_size) {
+                    println!("[gpu] presenting via {}", presenter.backend_name);
+                    return (Presenter::Gpu(presenter), choice);
+                }
+            }
+            println!(
+                "[gpu] no usable adapter on any backend - falling back to software presentation"
+            );
+            (software_presenter(window), BackendChoice::Software)
+        }
+    }
 }
 
 struct RenderState {
+    window: Arc<Window>,
     cache_dir: std::path::PathBuf,
     config: ClientConfig,
     low_memory: bool,
     presenter: Presenter,
+    backend_choice: debug_overlay::BackendChoice,
+    texture_array_size: u32,
+    // Requested from the overlay (or F12 while on software) and applied between frames by
+    // App::apply_pending_switch, never from inside render().
+    pending_switch: Option<debug_overlay::BackendChoice>,
+    // Kept outside the presenter so it survives a backend swap.
+    overlay_visible: bool,
     drawing_area: DrawingArea,
     boot: Option<BootSequence>,
     title_screen: Option<TitleScreen>,
@@ -192,13 +279,25 @@ impl RenderState {
             }
         }
 
+        let memory_kb = crate::bench::working_set_kb();
+        let mut switch_request = None;
         match &mut self.presenter {
-            Presenter::Gpu(presenter) => match viewport_gpu_data {
-                Some((triangles, textures)) => {
-                    presenter.present_with_viewport(&self.drawing_area.pixels, &triangles, &textures)
+            Presenter::Gpu(presenter) => {
+                match viewport_gpu_data {
+                    Some((triangles, textures)) => presenter.present_with_viewport(
+                        &self.window,
+                        &self.drawing_area.pixels,
+                        &triangles,
+                        &textures,
+                        self.fps,
+                        memory_kb,
+                    ),
+                    None => {
+                        presenter.present(&self.window, &self.drawing_area.pixels, self.fps, memory_kb)
+                    }
                 }
-                None => presenter.present(&self.drawing_area.pixels),
-            },
+                switch_request = presenter.take_overlay_switch_request();
+            }
             Presenter::Software(surface) => {
                 surface
                     .resize(
@@ -212,6 +311,33 @@ impl RenderState {
                 }
                 buffer.present().unwrap();
             }
+            Presenter::None => {}
+        }
+        if switch_request.is_some() {
+            self.pending_switch = switch_request;
+        }
+    }
+
+    fn toggle_debug_overlay(&mut self) {
+        self.overlay_visible = !self.overlay_visible;
+        match &mut self.presenter {
+            Presenter::Gpu(presenter) => presenter.set_overlay_visible(self.overlay_visible),
+            // egui draws through wgpu, so there is no overlay to show while the software
+            // blitter is presenting - asking for it swaps back to a GPU backend first.
+            _ => {
+                if self.overlay_visible {
+                    self.pending_switch = Some(debug_overlay::BackendChoice::Primary);
+                }
+            }
+        }
+    }
+
+    fn handle_overlay_event(&mut self, event: &WindowEvent) -> bool {
+        match &mut self.presenter {
+            Presenter::Gpu(presenter) if presenter.overlay_visible() => {
+                presenter.handle_overlay_event(&self.window, event)
+            }
+            _ => false,
         }
     }
 
@@ -365,45 +491,116 @@ impl App {
             next_frame: Instant::now(),
         }
     }
+
+    // wgpu's WGL backend makes the GL context current on the window as part of its own drop, so
+    // it panics outright if the window went first - and on exit winit destroys the window before
+    // App's fields are dropped. Releasing the presenter while the window is still alive keeps
+    // teardown in the one order the GL backend tolerates.
+    fn teardown_presenter(&self) {
+        let Some(state) = &self.state else { return };
+        let old = std::mem::replace(&mut state.borrow_mut().presenter, Presenter::None);
+        if let Presenter::Gpu(presenter) = &old {
+            presenter.wait_for_gpu_idle();
+        }
+        drop(old);
+    }
+
+    // Swaps the presenter in place, between frames, with no RefCell borrow held across the
+    // teardown: releasing a DXGI/Vulkan surface can pump window messages, and anything that
+    // re-enters window_event/render while RenderState is already mutably borrowed would panic.
+    // The old presenter also has to be fully dropped before the replacement is built - its
+    // swapchain owns the window surface, and a second one can't be created alongside it.
+    fn apply_pending_switch(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        let Some(choice) = state.borrow_mut().pending_switch.take() else {
+            return;
+        };
+        let (mut window, texture_array_size, overlay_visible) = {
+            let state = state.borrow();
+            if state.backend_choice == choice {
+                return;
+            }
+            (
+                state.window.clone(),
+                state.texture_array_size,
+                state.overlay_visible,
+            )
+        };
+
+        let old = std::mem::replace(&mut state.borrow_mut().presenter, Presenter::None);
+        if let Presenter::Gpu(presenter) = &old {
+            presenter.wait_for_gpu_idle();
+        }
+        // wgpu's GL backend reaches the window through WGL, which calls SetPixelFormat on its
+        // device context, and Win32 honours that only once per HWND - so GL insists on a window
+        // nothing else has presented on, and leaves behind one that nothing else can present on.
+        // Dropping the surface doesn't undo either half, so a GL switch (in or out) is the one
+        // case that needs a brand new window, at the old one's position. Every other combination
+        // - Vulkan/DX12 and the software blitter in any order - reuses the window untouched.
+        // Either way the client itself keeps running: the server session, boot state, loaded
+        // caches and the drawn frame all belong to RenderState, not to the window.
+        let leaving_gl = matches!(&old, Presenter::Gpu(presenter) if presenter.backend == wgpu::Backend::Gl);
+        let entering_gl = choice == debug_overlay::BackendChoice::Secondary;
+        drop(old);
+
+        if leaving_gl || entering_gl {
+            println!("[gpu] GL backend requires a fresh window - recreating it");
+            let position = window.outer_position().ok();
+            let new_window = Arc::new(
+                event_loop
+                    .create_window(window_attributes(position))
+                    .unwrap(),
+            );
+            state.borrow_mut().window = new_window.clone();
+            self.window = Some(new_window.clone());
+            // Last two references to the old window, so this destroys its HWND.
+            drop(window);
+            window = new_window;
+            platform::install_drag_timer(&window, {
+                let render_state = state.clone();
+                Rc::new(RefCell::new(move || render_state.borrow_mut().render()))
+            });
+        }
+
+        let (mut presenter, backend_choice) =
+            create_presenter(&window, Some(choice), texture_array_size);
+        if let Presenter::Gpu(presenter) = &mut presenter {
+            presenter.set_overlay_visible(overlay_visible);
+        }
+
+        {
+            let mut state = state.borrow_mut();
+            state.overlay_visible = overlay_visible && matches!(presenter, Presenter::Gpu(_));
+            state.presenter = presenter;
+            state.backend_choice = backend_choice;
+        }
+        // Paint through the new presenter before a replacement window is shown, so a switch
+        // never flashes an empty window.
+        state.borrow_mut().render();
+        if leaving_gl || entering_gl {
+            window.set_visible(true);
+            window.focus_window();
+        }
+        window.request_redraw();
+    }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let attributes = Window::default_attributes()
-            .with_title("317 Runescape")
-            // Physical, not logical - everything else assumes 1 window pixel == 1 drawing_area
-            // pixel, which a logical size would desync under DPI scaling.
-            .with_inner_size(winit::dpi::PhysicalSize::new(WIDTH as u32, HEIGHT as u32))
-            .with_resizable(false)
-            // `with_resizable(false)` alone leaves the maximize button clickable, which would
-            // change the window size this fixed-size renderer assumes - disable it too.
-            .with_enabled_buttons(WindowButtons::MINIMIZE | WindowButtons::CLOSE)
-            .with_window_icon(load_icon())
-            .with_visible(false);
-        let window = Arc::new(event_loop.create_window(attributes).unwrap());
+        let window = Arc::new(event_loop.create_window(window_attributes(None)).unwrap());
 
         let low_memory = std::env::args().any(|arg| arg == "--lowmem");
-        let presenter = match gpu::GpuPresenter::try_new(
-            window.clone(),
-            WIDTH as u32,
-            HEIGHT as u32,
-            4,
-            4,
-            screen::game_screen::VIEWPORT_WIDTH as u32,
-            screen::game_screen::VIEWPORT_HEIGHT as u32,
-            if low_memory { 64 } else { 128 },
-        ) {
-            Some(gpu_presenter) => {
-                println!("[gpu] presenting via {}", gpu_presenter.backend_name);
-                Presenter::Gpu(gpu_presenter)
-            }
-            None => {
-                println!("[gpu] no usable adapter on any backend - falling back to software presentation");
-                let context = Context::new(window.clone()).unwrap();
-                let surface = Surface::new(&context, window.clone()).unwrap();
-                Presenter::Software(surface)
-            }
-        };
+        let texture_array_size = if low_memory { 64 } else { 128 };
+        let forced_backend = std::env::args().find_map(|arg| match arg.as_str() {
+            "--force-primary" => Some(debug_overlay::BackendChoice::Primary),
+            "--force-secondary" => Some(debug_overlay::BackendChoice::Secondary),
+            "--force-software" => Some(debug_overlay::BackendChoice::Software),
+            _ => None,
+        });
+        let (presenter, backend_choice) =
+            create_presenter(&window, forced_backend, texture_array_size);
         let cache_dir = Path::new("cache").to_path_buf();
         let bench_enabled = std::env::args().any(|arg| arg == "--bench");
         let config = ClientConfig::load(Path::new("config.txt"));
@@ -416,10 +613,15 @@ impl ApplicationHandler for App {
         );
 
         let state = Rc::new(RefCell::new(RenderState {
+            window: window.clone(),
             cache_dir,
             config,
             low_memory,
             presenter,
+            backend_choice,
+            texture_array_size,
+            pending_switch: None,
+            overlay_visible: false,
             drawing_area: DrawingArea::new(WIDTH, HEIGHT),
             boot: Some(boot),
             title_screen: None,
@@ -459,8 +661,16 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let Some(state) = &self.state {
+            if state.borrow_mut().handle_overlay_event(&event) {
+                return;
+            }
+        }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.teardown_presenter();
+                event_loop.exit();
+            }
             // winit's Focused event is already edge-triggered, unlike Java's awtFocus/
             // windowFocused polling, so no extra state is needed.
             WindowEvent::Focused(focused) => {
@@ -619,6 +829,10 @@ impl ApplicationHandler for App {
                                 state.bench_capture = Some(crate::bench::InGameBench::new(50));
                             }
                         }
+                    } else if *named == NamedKey::F12 && pressed {
+                        if let Some(state) = &self.state {
+                            state.borrow_mut().toggle_debug_overlay();
+                        }
                     } else if *named == NamedKey::Control {
                         if let Some(state) = &self.state {
                             let mut state = state.borrow_mut();
@@ -656,7 +870,13 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.teardown_presenter();
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.apply_pending_switch(event_loop);
+
         // Drive boot.step() as fast as its stages run rather than at the normal frame interval.
         let booting = self
             .state
@@ -679,6 +899,28 @@ impl ApplicationHandler for App {
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
+}
+
+// Created hidden in both cases: at startup the first frame is drawn before the window is shown,
+// and a window replaced mid-session is shown only once the new presenter has painted into it.
+fn window_attributes(
+    position: Option<winit::dpi::PhysicalPosition<i32>>,
+) -> winit::window::WindowAttributes {
+    let mut attributes = Window::default_attributes()
+        .with_title("317 Runescape")
+        // Physical, not logical - everything else assumes 1 window pixel == 1 drawing_area
+        // pixel, which a logical size would desync under DPI scaling.
+        .with_inner_size(winit::dpi::PhysicalSize::new(WIDTH as u32, HEIGHT as u32))
+        .with_resizable(false)
+        // `with_resizable(false)` alone leaves the maximize button clickable, which would
+        // change the window size this fixed-size renderer assumes - disable it too.
+        .with_enabled_buttons(WindowButtons::MINIMIZE | WindowButtons::CLOSE)
+        .with_window_icon(load_icon())
+        .with_visible(false);
+    if let Some(position) = position {
+        attributes = attributes.with_position(position);
+    }
+    attributes
 }
 
 fn load_icon() -> Option<Icon> {

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
+use crate::debug_overlay::{BackendChoice, DebugOverlay};
 use crate::gfx::GpuVertex;
 
 const COMPOSITE_SHADER_SRC: &str = include_str!("shaders/composite.wgsl");
@@ -35,7 +36,9 @@ pub struct GpuPresenter {
     viewport_width: u32,
     viewport_height: u32,
     upload_scratch: Vec<u32>,
+    pub backend: wgpu::Backend,
     pub backend_name: String,
+    overlay: DebugOverlay,
 }
 
 fn rect_buffer(device: &wgpu::Device, x: f32, y: f32, w: f32, h: f32) -> wgpu::Buffer {
@@ -75,44 +78,7 @@ fn quad_bind_group(
 
 impl GpuPresenter {
     #[allow(clippy::too_many_arguments)]
-    pub fn try_new(
-        window: Arc<Window>,
-        width: u32,
-        height: u32,
-        viewport_x: u32,
-        viewport_y: u32,
-        viewport_width: u32,
-        viewport_height: u32,
-        texture_array_size: u32,
-    ) -> Option<Self> {
-        Self::try_with_backends(
-            window.clone(),
-            width,
-            height,
-            viewport_x,
-            viewport_y,
-            viewport_width,
-            viewport_height,
-            texture_array_size,
-            wgpu::Backends::PRIMARY,
-        )
-        .or_else(|| {
-            Self::try_with_backends(
-                window,
-                width,
-                height,
-                viewport_x,
-                viewport_y,
-                viewport_width,
-                viewport_height,
-                texture_array_size,
-                wgpu::Backends::SECONDARY,
-            )
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn try_with_backends(
+    pub fn try_with_backends(
         window: Arc<Window>,
         width: u32,
         height: u32,
@@ -123,6 +89,7 @@ impl GpuPresenter {
         texture_array_size: u32,
         backends: wgpu::Backends,
     ) -> Option<Self> {
+        let overlay_window = window.clone();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -439,6 +406,8 @@ impl GpuPresenter {
             mapped_at_creation: false,
         });
 
+        let overlay = DebugOverlay::new(&overlay_window, &device, surface_format);
+
         Some(GpuPresenter {
             device,
             queue,
@@ -461,7 +430,9 @@ impl GpuPresenter {
             viewport_width,
             viewport_height,
             upload_scratch: vec![0u32; (width * height) as usize],
+            backend: adapter_info.backend,
             backend_name: format!("{:?}", adapter_info.backend),
+            overlay,
         })
     }
 
@@ -568,7 +539,33 @@ impl GpuPresenter {
         }
     }
 
-    pub fn present(&mut self, pixels: &[i32]) {
+    pub fn set_overlay_visible(&mut self, visible: bool) {
+        self.overlay.set_visible(visible);
+    }
+
+    pub fn overlay_visible(&self) -> bool {
+        self.overlay.visible()
+    }
+
+    // Called before this presenter is dropped so the device isn't torn down with work still in
+    // flight. The timeout matters more than the wait itself: a wedged GPU must not be able to
+    // block the event loop indefinitely just because the user picked a different backend.
+    pub fn wait_for_gpu_idle(&self) {
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(1)),
+        });
+    }
+
+    pub fn handle_overlay_event(&mut self, window: &Window, event: &winit::event::WindowEvent) -> bool {
+        self.overlay.handle_window_event(window, event)
+    }
+
+    pub fn take_overlay_switch_request(&mut self) -> Option<BackendChoice> {
+        self.overlay.take_switch_request()
+    }
+
+    pub fn present(&mut self, window: &Window, pixels: &[i32], fps: i32, memory_kb: u64) {
         self.upload_frame_texture(pixels, false);
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
@@ -602,15 +599,31 @@ impl GpuPresenter {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.draw(0..6, 0..1);
         }
+        self.overlay.render(
+            window,
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &view,
+            self.width,
+            self.height,
+            fps,
+            memory_kb,
+            &self.backend_name,
+        );
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(surface_texture);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn present_with_viewport(
         &mut self,
+        window: &Window,
         pixels: &[i32],
         triangles: &[GpuVertex],
         textures: &[Option<(Vec<i32>, usize)>],
+        fps: i32,
+        memory_kb: u64,
     ) {
         self.upload_textures(textures);
         self.upload_triangles(triangles);
@@ -683,6 +696,18 @@ impl GpuPresenter {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.draw(0..6, 0..1);
         }
+        self.overlay.render(
+            window,
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &surface_view,
+            self.width,
+            self.height,
+            fps,
+            memory_kb,
+            &self.backend_name,
+        );
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(surface_texture);
     }
