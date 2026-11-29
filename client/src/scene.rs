@@ -812,6 +812,10 @@ impl CollisionMap {
     }
 }
 
+const TILE_FRUSTUM_MARGIN: i32 = 128;
+const TILE_FRUSTUM_RISE: i32 = 2048;
+const TILE_FRUSTUM_DROP: i32 = 512;
+
 pub struct WorldController {
     map_size_z: i32,
     map_size_x: i32,
@@ -1187,6 +1191,91 @@ impl WorldController {
         }
         self.tile_visibility_maps
             [((angle_pointer_y * 32 + angle_pointer_x) * span + x as usize) * span + y as usize]
+    }
+
+    fn in_visibility_map(x: i32, y: i32) -> bool {
+        let filled = crate::config::BASE_DRAW_DISTANCE * 2;
+        x >= 0 && y >= 0 && x < filled && y < filled
+    }
+
+    fn tile_in_frustum(
+        &self,
+        rasterizer: &crate::rasterizer::Rasterizer,
+        drawing_area: &crate::gfx::DrawingArea,
+        vertex_heights: &[Vec<Vec<i32>>],
+        z: i32,
+        x: i32,
+        y: i32,
+    ) -> bool {
+        let plane = &vertex_heights[z as usize];
+        let mut ground_min = i32::MAX;
+        let mut ground_max = i32::MIN;
+        for corner_x in [x, x + 1] {
+            let Some(column) = plane.get(corner_x as usize) else {
+                return true;
+            };
+            for corner_y in [y, y + 1] {
+                let Some(&height) = column.get(corner_y as usize) else {
+                    return true;
+                };
+                ground_min = ground_min.min(height);
+                ground_max = ground_max.max(height);
+            }
+        }
+
+        let lo_x = (x << 7) - self.camera_pos_x - TILE_FRUSTUM_MARGIN;
+        let hi_x = (x << 7) + 128 - self.camera_pos_x + TILE_FRUSTUM_MARGIN;
+        let lo_y = (y << 7) - self.camera_pos_y - TILE_FRUSTUM_MARGIN;
+        let hi_y = (y << 7) + 128 - self.camera_pos_y + TILE_FRUSTUM_MARGIN;
+        let lo_z = ground_min - TILE_FRUSTUM_RISE - self.camera_pos_z;
+        let hi_z = ground_max + TILE_FRUSTUM_DROP - self.camera_pos_z;
+
+        let left = rasterizer.centre_x as i64;
+        let right = (drawing_area.width - rasterizer.centre_x) as i64;
+        let top = rasterizer.centre_y as i64;
+        let bottom = (drawing_area.height - rasterizer.centre_y) as i64;
+
+        let mut behind_near = true;
+        let mut off_left = true;
+        let mut off_right = true;
+        let mut off_top = true;
+        let mut off_bottom = true;
+
+        for corner_x in [lo_x, hi_x] {
+            for corner_y in [lo_y, hi_y] {
+                let rotated_x =
+                    (corner_y * self.curve_sine_x + corner_x * self.curve_cosine_x) >> 16;
+                let rotated_y =
+                    (corner_y * self.curve_cosine_x - corner_x * self.curve_sine_x) >> 16;
+                for corner_z in [lo_z, hi_z] {
+                    let depth =
+                        ((corner_z * self.curve_sine_y + rotated_y * self.curve_cosine_y) >> 16)
+                            as i64;
+                    let height =
+                        ((corner_z * self.curve_cosine_y - rotated_y * self.curve_sine_y) >> 16)
+                            as i64;
+                    let across = (rotated_x as i64) << 9;
+                    let up = height << 9;
+                    if depth >= 50 {
+                        behind_near = false;
+                    }
+                    if across + left * depth >= 0 {
+                        off_left = false;
+                    }
+                    if across - right * depth <= 0 {
+                        off_right = false;
+                    }
+                    if up + top * depth >= 0 {
+                        off_top = false;
+                    }
+                    if up - bottom * depth <= 0 {
+                        off_bottom = false;
+                    }
+                }
+            }
+        }
+
+        !(behind_near || off_left || off_right || off_top || off_bottom)
     }
 
     pub fn apply_bridge_mode(&mut self, x: i32, y: i32) {
@@ -3504,15 +3593,22 @@ impl WorldController {
                     let i = self.idx(z, x, y);
                     if self.tile_array[i].is_some() {
                         let logic_height = self.tile_array[i].as_ref().unwrap().logic_height;
-                        let visible_from_map = !trust_visibility_map
-                            || self.tile_visible(
+                        let map_x =
+                            (x - self.camera_position_tile_x) + crate::config::BASE_DRAW_DISTANCE;
+                        let map_y =
+                            (y - self.camera_position_tile_y) + crate::config::BASE_DRAW_DISTANCE;
+                        let visible_from_map = if !trust_visibility_map {
+                            true
+                        } else if Self::in_visibility_map(map_x, map_y) {
+                            self.tile_visible(
                                 self.tile_visibility_map_offset / 32,
                                 self.tile_visibility_map_offset % 32,
-                                (x - self.camera_position_tile_x)
-                                    + crate::config::BASE_DRAW_DISTANCE,
-                                (y - self.camera_position_tile_y)
-                                    + crate::config::BASE_DRAW_DISTANCE,
-                            );
+                                map_x,
+                                map_y,
+                            )
+                        } else {
+                            self.tile_in_frustum(rasterizer, drawing_area, vertex_heights, z, x, y)
+                        };
                         if logic_height > plane
                             || (!visible_from_map
                                 && vertex_heights[z as usize][x as usize][y as usize]
