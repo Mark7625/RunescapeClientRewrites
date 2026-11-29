@@ -3,6 +3,7 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
+use crate::config::GpuSettings;
 use crate::debug_overlay::{DebugOverlay, OverlayRequests, OverlayStats};
 use crate::gfx::GpuVertex;
 
@@ -25,10 +26,20 @@ pub struct GpuPresenter {
 
     triangle_pipeline: wgpu::RenderPipeline,
     triangle_bind_group: wgpu::BindGroup,
+    triangle_bind_group_layout: wgpu::BindGroupLayout,
     texture_array: wgpu::Texture,
+    texture_array_view: wgpu::TextureView,
     texture_array_size: u32,
+    texture_mip_levels: u32,
     triangle_vertex_buffer: wgpu::Buffer,
     triangle_vertex_capacity: usize,
+
+    // Resolve target for the viewport pass whenever anti-aliasing is on; None means the pass
+    // renders straight into viewport_target_view at one sample per pixel.
+    msaa_view: Option<wgpu::TextureView>,
+    sample_count: u32,
+    supported_sample_counts: Vec<u32>,
+    settings: GpuSettings,
 
     width: u32,
     height: u32,
@@ -40,6 +51,7 @@ pub struct GpuPresenter {
     viewport_size_buffer: wgpu::Buffer,
     palette_brightness: f32,
     texture_upload_scratch: Vec<u8>,
+    mip_scratch: (Vec<u8>, Vec<u8>),
     pub backend: wgpu::Backend,
     pub backend_name: String,
     overlay: DebugOverlay,
@@ -153,6 +165,156 @@ pub(crate) fn world_projection(view: CameraView, width: f32, height: f32, far: f
 }
 
 pub(crate) const VIEWPORT_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+// Mirrors the Viewport struct in viewport.wgsl; the shader reads the matrix, the palette
+// brightness and the extended-renderer settings out of this one buffer.
+pub(crate) const VIEWPORT_UNIFORM_FLOATS: usize = 32;
+pub(crate) const VIEWPORT_UNIFORM_SIZE: u64 = (VIEWPORT_UNIFORM_FLOATS * 4) as u64;
+
+pub(crate) fn viewport_uniform(
+    view: CameraView,
+    width: f32,
+    height: f32,
+    brightness: f32,
+    settings: &GpuSettings,
+) -> [f32; VIEWPORT_UNIFORM_FLOATS] {
+    let mut uniform = [0.0f32; VIEWPORT_UNIFORM_FLOATS];
+    uniform[..16].copy_from_slice(&world_projection(
+        view,
+        width,
+        height,
+        crate::config::active_far_clip() as f32,
+    ));
+    uniform[16] = brightness;
+    uniform[17] = if settings.fog { 1.0 } else { 0.0 };
+    uniform[18] = settings.fog_depth as f32;
+    uniform[19] = crate::config::active_draw_distance() as f32;
+    let colour = settings.fog_colour;
+    uniform[20] = ((colour >> 16) & 0xff) as f32 / 255.0;
+    uniform[21] = ((colour >> 8) & 0xff) as f32 / 255.0;
+    uniform[22] = (colour & 0xff) as f32 / 255.0;
+    uniform[23] = 1.0;
+    uniform[24] = view.origin[0];
+    uniform[25] = view.origin[2];
+    // The outermost ring of tiles is never drawn, so the fade has to stop one tile in.
+    uniform[26] = 128.0;
+    uniform[27] = (crate::config::active_scene_size() - 1) as f32 * 128.0;
+    uniform[28] = if settings.bright_textures { 1.0 } else { 0.0 };
+    uniform
+}
+
+fn texture_sampler(
+    device: &wgpu::Device,
+    settings: &GpuSettings,
+) -> wgpu::Sampler {
+    // Level 0 is off outright, level 1 is mipmaps with no anisotropy (which is what the gpu
+    // plugin's level 1 means too), and anything above that is the anisotropy clamp.
+    let mipmapped = settings.anisotropic_filtering >= 1;
+    let anisotropy = settings.anisotropic_filtering.clamp(1, 16) as u16;
+    // wgpu rejects an anisotropy clamp above 1 unless every filter is linear.
+    let linear = settings.smooth_textures || anisotropy > 1;
+    let filter = if linear {
+        wgpu::FilterMode::Linear
+    } else {
+        wgpu::FilterMode::Nearest
+    };
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("texture_sampler"),
+        mag_filter: filter,
+        min_filter: filter,
+        mipmap_filter: if mipmapped {
+            wgpu::MipmapFilterMode::Linear
+        } else {
+            wgpu::MipmapFilterMode::Nearest
+        },
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        address_mode_w: wgpu::AddressMode::Repeat,
+        lod_max_clamp: if mipmapped { 32.0 } else { 0.0 },
+        anisotropy_clamp: anisotropy,
+        ..Default::default()
+    })
+}
+
+fn texture_mip_levels(size: u32) -> u32 {
+    32 - size.max(1).leading_zeros()
+}
+
+// Falls back to the highest sample count the adapter does support rather than refusing a mode
+// outright, so asking for x16 on hardware that caps at x4 still gets anti-aliased.
+fn resolve_sample_count(supported: &[u32], requested: u32) -> u32 {
+    if requested <= 1 {
+        return 1;
+    }
+    supported
+        .iter()
+        .copied()
+        .filter(|&count| count <= requested)
+        .max()
+        .unwrap_or(1)
+}
+
+// Box-filters one mip level down. The average is weighted by the transparency key so the
+// blacked-out texels don't drag halos into the smaller levels.
+fn downsample(src: &[u8], src_size: usize, dst: &mut Vec<u8>) -> usize {
+    let dst_size = (src_size / 2).max(1);
+    dst.clear();
+    dst.resize(dst_size * dst_size * 4, 0);
+    for y in 0..dst_size {
+        for x in 0..dst_size {
+            let mut rgb = [0u32; 3];
+            let mut alpha = 0u32;
+            let mut opaque = 0u32;
+            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let sx = (x * 2 + dx).min(src_size - 1);
+                let sy = (y * 2 + dy).min(src_size - 1);
+                let texel = (sy * src_size + sx) * 4;
+                alpha += src[texel + 3] as u32;
+                if src[texel + 3] == 0 {
+                    continue;
+                }
+                opaque += 1;
+                for channel in 0..3 {
+                    rgb[channel] += src[texel + channel] as u32;
+                }
+            }
+            let out = (y * dst_size + x) * 4;
+            if opaque > 0 {
+                for channel in 0..3 {
+                    dst[out + channel] = (rgb[channel] / opaque) as u8;
+                }
+            }
+            dst[out + 3] = (alpha / 4) as u8;
+        }
+    }
+    dst_size
+}
+
+fn msaa_view(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    sample_count: u32,
+) -> Option<wgpu::TextureView> {
+    if sample_count <= 1 {
+        return None;
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("viewport_msaa"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count,
+        dimension: wgpu::TextureDimension::D2,
+        format: VIEWPORT_TARGET_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+}
 // Renders captured scene triangles offscreen so the ignored integration test can eyeball what
 // the gpu path actually draws. Textures are substituted with white, so only geometry and
 // ordering are meaningful.
@@ -162,6 +324,7 @@ pub fn debug_render_scene(
     width: u32,
     height: u32,
     brightness: f32,
+    settings: &GpuSettings,
 ) -> Option<Vec<u8>> {
     use wgpu::util::DeviceExt;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -179,15 +342,8 @@ pub fn debug_render_scene(
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
 
     let layout = viewport_bind_group_layout(&device);
-    let pipeline = viewport_pipeline(&device, &layout);
-    let mut uniform = [0.0f32; 20];
-    uniform[..16].copy_from_slice(&world_projection(
-        camera_view(),
-        width as f32,
-        height as f32,
-        crate::config::active_far_clip() as f32,
-    ));
-    uniform[16] = brightness;
+    let pipeline = viewport_pipeline(&device, &layout, 1);
+    let uniform = viewport_uniform(camera_view(), width as f32, height as f32, brightness, settings);
     let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
         contents: bytemuck::cast_slice(&uniform),
@@ -372,7 +528,8 @@ pub(crate) fn viewport_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGro
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                // The fragment stage reads the fog colour out of the same block.
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -403,6 +560,7 @@ pub(crate) fn viewport_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGro
 pub(crate) fn viewport_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
+    sample_count: u32,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("triangle_shader"),
@@ -438,7 +596,10 @@ pub(crate) fn viewport_pipeline(
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })
@@ -456,7 +617,9 @@ impl GpuPresenter {
         viewport_height: u32,
         texture_array_size: u32,
         backends: wgpu::Backends,
+        settings: GpuSettings,
     ) -> Option<Self> {
+        let settings = settings.clamped();
         let overlay_window = window.clone();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
@@ -471,8 +634,26 @@ impl GpuPresenter {
         }))
         .ok()?;
         let adapter_info = adapter.get_info();
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        // Without this the sample counts a format reports are the ones WebGPU guarantees (1 and
+        // 4), so MSAA x2/x8/x16 would be refused even where the adapter supports them.
+        let required_features = adapter.features()
+            & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features,
+            ..Default::default()
+        }))
+        .ok()?;
+        let format_flags = adapter
+            .get_texture_format_features(VIEWPORT_TARGET_FORMAT)
+            .flags;
+        let supported_sample_counts: Vec<u32> = if format_flags
+            .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+        {
+            format_flags.supported_sample_counts()
+        } else {
+            vec![1]
+        };
+        let sample_count = resolve_sample_count(&supported_sample_counts, settings.anti_aliasing);
 
         let caps = surface.get_capabilities(&adapter);
         let surface_format = caps
@@ -499,14 +680,7 @@ impl GpuPresenter {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let texture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            ..Default::default()
-        });
+        let texture_sampler = texture_sampler(&device, &settings);
 
         let quad_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -624,6 +798,9 @@ impl GpuPresenter {
             &sampler,
         );
 
+        // The mip chain is always allocated and always filled; the sampler is what decides
+        // whether anything below level 0 is ever read.
+        let texture_mip_levels = texture_mip_levels(texture_array_size);
         let texture_array = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("texture_array"),
             size: wgpu::Extent3d {
@@ -631,7 +808,7 @@ impl GpuPresenter {
                 height: texture_array_size,
                 depth_or_array_layers: 50,
             },
-            mip_level_count: 1,
+            mip_level_count: texture_mip_levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
@@ -642,7 +819,7 @@ impl GpuPresenter {
 
         let viewport_size_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewport_uniform"),
-            size: 80,
+            size: VIEWPORT_UNIFORM_SIZE,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -667,7 +844,9 @@ impl GpuPresenter {
             ],
         });
 
-        let triangle_pipeline = viewport_pipeline(&device, &triangle_bind_group_layout);
+        let triangle_pipeline =
+            viewport_pipeline(&device, &triangle_bind_group_layout, sample_count);
+        let msaa_view = msaa_view(&device, viewport_width, viewport_height, sample_count);
         let vertex_size = std::mem::size_of::<GpuVertex>() as u64;
 
         let triangle_vertex_capacity = 1 << 16;
@@ -692,10 +871,17 @@ impl GpuPresenter {
             viewport_bind_group,
             triangle_pipeline,
             triangle_bind_group,
+            triangle_bind_group_layout,
             texture_array,
+            texture_array_view,
             texture_array_size,
+            texture_mip_levels,
             triangle_vertex_buffer,
             triangle_vertex_capacity,
+            msaa_view,
+            sample_count,
+            supported_sample_counts,
+            settings,
             width,
             height,
             viewport_x,
@@ -706,6 +892,7 @@ impl GpuPresenter {
             viewport_size_buffer,
             palette_brightness: 1.0,
             texture_upload_scratch: Vec::new(),
+            mip_scratch: (Vec::new(), Vec::new()),
             backend: adapter_info.backend,
             backend_name: format!("{:?}", adapter_info.backend),
             overlay,
@@ -765,12 +952,39 @@ impl GpuPresenter {
         );
     }
 
+    fn write_texture_mip(&self, layer: usize, level: u32, size: usize, data: &[u8]) {
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture_array,
+                mip_level: level,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer as u32,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size as u32 * 4),
+                rows_per_image: Some(size as u32),
+            },
+            wgpu::Extent3d {
+                width: size as u32,
+                height: size as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     fn upload_textures(&mut self, textures: &[(usize, Vec<i32>, usize)]) {
         if textures.is_empty() {
             return;
         }
         let size = self.texture_array_size as usize;
         let mut rgba = std::mem::take(&mut self.texture_upload_scratch);
+        let (mut mip_src, mut mip_dst) = std::mem::take(&mut self.mip_scratch);
         rgba.clear();
         rgba.resize(size * size * 4, 0);
         for (layer, texels, texel_size) in textures.iter() {
@@ -782,33 +996,81 @@ impl GpuPresenter {
                 rgba[i * 4] = ((argb >> 16) & 0xff) as u8;
                 rgba[i * 4 + 1] = ((argb >> 8) & 0xff) as u8;
                 rgba[i * 4 + 2] = (argb & 0xff) as u8;
-                rgba[i * 4 + 3] = 0xff;
+                // Black is the transparency key the original rasterizer uses; carrying it in
+                // the alpha channel is what lets the shader keep testing it after filtering.
+                rgba[i * 4 + 3] = if argb & 0xff_ffff == 0 { 0 } else { 0xff };
             }
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.texture_array,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: layer as u32,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(self.texture_array_size * 4),
-                    rows_per_image: Some(self.texture_array_size),
-                },
-                wgpu::Extent3d {
-                    width: self.texture_array_size,
-                    height: self.texture_array_size,
-                    depth_or_array_layers: 1,
-                },
-            );
+            self.write_texture_mip(layer, 0, size, &rgba);
+
+            mip_src.clear();
+            mip_src.extend_from_slice(&rgba);
+            let mut level_size = size;
+            for level in 1..self.texture_mip_levels {
+                level_size = downsample(&mip_src, level_size, &mut mip_dst);
+                self.write_texture_mip(layer, level, level_size, &mip_dst);
+                std::mem::swap(&mut mip_src, &mut mip_dst);
+            }
         }
         self.texture_upload_scratch = rgba;
+        self.mip_scratch = (mip_src, mip_dst);
+    }
+
+    // Everything but the fog, which is uniform data and so just rides along with the next
+    // frame's viewport uniform.
+    pub fn apply_settings(&mut self, settings: &GpuSettings) {
+        let settings = settings.clamped();
+        let previous = std::mem::replace(&mut self.settings, settings);
+        if settings.anisotropic_filtering != previous.anisotropic_filtering
+            || settings.smooth_textures != previous.smooth_textures
+        {
+            let sampler = texture_sampler(&self.device, &settings);
+            self.triangle_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("triangle_bind_group"),
+                layout: &self.triangle_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.viewport_size_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.texture_array_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            });
+        }
+        let sample_count =
+            resolve_sample_count(&self.supported_sample_counts, settings.anti_aliasing);
+        if sample_count != self.sample_count {
+            self.sample_count = sample_count;
+            self.triangle_pipeline = viewport_pipeline(
+                &self.device,
+                &self.triangle_bind_group_layout,
+                sample_count,
+            );
+            self.msaa_view = msaa_view(
+                &self.device,
+                self.viewport_width,
+                self.viewport_height,
+                sample_count,
+            );
+        }
+    }
+
+    // The modes this adapter can actually anti-alias with, for the overlay to offer.
+    pub fn anti_aliasing_modes(&self) -> Vec<u32> {
+        let mut modes = vec![0u32];
+        modes.extend(
+            crate::config::ANTI_ALIASING_MODES
+                .iter()
+                .copied()
+                .filter(|&mode| mode > 1 && self.supported_sample_counts.contains(&mode)),
+        );
+        modes
     }
 
     fn upload_triangles(&mut self, triangles: &[GpuVertex]) {
@@ -834,17 +1096,30 @@ impl GpuPresenter {
 
     fn update_viewport_uniform(&mut self, brightness: f32) {
         self.palette_brightness = brightness;
-        let projection = world_projection(
+        let uniform = viewport_uniform(
             camera_view(),
             self.viewport_width as f32,
             self.viewport_height as f32,
-            crate::config::active_far_clip() as f32,
+            brightness,
+            &self.settings,
         );
-        let mut uniform = [0.0f32; 20];
-        uniform[..16].copy_from_slice(&projection);
-        uniform[16] = brightness;
         self.queue
             .write_buffer(&self.viewport_size_buffer, 0, bytemuck::cast_slice(&uniform));
+    }
+
+    // Fog has to reach the pixels no geometry covers as well, or the fade would stop dead at the
+    // edge of the drawn scene with the black void showing through behind it.
+    fn viewport_clear_colour(&self) -> wgpu::Color {
+        if !self.settings.fog || self.settings.fog_depth == 0 {
+            return wgpu::Color::BLACK;
+        }
+        let colour = self.settings.fog_colour;
+        wgpu::Color {
+            r: ((colour >> 16) & 0xff) as f64 / 255.0,
+            g: ((colour >> 8) & 0xff) as f64 / 255.0,
+            b: (colour & 0xff) as f64 / 255.0,
+            a: 1.0,
+        }
     }
 
     pub fn set_vsync(&mut self, vsync: bool) {
@@ -958,15 +1233,25 @@ impl GpuPresenter {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
+            let (view, resolve_target) = match &self.msaa_view {
+                Some(msaa) => (msaa, Some(&self.viewport_target_view)),
+                None => (&self.viewport_target_view, None),
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("viewport_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.viewport_target_view,
+                    view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
+                        load: wgpu::LoadOp::Clear(self.viewport_clear_colour()),
+                        // The resolve is what the composite pass reads, so the multisampled
+                        // attachment itself never needs storing back.
+                        store: if resolve_target.is_some() {
+                            wgpu::StoreOp::Discard
+                        } else {
+                            wgpu::StoreOp::Store
+                        },
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -1026,6 +1311,46 @@ impl GpuPresenter {
         );
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(surface_texture);
+    }
+}
+
+#[cfg(test)]
+mod settings_test {
+    use super::*;
+
+    #[test]
+    fn anti_aliasing_falls_back_to_what_the_adapter_supports() {
+        let supported = [1u32, 2, 4];
+        assert_eq!(resolve_sample_count(&supported, 0), 1, "off means one sample");
+        assert_eq!(resolve_sample_count(&supported, 4), 4);
+        assert_eq!(
+            resolve_sample_count(&supported, 16),
+            4,
+            "an unsupported mode has to drop to the best one there is, not to off"
+        );
+        assert_eq!(resolve_sample_count(&[1], 16), 1);
+    }
+
+    #[test]
+    fn the_whole_mip_chain_is_allocated_for_the_texture_size_in_use() {
+        assert_eq!(texture_mip_levels(128), 8);
+        assert_eq!(texture_mip_levels(64), 7);
+    }
+
+    #[test]
+    fn downsampling_ignores_the_transparency_key() {
+        // Three white texels and one keyed-out black one.
+        let src: Vec<u8> = vec![
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0,
+        ];
+        let mut dst = Vec::new();
+        assert_eq!(downsample(&src, 2, &mut dst), 1);
+        assert_eq!(
+            &dst[..3],
+            &[255, 255, 255],
+            "the keyed texel must not darken the level below it"
+        );
+        assert_eq!(dst[3], 191, "alpha still averages, so the key stays soft");
     }
 }
 
@@ -1158,14 +1483,21 @@ mod offscreen_test {
 
 
     fn render_centre(vertices: &[GpuVertex]) -> Option<(u8, u8, u8)> {
+        render_centre_with(vertices, &GpuSettings::default())
+    }
+
+    fn render_centre_with(
+        vertices: &[GpuVertex],
+        settings: &GpuSettings,
+    ) -> Option<(u8, u8, u8)> {
         let (device, queue) = headless()?;
         let (width, height) = (64u32, 64u32);
         let layout = viewport_bind_group_layout(&device);
-        let pipeline = viewport_pipeline(&device, &layout);
+        let pipeline = viewport_pipeline(&device, &layout, 1);
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 80,
+            size: VIEWPORT_UNIFORM_SIZE,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1176,14 +1508,7 @@ mod offscreen_test {
             pitch_sin: 0.0,
             pitch_cos: 1.0,
         };
-        let mut uniform = [0.0f32; 20];
-        uniform[..16].copy_from_slice(&world_projection(
-            view,
-            width as f32,
-            height as f32,
-            3500.0,
-        ));
-        uniform[16] = 0.8;
+        let uniform = viewport_uniform(view, width as f32, height as f32, 0.8, settings);
         queue.write_buffer(&uniform_buffer, 0, bytemuck::cast_slice(&uniform));
 
         let texture_array = device.create_texture(&wgpu::TextureDescriptor {
@@ -1381,6 +1706,40 @@ mod offscreen_test {
     }
 
     #[test]
+    fn fog_replaces_the_colour_of_geometry_past_the_scene_edge() {
+        let hsl = 0x3a5u32;
+        let fogged = GpuSettings {
+            fog: true,
+            fog_depth: 20,
+            fog_colour: 0x3366cc,
+            ..GpuSettings::default()
+        };
+        // The camera sits at the world origin, so the quad is outside the scene box entirely and
+        // every one of its pixels is as far into the fade as the fade goes.
+        let Some(with_fog) = render_centre_with(&quad(400.0, hsl), &fogged) else {
+            eprintln!("no gpu adapter available, skipping");
+            return;
+        };
+        assert_eq!(
+            (with_fog.0 as i32, with_fog.1 as i32, with_fog.2 as i32),
+            (0x33, 0x66, 0xcc),
+            "fully fogged geometry must come out the fog colour"
+        );
+
+        let depthless = GpuSettings {
+            fog_depth: 0,
+            ..fogged
+        };
+        let without_fog =
+            render_centre_with(&quad(400.0, hsl), &depthless).expect("adapter disappeared");
+        let unfogged = render_centre(&quad(400.0, hsl)).expect("adapter disappeared");
+        assert_eq!(
+            without_fog, unfogged,
+            "a zero fog depth has to behave as if fog were switched off"
+        );
+    }
+
+    #[test]
     fn viewport_pipeline_draws_the_expected_palette_colour() {
         let Some((device, queue)) = headless() else {
             eprintln!("no gpu adapter available, skipping");
@@ -1389,11 +1748,11 @@ mod offscreen_test {
 
         let (width, height) = (64u32, 64u32);
         let layout = viewport_bind_group_layout(&device);
-        let pipeline = viewport_pipeline(&device, &layout);
+        let pipeline = viewport_pipeline(&device, &layout, 1);
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 80,
+            size: VIEWPORT_UNIFORM_SIZE,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1405,14 +1764,13 @@ mod offscreen_test {
             pitch_cos: 1.0,
         };
         let brightness = 0.8f32;
-        let mut uniform = [0.0f32; 20];
-        uniform[..16].copy_from_slice(&world_projection(
+        let uniform = viewport_uniform(
             view,
             width as f32,
             height as f32,
-            3500.0,
-        ));
-        uniform[16] = brightness;
+            brightness,
+            &GpuSettings::default(),
+        );
         queue.write_buffer(&uniform_buffer, 0, bytemuck::cast_slice(&uniform));
 
         let texture_array = device.create_texture(&wgpu::TextureDescriptor {

@@ -87,7 +87,73 @@ pub struct Region {
     blended_lightness: Vec<i32>,
     blended_hue_divisor: Vec<i32>,
     blend_direction_tracker: Vec<i32>,
+    // Rust-only: the floor colours of every tile on the plane being built, filled only when
+    // ground blending is on. The original client works a tile at a time and never needs its
+    // neighbours' colours; averaging the tiles that meet at a corner does.
+    blend_tiles: Vec<Vec<BlendTile>>,
 }
+
+// Rust-only, for ground blending: what one tile has to offer the corners it shares with its
+// neighbours. The masks are the sw/se/ne/nw corners each half of the tile actually reaches (see
+// scene_tile::shape_corner_coverage) - a colour is only ever taken from a corner its own half of
+// the tile covers.
+#[derive(Clone, Copy, Default)]
+struct BlendTile {
+    underlay: Option<[i32; 3]>,
+    overlay: Option<[i32; 3]>,
+    underlay_corners: u8,
+    overlay_corners: u8,
+    // The collision map's wall bits for this tile, which is how the blend knows not to reach
+    // through a wall - a floorboard colour inside a house has no business tinting the grass
+    // outside it, however close the two tiles are.
+    walls: u8,
+}
+
+// The wall bits a tile carries, as directions out of it. A wall on one edge sets the bit for the
+// side it sits on, and the opposite bit on the tile across it, so one tile's flags answer for
+// both.
+const WALL_WEST: u8 = 128;
+const WALL_EAST: u8 = 8;
+const WALL_NORTH: u8 = 2;
+const WALL_SOUTH: u8 = 32;
+const WALL_NORTH_WEST: u8 = 1;
+const WALL_NORTH_EAST: u8 = 4;
+const WALL_SOUTH_EAST: u8 = 16;
+const WALL_SOUTH_WEST: u8 = 64;
+
+fn wall_blocks(walls: u8, offset_x: i32, offset_y: i32) -> bool {
+    let east_west = match offset_x {
+        x if x < 0 => WALL_WEST,
+        x if x > 0 => WALL_EAST,
+        _ => 0,
+    };
+    let north_south = match offset_y {
+        y if y < 0 => WALL_SOUTH,
+        y if y > 0 => WALL_NORTH,
+        _ => 0,
+    };
+    // A diagonal neighbour is only reachable round one side or the other, so a wall on either
+    // side puts it behind one. Shutting the blend out of a corner it could just about have seen
+    // round costs nothing; letting it through a wall is what shows.
+    let diagonal = match (offset_x, offset_y) {
+        (-1, 1) => WALL_NORTH_WEST,
+        (1, 1) => WALL_NORTH_EAST,
+        (1, -1) => WALL_SOUTH_EAST,
+        (-1, -1) => WALL_SOUTH_WEST,
+        _ => 0,
+    };
+    walls & (east_west | north_south | diagonal) != 0
+}
+
+// The tiles sharing each tile corner, in the south-west, south-east, north-east, north-west
+// order render_tile takes its corner colours in, paired with which of that neighbour's own
+// corners is the one being shared.
+const CORNER_NEIGHBOURS: [[(i32, i32, usize); 4]; 4] = [
+    [(0, 0, 0), (-1, 0, 1), (0, -1, 3), (-1, -1, 2)],
+    [(0, 0, 1), (1, 0, 0), (0, -1, 2), (1, -1, 3)],
+    [(0, 0, 2), (1, 0, 3), (0, 1, 1), (1, 1, 0)],
+    [(0, 0, 3), (-1, 0, 2), (0, 1, 0), (-1, 1, 1)],
+];
 
 impl Region {
     pub fn new(
@@ -149,6 +215,7 @@ impl Region {
             blended_lightness: vec![0; region_size_y as usize],
             blended_hue_divisor: vec![0; region_size_y as usize],
             blend_direction_tracker: vec![0; region_size_y as usize],
+            blend_tiles: Vec::new(),
         }
     }
 
@@ -206,6 +273,9 @@ impl Region {
         world_controller: &mut WorldController,
         floor_definitions: &[FloorDefinition],
         rasterizer: &mut Rasterizer,
+        // Rust-only, see config::GroundBlend. Default (all off) leaves the tile colours exactly
+        // as the original client produces them.
+        ground_blend: crate::config::GroundBlend,
     ) {
         for plane in 0..4 {
             for x in 0..self.region_size_x {
@@ -290,6 +360,10 @@ impl Region {
                     self.tile_light_intensity[x as usize][y as usize] =
                         directional_light_intensity - weighted_shadow_intensity;
                 }
+            }
+
+            if ground_blend.enabled() {
+                self.compute_ground_blend_grids(_plane, floor_definitions, collision_map);
             }
 
             for y in 0..self.region_size_y {
@@ -397,11 +471,25 @@ impl Region {
                                     self.tile_light_intensity[x as usize][(y + 1) as usize];
                                 let mut hsl_bitset_original = -1;
                                 let mut hsl_bitset_randomised = -1;
+                                // Rust-only: one colour per corner instead of the single tile
+                                // colour, which is what ground blending needs; with blending off
+                                // every corner is hsl_bitset_original, as in the original.
+                                let mut underlay_corners = [-1i32; 4];
                                 if underlay_floor_id > 0 {
                                     let mut h = (hue * 256) / hue_divisor;
                                     let s = saturation / direction;
                                     let mut l = lightness / direction;
                                     hsl_bitset_original = self.generate_hsl_bitset(h, s, l);
+                                    underlay_corners = if ground_blend.underlays {
+                                        self.blended_corner_bitsets(
+                                            x,
+                                            y,
+                                            [h, s, l],
+                                            false,
+                                        )
+                                    } else {
+                                        [hsl_bitset_original; 4]
+                                    };
                                     h = (h + self.randomiser_hue) & 0xff;
                                     l += self.randomiser_lightness;
                                     if l < 0 {
@@ -452,10 +540,10 @@ impl Region {
                                         vertex_height_se,
                                         vertex_height_ne,
                                         vertex_height_nw,
-                                        mix_lightness(hsl_bitset_original, light_intensity_sw),
-                                        mix_lightness(hsl_bitset_original, light_intensity_se),
-                                        mix_lightness(hsl_bitset_original, light_intensity_ne),
-                                        mix_lightness(hsl_bitset_original, light_intensity_nw),
+                                        mix_lightness(underlay_corners[0], light_intensity_sw),
+                                        mix_lightness(underlay_corners[1], light_intensity_se),
+                                        mix_lightness(underlay_corners[2], light_intensity_ne),
+                                        mix_lightness(underlay_corners[3], light_intensity_nw),
                                         0,
                                         0,
                                         0,
@@ -494,6 +582,25 @@ impl Region {
                                             .mix_lightness_signed(definition.hsl, 96)
                                             as usize];
                                     }
+                                    // Rust-only, as for the underlay above. -1 (textured) and -2
+                                    // (hidden) carry meaning in mix_lightness_signed, so only a
+                                    // real colour gets blended.
+                                    let overlay_corners = if ground_blend.overlays
+                                        && hsl_bitset >= 0
+                                    {
+                                        self.blended_corner_bitsets(
+                                            x,
+                                            y,
+                                            [
+                                                definition.hue2,
+                                                definition.saturation,
+                                                definition.lightness,
+                                            ],
+                                            true,
+                                        )
+                                    } else {
+                                        [hsl_bitset; 4]
+                                    };
                                     world_controller.render_tile(
                                         _plane,
                                         x,
@@ -505,14 +612,26 @@ impl Region {
                                         vertex_height_se,
                                         vertex_height_ne,
                                         vertex_height_nw,
-                                        mix_lightness(hsl_bitset_original, light_intensity_sw),
-                                        mix_lightness(hsl_bitset_original, light_intensity_se),
-                                        mix_lightness(hsl_bitset_original, light_intensity_ne),
-                                        mix_lightness(hsl_bitset_original, light_intensity_nw),
-                                        self.mix_lightness_signed(hsl_bitset, light_intensity_sw),
-                                        self.mix_lightness_signed(hsl_bitset, light_intensity_se),
-                                        self.mix_lightness_signed(hsl_bitset, light_intensity_ne),
-                                        self.mix_lightness_signed(hsl_bitset, light_intensity_nw),
+                                        mix_lightness(underlay_corners[0], light_intensity_sw),
+                                        mix_lightness(underlay_corners[1], light_intensity_se),
+                                        mix_lightness(underlay_corners[2], light_intensity_ne),
+                                        mix_lightness(underlay_corners[3], light_intensity_nw),
+                                        self.mix_lightness_signed(
+                                            overlay_corners[0],
+                                            light_intensity_sw,
+                                        ),
+                                        self.mix_lightness_signed(
+                                            overlay_corners[1],
+                                            light_intensity_se,
+                                        ),
+                                        self.mix_lightness_signed(
+                                            overlay_corners[2],
+                                            light_intensity_ne,
+                                        ),
+                                        self.mix_lightness_signed(
+                                            overlay_corners[3],
+                                            light_intensity_nw,
+                                        ),
                                         underlay_minimap_colour,
                                         overlay_minimap_colour,
                                     );
@@ -803,6 +922,248 @@ impl Region {
                 }
             }
         }
+    }
+
+    // Rust-only, ground blending only. Runs the same 5-tile box blur the render pass below does,
+    // but stores the result for every tile on the plane instead of consuming it a tile at a time,
+    // so that blended_corner_bitsets can reach a tile's neighbours. Deliberately kept separate
+    // from the render pass rather than restructuring it, so that with blending off the original
+    // code path is still the one that runs.
+    fn compute_ground_blend_grids(
+        &mut self,
+        plane: i32,
+        floor_definitions: &[FloorDefinition],
+        collision_map: &[CollisionMap],
+    ) {
+        let (size_x, size_y) = (self.region_size_x as usize, self.region_size_y as usize);
+        if self.blend_tiles.len() != size_x {
+            self.blend_tiles = vec![vec![BlendTile::default(); size_y]; size_x];
+        } else {
+            for column in self.blend_tiles.iter_mut() {
+                column.fill(BlendTile::default());
+            }
+        }
+        self.blended_hue.fill(0);
+        self.blended_saturation.fill(0);
+        self.blended_lightness.fill(0);
+        self.blended_hue_divisor.fill(0);
+        self.blend_direction_tracker.fill(0);
+
+        for x in -5..self.region_size_x + 5 {
+            for y in 0..self.region_size_y {
+                let positive_x = x + 5;
+                if positive_x >= 0 && positive_x < self.region_size_x {
+                    let floor_id = self.underlay_floor_ids[plane as usize][positive_x as usize]
+                        [y as usize]
+                        & 0xff;
+                    if floor_id > 0 && (floor_id as usize) <= floor_definitions.len() {
+                        let definition = &floor_definitions[(floor_id - 1) as usize];
+                        self.blended_hue[y as usize] += definition.hue;
+                        self.blended_saturation[y as usize] += definition.saturation;
+                        self.blended_lightness[y as usize] += definition.lightness;
+                        self.blended_hue_divisor[y as usize] += definition.hue_divisor;
+                        self.blend_direction_tracker[y as usize] += 1;
+                    }
+                }
+                let negative_x = x - 5;
+                if negative_x >= 0 && negative_x < self.region_size_x {
+                    let floor_id = self.underlay_floor_ids[plane as usize][negative_x as usize]
+                        [y as usize]
+                        & 0xff;
+                    if floor_id > 0 && (floor_id as usize) <= floor_definitions.len() {
+                        let definition = &floor_definitions[(floor_id - 1) as usize];
+                        self.blended_hue[y as usize] -= definition.hue;
+                        self.blended_saturation[y as usize] -= definition.saturation;
+                        self.blended_lightness[y as usize] -= definition.lightness;
+                        self.blended_hue_divisor[y as usize] -= definition.hue_divisor;
+                        self.blend_direction_tracker[y as usize] -= 1;
+                    }
+                }
+            }
+            if x < 1 || x >= self.region_size_x - 1 {
+                continue;
+            }
+            let mut hue = 0;
+            let mut saturation = 0;
+            let mut lightness = 0;
+            let mut hue_divisor = 0;
+            let mut direction = 0;
+            for y in -5..self.region_size_y + 5 {
+                let positive_y = y + 5;
+                if positive_y >= 0 && positive_y < self.region_size_y {
+                    hue += self.blended_hue[positive_y as usize];
+                    saturation += self.blended_saturation[positive_y as usize];
+                    lightness += self.blended_lightness[positive_y as usize];
+                    hue_divisor += self.blended_hue_divisor[positive_y as usize];
+                    direction += self.blend_direction_tracker[positive_y as usize];
+                }
+                let negative_y = y - 5;
+                if negative_y >= 0 && negative_y < self.region_size_y {
+                    hue -= self.blended_hue[negative_y as usize];
+                    saturation -= self.blended_saturation[negative_y as usize];
+                    lightness -= self.blended_lightness[negative_y as usize];
+                    hue_divisor -= self.blended_hue_divisor[negative_y as usize];
+                    direction -= self.blend_direction_tracker[negative_y as usize];
+                }
+                if y < 1 || y >= self.region_size_y - 1 {
+                    continue;
+                }
+                let underlay_floor_id =
+                    self.underlay_floor_ids[plane as usize][x as usize][y as usize] & 0xff;
+                let overlay_floor_id =
+                    self.overlay_floor_ids[plane as usize][x as usize][y as usize] & 0xff;
+                let overlay_floor_id = if (overlay_floor_id as usize) > floor_definitions.len() {
+                    0
+                } else {
+                    overlay_floor_id
+                };
+                // Objects are marked on the plane below when the tile is a bridge, the same way
+                // load_object_block picks the collision map to mark them into.
+                let mut marking_plane = plane;
+                if (self.render_rule_flags[1][x as usize][y as usize] & 2) == 2 {
+                    marking_plane -= 1;
+                }
+                let walls = if marking_plane >= 0 {
+                    (collision_map[marking_plane as usize].flags(x, y) & 0xff) as u8
+                } else {
+                    0
+                };
+                let tile = &mut self.blend_tiles[x as usize][y as usize];
+                tile.walls = walls;
+
+                // Which half of the tile reaches which corner. With no overlay the tile is drawn
+                // as a plain one, all four corners ground; otherwise the shape decides, the same
+                // way render_tile hands it to ShapedTile.
+                let (underlay_corners, overlay_corners) = if overlay_floor_id == 0 {
+                    (0b1111, 0)
+                } else {
+                    crate::scene_tile::shape_corner_coverage(
+                        self.overlay_clipping_paths[plane as usize][x as usize][y as usize] + 1,
+                        self.overlay_orientations[plane as usize][x as usize][y as usize],
+                    )
+                };
+
+                if underlay_floor_id > 0 && hue_divisor > 0 && direction > 0 {
+                    tile.underlay = Some([
+                        (hue * 256) / hue_divisor,
+                        saturation / direction,
+                        lightness / direction,
+                    ]);
+                    tile.underlay_corners = underlay_corners;
+                }
+                if overlay_floor_id > 0 {
+                    let definition = &floor_definitions[(overlay_floor_id - 1) as usize];
+                    tile.overlay_corners = overlay_corners;
+                    // A textured or hidden overlay still covers its corners, it just has no
+                    // colour to give them - so the corners it covers take no colour from this
+                    // tile at all, rather than falling back to the ground beneath it.
+                    if definition.texture_id < 0 && definition.rgb_colour != 0xff00ff {
+                        tile.overlay = Some([
+                            definition.hue2,
+                            definition.saturation,
+                            definition.lightness,
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+
+    // Rust-only. The colour the tiles meeting at one corner average out to. Each of them offers
+    // whichever of its halves actually reaches the corner - its overlay where the overlay covers
+    // it, the ground where it doesn't - so a tile split down the middle only lends its path
+    // colour to the corners the path is really on.
+    //
+    // `overlays_only` is the asymmetry 117hd's blending turns on: there, a shared vertex an
+    // overlay reaches belongs to the overlay, so an overlay is never dragged toward the ground
+    // beside it - only the ground fades into the overlay. Without that the two meet in a wash of
+    // both and the path loses its edge.
+    fn shared_corner_hsl(
+        &self,
+        x: i32,
+        y: i32,
+        corner: usize,
+        base: [i32; 3],
+        overlays_only: bool,
+    ) -> Option<[i32; 3]> {
+        let mut sum = [0i32; 3];
+        let mut count = 0;
+        let mut hue_weight = 0;
+        let walls = self.blend_tiles[x as usize][y as usize].walls;
+        for (offset_x, offset_y, shared_corner) in CORNER_NEIGHBOURS[corner].iter() {
+            let (tile_x, tile_y) = (x + offset_x, y + offset_y);
+            if tile_x < 0
+                || tile_x >= self.region_size_x
+                || tile_y < 0
+                || tile_y >= self.region_size_y
+                || wall_blocks(walls, *offset_x, *offset_y)
+            {
+                continue;
+            }
+            let tile = self.blend_tiles[tile_x as usize][tile_y as usize];
+            // Only the half of the neighbour that actually reaches this corner gets a say in it.
+            let reaches = 1u8 << shared_corner;
+            let sample = if tile.overlay_corners & reaches != 0 {
+                tile.overlay
+            } else if overlays_only || tile.underlay_corners & reaches == 0 {
+                None
+            } else {
+                tile.underlay
+            };
+            let Some(sample) = sample else { continue };
+            // Hue is a wheel, so a sample counts from whichever way round is nearer this tile's
+            // own hue. Averaged the straight way, a green tile meeting a red one would come out
+            // somewhere near cyan instead of between the two.
+            let mut hue = sample[0] - base[0];
+            if hue > 128 {
+                hue -= 256;
+            } else if hue < -128 {
+                hue += 256;
+            }
+            // And a hue only counts for as much as the sample is coloured at all. The grey a
+            // path overlay is made of carries a hue of 0, which is red: let that pull at a green
+            // tile and the edge of the path comes out yellow instead of just losing its colour.
+            sum[0] += (base[0] + hue) * sample[1];
+            hue_weight += sample[1];
+            sum[1] += sample[1];
+            sum[2] += sample[2];
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        let hue = if hue_weight > 0 {
+            sum[0] / hue_weight
+        } else {
+            base[0]
+        };
+        Some([hue, sum[1] / count, sum[2] / count])
+    }
+
+    // Rust-only. Gives each of the tile's four corners the colour the tiles meeting there average
+    // out to, packed the way the unblended colour would have been. Every tile that reaches a
+    // corner works out the same average for it, so the edge between two of them disappears.
+    fn blended_corner_bitsets(
+        &self,
+        x: i32,
+        y: i32,
+        base: [i32; 3],
+        overlays_only: bool,
+    ) -> [i32; 4] {
+        let mut corners = [0i32; 4];
+        for (corner, slot) in corners.iter_mut().enumerate() {
+            let blended = self
+                .shared_corner_hsl(x, y, corner, base, overlays_only)
+                .unwrap_or(base);
+            *slot = self.generate_hsl_bitset(
+                // The hue came out of a wheel the average above is free to have walked off
+                // either end of.
+                blended[0].rem_euclid(256),
+                blended[1].clamp(0, 255),
+                blended[2].clamp(0, 255),
+            );
+        }
+        corners
     }
 
     fn generate_hsl_bitset(&self, h: i32, mut s: i32, l: i32) -> i32 {
@@ -2296,4 +2657,306 @@ fn random_noise_weighed_sum(x: i32, y: i32) -> i32 {
         + calculate_noise(x, y + 1);
     let v_local = calculate_noise(x, y);
     v_dist2 / 16 + v_dist1 / 8 + v_local / 4
+}
+
+#[cfg(test)]
+mod ground_blend_test {
+    use super::*;
+
+    const ALL_CORNERS: u8 = 0b1111;
+    const SOUTH_WEST: u8 = 1;
+    const SOUTH_EAST: u8 = 2;
+
+    fn region(size: i32) -> Region {
+        let planes = vec![vec![vec![0i32; size as usize]; size as usize]; 4];
+        let heights = vec![vec![vec![0i32; size as usize + 1]; size as usize + 1]; 4];
+        let mut region = Region::new(planes, heights, false);
+        region.blend_tiles = vec![vec![BlendTile::default(); size as usize]; size as usize];
+        region
+    }
+
+    fn ground(region: &mut Region, x: usize, y: usize, hsl: [i32; 3], corners: u8) {
+        region.blend_tiles[x][y].underlay = Some(hsl);
+        region.blend_tiles[x][y].underlay_corners = corners;
+    }
+
+    fn overlay(region: &mut Region, x: usize, y: usize, hsl: [i32; 3], corners: u8) {
+        region.blend_tiles[x][y].overlay = Some(hsl);
+        region.blend_tiles[x][y].overlay_corners = corners;
+    }
+
+    // The tile's own colour is one of the four samples at every corner, so a tile whose
+    // neighbours have no floor must come out exactly as it would unblended.
+    #[test]
+    fn a_tile_with_no_neighbouring_floors_keeps_its_own_colour() {
+        let mut region = region(8);
+        let base = [40, 120, 90];
+        ground(&mut region, 4, 4, base, ALL_CORNERS);
+
+        let unblended = region.generate_hsl_bitset(base[0], base[1], base[2]);
+        assert_eq!(
+            region.blended_corner_bitsets(4, 4, base, false),
+            [unblended; 4]
+        );
+    }
+
+    #[test]
+    fn a_neighbouring_floor_pulls_only_the_corners_it_touches() {
+        let mut region = region(8);
+        let base = [40, 120, 90];
+        ground(&mut region, 4, 4, base, ALL_CORNERS);
+        // Due north, so it shares the north-east and north-west corners only.
+        ground(&mut region, 4, 5, [100, 120, 90], ALL_CORNERS);
+
+        let unblended = region.generate_hsl_bitset(base[0], base[1], base[2]);
+        let corners = region.blended_corner_bitsets(4, 4, base, false);
+        assert_eq!(corners[0], unblended, "south-west corner must not move");
+        assert_eq!(corners[1], unblended, "south-east corner must not move");
+        assert_eq!(
+            corners[2],
+            region.generate_hsl_bitset((40 + 100) / 2, 120, 90),
+            "north-east corner must sit halfway to the northern tile"
+        );
+        assert_eq!(corners[3], corners[2]);
+    }
+
+    #[test]
+    fn hues_either_side_of_the_wrap_meet_the_short_way_round() {
+        let mut region = region(8);
+        let base = [10, 120, 90];
+        ground(&mut region, 4, 4, base, ALL_CORNERS);
+        ground(&mut region, 4, 5, [246, 120, 90], ALL_CORNERS);
+
+        // 10 and 246 are 20 apart across the wrap, so they meet at 0 - not at 128, which is
+        // where averaging them as plain numbers would put them.
+        let corners = region.blended_corner_bitsets(4, 4, base, false);
+        assert_eq!(corners[2], region.generate_hsl_bitset(0, 120, 90));
+    }
+
+    // The bug this is here for: a grey path carries hue 0, which is red, so a green tile that
+    // averaged it in came out bright yellow halfway through the fade instead of just going grey.
+    #[test]
+    fn a_colourless_neighbour_drains_the_colour_without_moving_the_hue() {
+        let mut region = region(8);
+        let grass = [66, 214, 62];
+        ground(&mut region, 4, 4, grass, ALL_CORNERS);
+        overlay(&mut region, 4, 5, [0, 0, 80], ALL_CORNERS);
+
+        let corners = region.blended_corner_bitsets(4, 4, grass, false);
+        assert_eq!(
+            corners[2],
+            region.generate_hsl_bitset(66, (214 + 0) / 2, (62 + 80) / 2)
+        );
+    }
+
+    // Two tiles of the same kind have to work out the same colour for the corner they share, or
+    // the blend would leave a seam of its own where the old tile edge was.
+    #[test]
+    fn neighbouring_tiles_agree_on_the_corner_they_share() {
+        let mut region = region(8);
+        let west = [40, 120, 90];
+        let east = [60, 60, 120];
+        ground(&mut region, 4, 4, west, ALL_CORNERS);
+        ground(&mut region, 5, 4, east, ALL_CORNERS);
+        ground(&mut region, 4, 5, [50, 90, 90], ALL_CORNERS);
+        ground(&mut region, 5, 5, [70, 200, 30], ALL_CORNERS);
+
+        // The west tile's north-east corner is the east tile's north-west corner.
+        let west_corners = region.blended_corner_bitsets(4, 4, west, false);
+        let east_corners = region.blended_corner_bitsets(5, 4, east, false);
+        assert_eq!(west_corners[2], east_corners[3]);
+    }
+
+    // What makes an overlay edge fade: the ground beside it is pulled toward the overlay's
+    // colour, and a tile that has an overlay contributes that rather than its own ground.
+    #[test]
+    fn the_ground_fades_toward_an_overlay_beside_it() {
+        let mut region = region(8);
+        let grass = [40, 120, 90];
+        let path = [240, 120, 90];
+        ground(&mut region, 4, 4, grass, ALL_CORNERS);
+        // A tile with both: the overlay is what covers the corner, so the ground under it has
+        // no say in the average.
+        ground(&mut region, 4, 5, [0, 0, 0], ALL_CORNERS);
+        overlay(&mut region, 4, 5, path, ALL_CORNERS);
+
+        let corners = region.blended_corner_bitsets(4, 4, grass, false);
+        assert_eq!(
+            corners[2],
+            region.generate_hsl_bitset(12, 120, 90),
+            "the corner shared with the path must sit halfway toward it"
+        );
+        assert_eq!(corners[3], corners[2]);
+        assert_eq!(
+            corners[0],
+            region.generate_hsl_bitset(grass[0], grass[1], grass[2]),
+            "and the corners the path does not reach must not move"
+        );
+    }
+
+    // The other half of that: the overlay itself must not be dragged toward the ground, or the
+    // two would meet in a wash of both instead of the path keeping its edge.
+    #[test]
+    fn an_overlay_is_not_pulled_toward_the_ground_beside_it() {
+        let mut region = region(8);
+        let path = [240, 120, 90];
+        overlay(&mut region, 4, 4, path, ALL_CORNERS);
+        ground(&mut region, 4, 5, [40, 120, 90], ALL_CORNERS);
+        ground(&mut region, 5, 5, [40, 120, 90], ALL_CORNERS);
+
+        assert_eq!(
+            region.blended_corner_bitsets(4, 4, path, true),
+            [region.generate_hsl_bitset(path[0], path[1], path[2]); 4]
+        );
+    }
+
+    #[test]
+    fn two_overlays_meeting_at_a_corner_blend_with_each_other() {
+        let mut region = region(8);
+        let path = [240, 120, 90];
+        overlay(&mut region, 4, 4, path, ALL_CORNERS);
+        overlay(&mut region, 4, 5, [40, 120, 90], ALL_CORNERS);
+
+        // 240 and 40 are 56 apart the short way round the wheel, not 200 apart the long way,
+        // so the two meet at 12 rather than at 140.
+        let corners = region.blended_corner_bitsets(4, 4, path, true);
+        assert_eq!(corners[2], region.generate_hsl_bitset(12, 120, 90));
+    }
+
+    // A wall between two tiles means the floor on one side of it is not the floor on the other,
+    // however close the two tiles are - without this a floorboard colour inside a house tints
+    // the grass outside it.
+    #[test]
+    fn a_wall_stops_the_blend_reaching_the_tile_behind_it() {
+        let mut region = region(8);
+        let grass = [66, 214, 62];
+        let floorboards = [20, 180, 40];
+        ground(&mut region, 4, 4, grass, ALL_CORNERS);
+        ground(&mut region, 4, 5, floorboards, ALL_CORNERS);
+
+        let unblended = region.generate_hsl_bitset(grass[0], grass[1], grass[2]);
+        let blended = region.blended_corner_bitsets(4, 4, grass, false);
+        assert_ne!(
+            blended[2], unblended,
+            "with nothing in the way the two tiles blend"
+        );
+
+        // A wall along this tile's northern edge, which is the edge it shares with the other.
+        region.blend_tiles[4][4].walls = WALL_NORTH;
+        let walled = region.blended_corner_bitsets(4, 4, grass, false);
+        assert_eq!(
+            walled,
+            [unblended; 4],
+            "the wall leaves every corner with nothing but this tile's own colour"
+        );
+    }
+
+    #[test]
+    fn a_wall_only_stops_the_side_it_is_on() {
+        let mut region = region(8);
+        let grass = [66, 214, 62];
+        ground(&mut region, 4, 4, grass, ALL_CORNERS);
+        ground(&mut region, 4, 5, [20, 180, 40], ALL_CORNERS);
+        ground(&mut region, 5, 4, [20, 180, 40], ALL_CORNERS);
+
+        let unblended = region.generate_hsl_bitset(grass[0], grass[1], grass[2]);
+        region.blend_tiles[4][4].walls = WALL_NORTH;
+        let corners = region.blended_corner_bitsets(4, 4, grass, false);
+        assert_eq!(
+            corners[3], unblended,
+            "the north-west corner only had the walled-off tile to blend with"
+        );
+        assert_ne!(
+            corners[1], unblended,
+            "the south-east corner is nowhere near the wall and still blends east"
+        );
+    }
+
+    // A diagonal neighbour can only be reached round one side or the other, so a wall on either
+    // of them puts it behind one.
+    #[test]
+    fn a_wall_stops_the_blend_reaching_round_it_diagonally() {
+        let mut region = region(8);
+        let grass = [66, 214, 62];
+        ground(&mut region, 4, 4, grass, ALL_CORNERS);
+        ground(&mut region, 5, 5, [20, 180, 40], ALL_CORNERS);
+
+        let unblended = region.generate_hsl_bitset(grass[0], grass[1], grass[2]);
+        assert_ne!(region.blended_corner_bitsets(4, 4, grass, false)[2], unblended);
+
+        region.blend_tiles[4][4].walls = WALL_NORTH;
+        assert_eq!(
+            region.blended_corner_bitsets(4, 4, grass, false)[2],
+            unblended
+        );
+        region.blend_tiles[4][4].walls = WALL_EAST;
+        assert_eq!(
+            region.blended_corner_bitsets(4, 4, grass, false)[2],
+            unblended
+        );
+    }
+
+    #[test]
+    fn the_wall_bits_name_the_side_they_block() {
+        // The directions as mark_wall writes them, checked against the tile they shut out.
+        for (walls, offset_x, offset_y) in [
+            (WALL_WEST, -1, 0),
+            (WALL_EAST, 1, 0),
+            (WALL_NORTH, 0, 1),
+            (WALL_SOUTH, 0, -1),
+            (WALL_NORTH_WEST, -1, 1),
+            (WALL_NORTH_EAST, 1, 1),
+            (WALL_SOUTH_EAST, 1, -1),
+            (WALL_SOUTH_WEST, -1, -1),
+        ] {
+            assert!(wall_blocks(walls, offset_x, offset_y));
+            assert!(
+                !wall_blocks(walls, 0, 0),
+                "a tile is never walled off from itself"
+            );
+        }
+        // A wall on one side leaves the opposite side open.
+        assert!(!wall_blocks(WALL_WEST, 1, 0));
+        assert!(!wall_blocks(WALL_NORTH, 0, -1));
+    }
+
+    // The shaped-tile case. A path that covers only half its tile has no business colouring the
+    // corners on the other side of the split - that half is ground, and colouring it anyway is
+    // what made a path look a tile wider than it is.
+    #[test]
+    fn a_split_tile_only_lends_its_overlay_to_the_corners_it_covers() {
+        let mut region = region(8);
+        let grass = [66, 214, 62];
+        let path = [0, 0, 80];
+        ground(&mut region, 4, 4, grass, ALL_CORNERS);
+        // Northern neighbour, split so its path covers its north corners only - the two it
+        // shares with this tile are its southern pair, which are still ground.
+        overlay(&mut region, 4, 5, path, ALL_CORNERS & !(SOUTH_WEST | SOUTH_EAST));
+        ground(&mut region, 4, 5, grass, SOUTH_WEST | SOUTH_EAST);
+
+        let unblended = region.generate_hsl_bitset(grass[0], grass[1], grass[2]);
+        let corners = region.blended_corner_bitsets(4, 4, grass, false);
+        assert_eq!(
+            corners[2], unblended,
+            "the path is on the far side of its tile, so this corner is still all grass"
+        );
+        assert_eq!(corners[3], unblended);
+    }
+
+    #[test]
+    fn a_split_tile_still_lends_it_to_the_corners_it_does_cover() {
+        let mut region = region(8);
+        let grass = [66, 214, 62];
+        let path = [0, 0, 80];
+        ground(&mut region, 4, 4, grass, ALL_CORNERS);
+        // The same neighbour the other way up: now its path covers the corners this tile shares.
+        overlay(&mut region, 4, 5, path, SOUTH_WEST | SOUTH_EAST);
+        ground(&mut region, 4, 5, grass, ALL_CORNERS & !(SOUTH_WEST | SOUTH_EAST));
+
+        let corners = region.blended_corner_bitsets(4, 4, grass, false);
+        assert_eq!(
+            corners[2],
+            region.generate_hsl_bitset(66, (214 + 0) / 2, (62 + 80) / 2)
+        );
+    }
 }

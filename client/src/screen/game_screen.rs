@@ -114,6 +114,17 @@ pub struct GameScreen {
     rs_interface_model_cache: std::cell::RefCell<crate::collection::Cache<crate::model::Model>>,
     // Rust-only addition - see ClientConfig::hide_roofs's own comment.
     hide_roofs: bool,
+    // Rust-only: only the ground blending part is read here, but the whole set is kept so a
+    // changed setting can be compared against the one the current scene was built with.
+    gpu_settings: crate::config::GpuSettings,
+    // Ground blending gives a tile corners of different hues, and the software rasterizer
+    // interpolates the packed hsl index itself rather than the colour it stands for - across two
+    // hues that sweeps through unrelated palette entries, and can run the index out of the
+    // palette altogether. The gpu shader converts each vertex to rgb before interpolating, so
+    // only it can draw a blended tile, and only it gets one built.
+    gpu_renderer_active: bool,
+    // Set when a setting that is baked into the scene changes, so the next tick rebuilds it.
+    rebuild_scene: bool,
 
     spawn_object_list: Vec<crate::game_object::GameObjectSpawnRequest>,
 
@@ -243,6 +254,7 @@ impl GameScreen {
         hide_roofs: bool,
         extended_map_chunks: u32,
         draw_distance: i32,
+        gpu_settings: crate::config::GpuSettings,
     ) -> Self {
         let scene_size = crate::config::scene_size(extended_map_chunks);
         let scene_offset = crate::config::scene_offset(extended_map_chunks);
@@ -281,6 +293,9 @@ impl GameScreen {
             mru_nodes: std::cell::RefCell::new(crate::collection::Cache::new(260)),
             rs_interface_model_cache: std::cell::RefCell::new(crate::collection::Cache::new(30)),
             hide_roofs,
+            gpu_settings,
+            gpu_renderer_active: false,
+            rebuild_scene: false,
             spawn_object_list: Vec::new(),
             viewport,
             gpu_texture_snapshot: Vec::new(),
@@ -386,6 +401,33 @@ impl GameScreen {
         screen.assets.minimap.setup_image_producer();
         screen.change_gender();
         screen
+    }
+
+    // Rust-only: the ground blending settings are baked into the scene when it is built, so a
+    // change to one of them has to reload the region before it shows.
+    pub fn set_gpu_settings(&mut self, settings: crate::config::GpuSettings) {
+        let previous = self.ground_blend();
+        self.gpu_settings = settings;
+        self.rebuild_scene |= self.ground_blend() != previous;
+    }
+
+    // Rust-only: see gpu_renderer_active. Swapping to or from the software blitter changes what
+    // the scene has to be built as, hence the reload.
+    pub fn set_gpu_renderer_active(&mut self, active: bool) {
+        if active == self.gpu_renderer_active {
+            return;
+        }
+        let previous = self.ground_blend();
+        self.gpu_renderer_active = active;
+        self.rebuild_scene |= self.ground_blend() != previous;
+    }
+
+    fn ground_blend(&self) -> crate::config::GroundBlend {
+        if self.gpu_renderer_active {
+            self.gpu_settings.ground_blend()
+        } else {
+            crate::config::GroundBlend::default()
+        }
     }
 
     pub fn set_draw_distance(&mut self, draw_distance: i32) {
@@ -1303,6 +1345,8 @@ impl GameScreen {
         let block_min_y = base_y.div_euclid(64);
         let block_max_y = (base_y + self.scene_size - 1).div_euclid(64);
 
+        // Read before `region` is borrowed out of self below.
+        let ground_blend = self.ground_blend();
         if self.region.is_none() {
             self.region = Some(Region::new(
                 vec![vec![vec![0i32; self.scene_size as usize]; self.scene_size as usize]; 4],
@@ -1507,6 +1551,7 @@ impl GameScreen {
             &mut self.assets.world_controller,
             &self.assets.floor_definitions,
             &mut self.assets.rasterizer,
+            ground_blend,
         );
 
         self.loaded_regions += 1;
@@ -2283,8 +2328,9 @@ impl GameScreen {
             })
             .collect();
 
-        if world.region_dirty {
+        if world.region_dirty || self.rebuild_scene {
             world.region_dirty = false;
+            self.rebuild_scene = false;
             self.load_region(world, world.region_x, world.region_y, world.plane, session);
         }
 

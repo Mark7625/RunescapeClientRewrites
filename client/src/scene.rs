@@ -100,6 +100,17 @@ impl CollisionMap {
         self.clipping_data[x as usize][y as usize] &= 0xffffff - flag;
     }
 
+    // Rust-only: reads the clipping flags back out for ground blending, which uses the wall bits
+    // to stop a floor colour bleeding through a wall into the tile on the other side.
+    pub fn flags(&self, x: i32, y: i32) -> i32 {
+        let x = x - self.inset_x;
+        let y = y - self.inset_y;
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return 0;
+        }
+        self.clipping_data[x as usize][y as usize]
+    }
+
     pub fn mark_blocked(&mut self, x: i32, y: i32) {
         let x = x - self.inset_x;
         let y = y - self.inset_y;

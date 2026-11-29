@@ -88,6 +88,7 @@ fn gpu_presenter(
     window: &Arc<Window>,
     backends: wgpu::Backends,
     texture_array_size: u32,
+    gpu_settings: config::GpuSettings,
 ) -> Option<gpu::GpuPresenter> {
     gpu::GpuPresenter::try_with_backends(
         window.clone(),
@@ -99,6 +100,7 @@ fn gpu_presenter(
         screen::game_screen::VIEWPORT_HEIGHT as u32,
         texture_array_size,
         backends,
+        gpu_settings,
     )
 }
 
@@ -109,6 +111,7 @@ fn create_presenter(
     window: &Arc<Window>,
     choice: Option<debug_overlay::BackendChoice>,
     texture_array_size: u32,
+    gpu_settings: config::GpuSettings,
 ) -> (Presenter, debug_overlay::BackendChoice) {
     use debug_overlay::BackendChoice;
     match choice {
@@ -122,7 +125,7 @@ fn create_presenter(
                 BackendChoice::Secondary => wgpu::Backends::SECONDARY,
                 BackendChoice::Software => unreachable!(),
             };
-            match gpu_presenter(window, backends, texture_array_size) {
+            match gpu_presenter(window, backends, texture_array_size, gpu_settings) {
                 Some(presenter) => {
                     println!("[gpu] presenting via {}", presenter.backend_name);
                     (Presenter::Gpu(presenter), choice)
@@ -140,7 +143,9 @@ fn create_presenter(
                 (BackendChoice::Primary, wgpu::Backends::PRIMARY),
                 (BackendChoice::Secondary, wgpu::Backends::SECONDARY),
             ] {
-                if let Some(presenter) = gpu_presenter(window, backends, texture_array_size) {
+                if let Some(presenter) =
+                    gpu_presenter(window, backends, texture_array_size, gpu_settings)
+                {
                     println!("[gpu] presenting via {}", presenter.backend_name);
                     return (Presenter::Gpu(presenter), choice);
                 }
@@ -296,6 +301,9 @@ impl RenderState {
                 (frame_time.as_secs_f64() / TICK_INTERVAL.as_secs_f64()).clamp(0.0, 4.0);
 
             if let Some(game_screen) = &mut self.game_screen {
+                // Ground blending can only be built into a scene the gpu is going to draw, so
+                // the scene build has to know which presenter is in use (see GameScreen).
+                game_screen.set_gpu_renderer_active(gpu_active);
                 if let Some(session) = &self.session {
                     let mut world = session.world.lock().unwrap();
                     game_screen.draw(
@@ -324,6 +332,10 @@ impl RenderState {
             }
         }
 
+        let anti_aliasing_modes = match &self.presenter {
+            Presenter::Gpu(presenter) => presenter.anti_aliasing_modes(),
+            _ => vec![0],
+        };
         let stats = debug_overlay::OverlayStats {
             fps: self.fps,
             memory_kb: crate::bench::working_set_kb(),
@@ -331,6 +343,8 @@ impl RenderState {
             vsync: self.vsync,
             draw_distance: self.draw_distance,
             draw_distance_max: self.draw_distance_max,
+            gpu: self.config.gpu,
+            anti_aliasing_modes,
         };
         let mut requests = debug_overlay::OverlayRequests::default();
         match &mut self.presenter {
@@ -380,6 +394,16 @@ impl RenderState {
             self.vsync = vsync;
             if let Presenter::Gpu(presenter) = &mut self.presenter {
                 presenter.set_vsync(vsync);
+            }
+        }
+        if let Some(gpu_settings) = requests.gpu {
+            let gpu_settings = gpu_settings.clamped();
+            self.config.gpu = gpu_settings;
+            if let Presenter::Gpu(presenter) = &mut self.presenter {
+                presenter.apply_settings(&gpu_settings);
+            }
+            if let Some(game_screen) = &mut self.game_screen {
+                game_screen.set_gpu_settings(gpu_settings);
             }
         }
         if requests.backend.is_some() {
@@ -480,6 +504,7 @@ impl RenderState {
                                 self.config.hide_roofs,
                                 self.config.extended_map_chunks,
                                 self.draw_distance,
+                                self.config.gpu,
                             ));
                         }
                     }
@@ -588,7 +613,7 @@ impl App {
         let Some(choice) = state.borrow_mut().pending_switch.take() else {
             return;
         };
-        let (mut window, texture_array_size, vsync, overlay_visible) = {
+        let (mut window, texture_array_size, vsync, overlay_visible, gpu_settings) = {
             let state = state.borrow();
             if state.backend_choice == choice {
                 return;
@@ -598,6 +623,7 @@ impl App {
                 state.texture_array_size,
                 state.vsync,
                 state.overlay_visible,
+                state.config.gpu,
             )
         };
 
@@ -637,7 +663,7 @@ impl App {
         }
 
         let (mut presenter, backend_choice) =
-            create_presenter(&window, Some(choice), texture_array_size);
+            create_presenter(&window, Some(choice), texture_array_size, gpu_settings);
         if let Presenter::Gpu(presenter) = &mut presenter {
             presenter.set_overlay_visible(overlay_visible);
             presenter.set_vsync(vsync);
@@ -677,11 +703,12 @@ impl ApplicationHandler for App {
         let config = ClientConfig::load(Path::new("config.txt"));
         crate::config::set_active_scene(config.extended_map_chunks);
         let (config_fps_limit, config_vsync) = (config.fps_limit, config.vsync);
+        let config_gpu = config.gpu;
         let config_draw_distance =
             crate::config::resolve_draw_distance(config.extended_map_chunks, config.draw_distance);
         let config_draw_distance_max = crate::config::max_draw_distance(config.extended_map_chunks);
         let (mut presenter, backend_choice) =
-            create_presenter(&window, forced_backend, texture_array_size);
+            create_presenter(&window, forced_backend, texture_array_size, config_gpu);
         if let Presenter::Gpu(presenter) = &mut presenter {
             presenter.set_vsync(config_vsync);
         }

@@ -1,6 +1,8 @@
 use winit::event::WindowEvent;
 use winit::window::Window;
 
+use crate::config::{GpuSettings, MAX_ANISOTROPIC_FILTERING, MAX_FOG_DEPTH};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BackendChoice {
     Primary,
@@ -15,6 +17,9 @@ pub struct OverlayStats {
     pub vsync: bool,
     pub draw_distance: i32,
     pub draw_distance_max: i32,
+    pub gpu: GpuSettings,
+    // Only the MSAA modes the adapter in use reports support for.
+    pub anti_aliasing_modes: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -23,6 +28,82 @@ pub struct OverlayRequests {
     pub vsync: Option<bool>,
     pub fps_limit: Option<u32>,
     pub draw_distance: Option<i32>,
+    pub gpu: Option<GpuSettings>,
+}
+
+fn anti_aliasing_label(mode: u32) -> String {
+    if mode == 0 {
+        "Off".to_string()
+    } else {
+        format!("MSAA x{mode}")
+    }
+}
+
+fn anisotropic_label(level: u32) -> String {
+    match level {
+        0 => "Off".to_string(),
+        1 => "Mipmaps".to_string(),
+        level => format!("{level}x"),
+    }
+}
+
+// Rust-only: everything in here drives settings the original client has no concept of, so the
+// panel is the only place they can be changed while the client is running.
+fn extended_settings_ui(ui: &mut egui::Ui, stats: &OverlayStats, gpu: &mut GpuSettings) {
+    egui::CollapsingHeader::new("Fog").show(ui, |ui| {
+        ui.checkbox(&mut gpu.fog, "Enabled");
+        ui.add(
+            egui::Slider::new(&mut gpu.fog_depth, 0..=MAX_FOG_DEPTH).text("depth (tiles)"),
+        );
+        let mut colour = [
+            ((gpu.fog_colour >> 16) & 0xff) as u8,
+            ((gpu.fog_colour >> 8) & 0xff) as u8,
+            (gpu.fog_colour & 0xff) as u8,
+        ];
+        ui.horizontal(|ui| {
+            ui.label("colour");
+            if egui::widgets::color_picker::color_edit_button_srgb(ui, &mut colour).changed() {
+                gpu.fog_colour = ((colour[0] as u32) << 16)
+                    | ((colour[1] as u32) << 8)
+                    | colour[2] as u32;
+            }
+        });
+    });
+
+    egui::CollapsingHeader::new("Anti-aliasing").show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for &mode in stats.anti_aliasing_modes.iter() {
+                if ui
+                    .selectable_label(gpu.anti_aliasing == mode, anti_aliasing_label(mode))
+                    .clicked()
+                {
+                    gpu.anti_aliasing = mode;
+                }
+            }
+        });
+    });
+
+    egui::CollapsingHeader::new("Textures").show(ui, |ui| {
+        ui.checkbox(&mut gpu.bright_textures, "Bright textures");
+        ui.checkbox(&mut gpu.smooth_textures, "Smooth (bilinear) textures");
+        ui.label("Anisotropic filtering:");
+        ui.horizontal_wrapped(|ui| {
+            for level in [0u32, 1, 2, 4, 8, MAX_ANISOTROPIC_FILTERING] {
+                if ui
+                    .selectable_label(gpu.anisotropic_filtering == level, anisotropic_label(level))
+                    .clicked()
+                {
+                    gpu.anisotropic_filtering = level;
+                }
+            }
+        });
+    });
+
+    egui::CollapsingHeader::new("Ground blending").show(ui, |ui| {
+        ui.checkbox(&mut gpu.ground_blend_underlays, "Underlays");
+        ui.checkbox(&mut gpu.ground_blend_overlays, "Overlays");
+        ui.label("Rebuilds the scene when changed; GPU backends only.");
+    });
 }
 
 pub struct DebugOverlay {
@@ -134,6 +215,13 @@ impl DebugOverlay {
                     || (response.changed() && !response.dragged());
                 if committed && draw_distance != stats.draw_distance {
                     requests.draw_distance = Some(draw_distance);
+                }
+
+                ui.separator();
+                let mut gpu = stats.gpu;
+                extended_settings_ui(ui, stats, &mut gpu);
+                if gpu != stats.gpu {
+                    requests.gpu = Some(gpu);
                 }
 
                 ui.separator();

@@ -80,6 +80,50 @@ const SHAPED_TILE_ELEMENT_DATA: [&[i32]; 13] = [
 
 const TILE_WIDTH: i32 = 128;
 
+// Rust-only, for ground blending. Which of the tile's four corners - as bits in sw, se, ne, nw
+// order - the shape's underlay and overlay triangles actually reach.
+//
+// A shaped tile is the case that makes blending at whole-tile granularity wrong: the overlay of
+// a tile split down the middle only covers the corners on its own side of the split, so those
+// are the only corners it has any business colouring. The rest of the tile is ground, and the
+// vertices in between the corners aren't shared with anything - ShapedTile interpolates them
+// from the corner colours either side.
+pub fn shape_corner_coverage(shape: i32, rotation: i32) -> (u8, u8) {
+    let mesh = SHAPED_TILE_POINT_DATA[shape as usize];
+    let elements = SHAPED_TILE_ELEMENT_DATA[shape as usize];
+    let mut underlay = 0u8;
+    let mut overlay = 0u8;
+    for triangle in elements.chunks(4) {
+        let mask = if triangle[0] == 0 {
+            &mut underlay
+        } else {
+            &mut overlay
+        };
+        for &element in &triangle[1..] {
+            // Both halves of the rotation ShapedTile::new applies: the first four mesh slots are
+            // the corners and rotate through the triangle's own indices, and a mesh slot's point
+            // type rotates too - though only the even ones, which are never a corner.
+            let index = if element < 4 {
+                (element - rotation) & 3
+            } else {
+                element
+            };
+            let mut vertex_type = mesh[index as usize];
+            if vertex_type & 1 == 0 && vertex_type <= 8 {
+                vertex_type = ((vertex_type - rotation - rotation - 1) & 7) + 1;
+            }
+            match vertex_type {
+                1 => *mask |= 1,
+                3 => *mask |= 2,
+                5 => *mask |= 4,
+                7 => *mask |= 8,
+                _ => {}
+            }
+        }
+    }
+    (underlay, overlay)
+}
+
 #[derive(Clone)]
 pub struct ShapedTile {
     pub vertex_x: Vec<i32>,
@@ -432,3 +476,47 @@ pub fn get_rotated_map_chunk_y(y: i32, rotation: i32, x: i32) -> i32 {
     }
 }
 
+
+#[cfg(test)]
+mod shape_coverage_test {
+    use super::*;
+
+    const SW: u8 = 1;
+    const SE: u8 = 2;
+    const NE: u8 = 4;
+    const NW: u8 = 8;
+
+    #[test]
+    fn a_plain_shape_is_all_ground_and_a_full_overlay_is_all_overlay() {
+        for rotation in 0..4 {
+            assert_eq!(shape_corner_coverage(0, rotation), (SW | SE | NE | NW, 0));
+            assert_eq!(shape_corner_coverage(1, rotation), (0, SW | SE | NE | NW));
+        }
+    }
+
+    #[test]
+    fn a_split_shape_gives_each_half_only_the_corners_on_its_own_side() {
+        // Shape 2 is the diagonal split: the overlay takes the south-west half, so it reaches
+        // every corner but the north-east one, and the ground takes the other three. The two
+        // meet along the corners they share, which is the diagonal itself.
+        assert_eq!(shape_corner_coverage(2, 0), (SE | NE | NW, SW | SE | NW));
+        // Each turn swaps which way the split runs, so the pair swaps with it.
+        assert_eq!(shape_corner_coverage(2, 1), (SW | SE | NE, SW | NE | NW));
+        assert_eq!(shape_corner_coverage(2, 2), (SW | SE | NW, SE | NE | NW));
+        assert_eq!(shape_corner_coverage(2, 3), (SW | NE | NW, SW | SE | NE));
+    }
+
+    #[test]
+    fn every_shape_covers_every_corner_with_one_half_or_the_other() {
+        for shape in 0..SHAPED_TILE_POINT_DATA.len() as i32 {
+            for rotation in 0..4 {
+                let (underlay, overlay) = shape_corner_coverage(shape, rotation);
+                assert_eq!(
+                    underlay | overlay,
+                    SW | SE | NE | NW,
+                    "shape {shape} rotation {rotation} leaves a corner uncovered"
+                );
+            }
+        }
+    }
+}

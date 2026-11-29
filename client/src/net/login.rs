@@ -311,6 +311,9 @@ mod login_integration_test {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         crate::config::set_active_scene(extended_map_chunks);
+        // Picked up from config.txt so the dump below shows whatever the extended renderer
+        // settings are currently set to.
+        let gpu_settings = crate::config::ClientConfig::load(Path::new("config.txt")).gpu;
         let mut boot = BootSequence::new(
             Path::new("cache"),
             false,
@@ -351,6 +354,7 @@ mod login_integration_test {
                     false,
                     extended_map_chunks,
                     crate::config::resolve_draw_distance(extended_map_chunks, 0),
+                    gpu_settings,
                 );
                 let mut screen = DrawingArea::new(765, 503);
                 for _ in 0..30 {
@@ -374,6 +378,10 @@ mod login_integration_test {
                 }
                 {
                     let mut gpu_screen = DrawingArea::new(765, 503);
+                    // The frames above went through the software rasterizer, which can't draw a
+                    // ground-blended scene; this tells the draw below to rebuild it the way the
+                    // gpu path wants it, as the real client does on a backend switch.
+                    game_screen.set_gpu_renderer_active(true);
                     let mut world = session.world.lock().unwrap();
                     game_screen.draw(
                         &mut gpu_screen,
@@ -392,7 +400,7 @@ mod login_integration_test {
                     );
                     drop(world);
                     let triangles = game_screen.gpu_triangles().to_vec();
-                    match crate::gpu::debug_render_scene(&triangles, 512, 334, 0.8) {
+                    match crate::gpu::debug_render_scene(&triangles, 512, 334, 0.8, &gpu_settings) {
                         Some(rgba) => {
                             image::save_buffer(
                                 "gpu_scene_test.png",

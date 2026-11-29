@@ -8,3 +8,15 @@ fps_limit=0
 vsync=false
 extended_map_chunks=0
 draw_distance=0
+
+fog=false
+fog_depth=20
+fog_colour=C8C0A9
+
+anti_aliasing=0
+bright_textures=false
+smooth_textures=false
+anisotropic_filtering=0
+
+ground_blend_underlays=false
+ground_blend_overlays=false
