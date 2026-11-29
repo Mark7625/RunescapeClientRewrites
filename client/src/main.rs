@@ -63,7 +63,9 @@ use screen::{GameScreen, TitleScreen};
 const WIDTH: i32 = 765;
 const HEIGHT: i32 = 503;
 
-const FRAME_INTERVAL: Duration = Duration::from_millis(20);
+const TICK_INTERVAL: Duration = Duration::from_millis(20);
+
+const MAX_TICK_BACKLOG: Duration = Duration::from_millis(200);
 
 const LOGIN_HOST: &str = "127.0.0.1";
 const LOGIN_PORT: u16 = 43594;
@@ -178,6 +180,12 @@ struct RenderState {
     idle_logout: i32,
     fps: i32,
     last_render_instant: Instant,
+    fps_sample_instant: Instant,
+    fps_sample_frames: u32,
+    fps_limit: u32,
+    vsync: bool,
+    tick_accumulator: Duration,
+    last_tick_instant: Instant,
     last_player_count: usize,
     last_npc_count: usize,
     // Held-state for the 4 camera-rotate arrow keys, tracked individually instead of Java's
@@ -194,17 +202,62 @@ struct RenderState {
 }
 
 impl RenderState {
+    fn next_tick_instant(&self) -> Instant {
+        self.last_tick_instant + TICK_INTERVAL.saturating_sub(self.tick_accumulator)
+    }
+
+    fn run_due_ticks(&mut self) {
+        if self.boot.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        self.tick_accumulator += now.duration_since(self.last_tick_instant);
+        self.last_tick_instant = now;
+        if self.tick_accumulator > MAX_TICK_BACKLOG {
+            self.tick_accumulator = MAX_TICK_BACKLOG;
+        }
+        while self.tick_accumulator >= TICK_INTERVAL {
+            self.tick_accumulator -= TICK_INTERVAL;
+            self.tick_once();
+        }
+    }
+
+    fn tick_once(&mut self) {
+        self.update_login();
+
+        if let Some(game_screen) = &mut self.game_screen {
+            if let Some(session) = &self.session {
+                let mut world = session.world.lock().unwrap();
+                game_screen.sample_mouse(self.cursor_x, self.cursor_y);
+                game_screen.tick(&mut world, session, self.cursor_x, self.cursor_y);
+                game_screen.update_camera_moved_packet(
+                    self.arrow_left,
+                    self.arrow_right,
+                    self.arrow_up,
+                    self.arrow_down,
+                    session,
+                );
+            }
+        } else if let Some(title_screen) = &mut self.title_screen {
+            title_screen.tick += 1;
+        }
+    }
+
     fn render(&mut self) {
         let now = Instant::now();
-        let elapsed_ms = now
-            .duration_since(self.last_render_instant)
-            .as_millis()
-            .max(1);
-        self.fps = (1000 / elapsed_ms) as i32;
+        let frame_time = now.duration_since(self.last_render_instant);
         self.last_render_instant = now;
 
+        self.fps_sample_frames += 1;
+        let sample_age = now.duration_since(self.fps_sample_instant);
+        if sample_age >= Duration::from_millis(500) {
+            self.fps = (self.fps_sample_frames as f64 / sample_age.as_secs_f64()).round() as i32;
+            self.fps_sample_frames = 0;
+            self.fps_sample_instant = now;
+        }
+
         if let Some(capture) = &mut self.bench_capture {
-            if let Some(summary) = capture.record(elapsed_ms) {
+            if let Some(summary) = capture.record(frame_time.as_millis().max(1)) {
                 println!("{summary}");
                 self.bench_capture = None;
             }
@@ -237,20 +290,12 @@ impl RenderState {
         let gpu_active = matches!(self.presenter, Presenter::Gpu(_));
         let mut viewport_gpu_data = None;
         if self.boot.is_none() {
-            self.update_login();
+            let delta_ticks =
+                (frame_time.as_secs_f64() / TICK_INTERVAL.as_secs_f64()).clamp(0.0, 4.0);
 
             if let Some(game_screen) = &mut self.game_screen {
                 if let Some(session) = &self.session {
                     let mut world = session.world.lock().unwrap();
-                    game_screen.sample_mouse(self.cursor_x, self.cursor_y);
-                    game_screen.tick(&mut world, session, self.cursor_x, self.cursor_y);
-                    game_screen.update_camera_moved_packet(
-                        self.arrow_left,
-                        self.arrow_right,
-                        self.arrow_up,
-                        self.arrow_down,
-                        session,
-                    );
                     game_screen.draw(
                         &mut self.drawing_area,
                         &mut world,
@@ -264,6 +309,7 @@ impl RenderState {
                         self.fps,
                         session,
                         gpu_active,
+                        delta_ticks,
                     );
                     if gpu_active {
                         viewport_gpu_data = Some((
@@ -274,13 +320,17 @@ impl RenderState {
                 }
             } else if let Some(title_screen) = &mut self.title_screen {
                 self.drawing_area.clear();
-                title_screen.tick += 1;
                 title_screen.draw(&mut self.drawing_area, self.login_receiver.is_some());
             }
         }
 
-        let memory_kb = crate::bench::working_set_kb();
-        let mut switch_request = None;
+        let stats = debug_overlay::OverlayStats {
+            fps: self.fps,
+            memory_kb: crate::bench::working_set_kb(),
+            fps_limit: self.fps_limit,
+            vsync: self.vsync,
+        };
+        let mut requests = debug_overlay::OverlayRequests::default();
         match &mut self.presenter {
             Presenter::Gpu(presenter) => {
                 match viewport_gpu_data {
@@ -289,14 +339,11 @@ impl RenderState {
                         &self.drawing_area.pixels,
                         &triangles,
                         &textures,
-                        self.fps,
-                        memory_kb,
+                        &stats,
                     ),
-                    None => {
-                        presenter.present(&self.window, &self.drawing_area.pixels, self.fps, memory_kb)
-                    }
+                    None => presenter.present(&self.window, &self.drawing_area.pixels, &stats),
                 }
-                switch_request = presenter.take_overlay_switch_request();
+                requests = presenter.take_overlay_requests();
             }
             Presenter::Software(surface) => {
                 surface
@@ -313,8 +360,18 @@ impl RenderState {
             }
             Presenter::None => {}
         }
-        if switch_request.is_some() {
-            self.pending_switch = switch_request;
+
+        if let Some(fps_limit) = requests.fps_limit {
+            self.fps_limit = fps_limit;
+        }
+        if let Some(vsync) = requests.vsync {
+            self.vsync = vsync;
+            if let Presenter::Gpu(presenter) = &mut self.presenter {
+                presenter.set_vsync(vsync);
+            }
+        }
+        if requests.backend.is_some() {
+            self.pending_switch = requests.backend;
         }
     }
 
@@ -517,7 +574,7 @@ impl App {
         let Some(choice) = state.borrow_mut().pending_switch.take() else {
             return;
         };
-        let (mut window, texture_array_size, overlay_visible) = {
+        let (mut window, texture_array_size, vsync, overlay_visible) = {
             let state = state.borrow();
             if state.backend_choice == choice {
                 return;
@@ -525,6 +582,7 @@ impl App {
             (
                 state.window.clone(),
                 state.texture_array_size,
+                state.vsync,
                 state.overlay_visible,
             )
         };
@@ -560,7 +618,7 @@ impl App {
             window = new_window;
             platform::install_drag_timer(&window, {
                 let render_state = state.clone();
-                Rc::new(RefCell::new(move || render_state.borrow_mut().render()))
+                Rc::new(RefCell::new(move || drag_frame(&render_state)))
             });
         }
 
@@ -568,6 +626,7 @@ impl App {
             create_presenter(&window, Some(choice), texture_array_size);
         if let Presenter::Gpu(presenter) = &mut presenter {
             presenter.set_overlay_visible(overlay_visible);
+            presenter.set_vsync(vsync);
         }
 
         {
@@ -599,11 +658,15 @@ impl ApplicationHandler for App {
             "--force-software" => Some(debug_overlay::BackendChoice::Software),
             _ => None,
         });
-        let (presenter, backend_choice) =
-            create_presenter(&window, forced_backend, texture_array_size);
         let cache_dir = Path::new("cache").to_path_buf();
         let bench_enabled = std::env::args().any(|arg| arg == "--bench");
         let config = ClientConfig::load(Path::new("config.txt"));
+        let (config_fps_limit, config_vsync) = (config.fps_limit, config.vsync);
+        let (mut presenter, backend_choice) =
+            create_presenter(&window, forced_backend, texture_array_size);
+        if let Presenter::Gpu(presenter) = &mut presenter {
+            presenter.set_vsync(config_vsync);
+        }
         let boot = BootSequence::new(
             &cache_dir,
             bench_enabled,
@@ -634,6 +697,12 @@ impl ApplicationHandler for App {
             idle_logout: 0,
             fps: 0,
             last_render_instant: Instant::now(),
+            fps_sample_instant: Instant::now(),
+            fps_sample_frames: 0,
+            fps_limit: config_fps_limit,
+            vsync: config_vsync,
+            tick_accumulator: Duration::ZERO,
+            last_tick_instant: Instant::now(),
             last_click_time: Instant::now(),
             last_player_count: 0,
             last_npc_count: 0,
@@ -649,7 +718,7 @@ impl ApplicationHandler for App {
         let render_state = state.clone();
         platform::install_drag_timer(
             &window,
-            Rc::new(RefCell::new(move || render_state.borrow_mut().render())),
+            Rc::new(RefCell::new(move || drag_frame(&render_state))),
         );
 
         state.borrow_mut().render();
@@ -890,15 +959,37 @@ impl ApplicationHandler for App {
             return;
         }
 
+        let Some(state) = &self.state else { return };
+        let (fps_limit, next_tick) = {
+            let mut state = state.borrow_mut();
+            state.run_due_ticks();
+            (state.fps_limit, state.next_tick_instant())
+        };
+
         let now = Instant::now();
+        if fps_limit == 0 {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::Poll);
+            return;
+        }
+
+        let frame_interval = Duration::from_secs_f64(1.0 / fps_limit as f64);
         if now >= self.next_frame {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
-            self.next_frame = now + FRAME_INTERVAL;
+            self.next_frame = (self.next_frame + frame_interval).max(now);
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame.min(next_tick)));
     }
+}
+
+fn drag_frame(state: &Rc<RefCell<RenderState>>) {
+    let mut state = state.borrow_mut();
+    state.run_due_ticks();
+    state.render();
 }
 
 // Created hidden in both cases: at startup the first frame is drawn before the window is shown,

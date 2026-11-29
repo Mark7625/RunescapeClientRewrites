@@ -104,6 +104,7 @@ pub struct GameScreen {
 
     render_count: i32,
     tile_render_count: Vec<Vec<i32>>,
+    camera_shake_roll: [f64; 5],
     mru_nodes: std::cell::RefCell<crate::collection::Cache<crate::model::Model>>,
     rs_interface_model_cache: std::cell::RefCell<crate::collection::Cache<crate::model::Model>>,
     // Rust-only addition - see ClientConfig::hide_roofs's own comment.
@@ -255,6 +256,7 @@ impl GameScreen {
             last_minimap_plane: -1,
             render_count: 0,
             tile_render_count: vec![vec![0; 104]; 104],
+            camera_shake_roll: [0.0; 5],
             mru_nodes: std::cell::RefCell::new(crate::collection::Cache::new(260)),
             rs_interface_model_cache: std::cell::RefCell::new(crate::collection::Cache::new(30)),
             hide_roofs,
@@ -918,6 +920,10 @@ impl GameScreen {
 
         for v in world.unknown_camera_variable.iter_mut() {
             *v += 1;
+        }
+
+        for roll in self.camera_shake_roll.iter_mut() {
+            *roll = crate::rand_util::rand_f64();
         }
 
         if world.system_update_time > 1 {
@@ -2189,6 +2195,7 @@ impl GameScreen {
         fps: i32,
         session: &Session,
         gpu_active: bool,
+        delta_ticks: f64,
     ) {
         self.assets
             .world_controller
@@ -2281,6 +2288,7 @@ impl GameScreen {
                 key_right,
                 key_up,
                 key_down,
+                delta_ticks,
             );
             if world.cutscene_active {
                 self.camera.camera_position_x = world.camera_position_x;
@@ -2305,12 +2313,12 @@ impl GameScreen {
                     continue;
                 }
                 let jitter = world.camera_jitter[i];
-                let randomisation =
-                    (crate::rand_util::rand_f64() * (jitter * 2 + 1) as f64 - jitter as f64
-                        + (world.unknown_camera_variable[i] as f64
-                            * (world.camera_frequency[i] as f64 / 100.0))
-                            .sin()
-                            * world.camera_amplitude[i] as f64) as i32;
+                let randomisation = (self.camera_shake_roll[i] * (jitter * 2 + 1) as f64
+                    - jitter as f64
+                    + (world.unknown_camera_variable[i] as f64
+                        * (world.camera_frequency[i] as f64 / 100.0))
+                        .sin()
+                        * world.camera_amplitude[i] as f64) as i32;
                 match i {
                     0 => self.camera.camera_position_x += randomisation,
                     1 => self.camera.camera_position_z += randomisation,
@@ -3094,21 +3102,21 @@ impl GameScreen {
                     colour = SPOKEN_TEXT_COLOURS[msg.colour as usize];
                 }
                 if msg.colour == 6 {
-                    colour = if self.render_count % 20 >= 10 {
+                    colour = if self.tick % 20 >= 10 {
                         0xFFFF00
                     } else {
                         0xFF0000
                     };
                 }
                 if msg.colour == 7 {
-                    colour = if self.render_count % 20 >= 10 {
+                    colour = if self.tick % 20 >= 10 {
                         0x00FFFF
                     } else {
                         0x0000FF
                     };
                 }
                 if msg.colour == 8 {
-                    colour = if self.render_count % 20 >= 10 {
+                    colour = if self.tick % 20 >= 10 {
                         0x80FF80
                     } else {
                         0x00B000
@@ -3405,6 +3413,9 @@ impl GameScreen {
 
     fn animate_texture(&mut self, texture_id: i32) {
         if self.assets.rasterizer.low_memory {
+            return;
+        }
+        if self.animation_time_passed == 0 {
             return;
         }
         for id in [17usize, 24, 34] {

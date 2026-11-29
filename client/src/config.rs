@@ -13,6 +13,8 @@ pub struct ClientConfig {
     // Real OnDemandFetcher network streaming (see ondemand.rs). Off by default: with it on, a
     // cache gap costs a network round-trip; with it off, missing data is just left out.
     pub on_demand: bool,
+    pub fps_limit: u32,
+    pub vsync: bool,
 }
 
 impl Default for ClientConfig {
@@ -22,6 +24,8 @@ impl Default for ClientConfig {
             world_scroll_zoom: true,
             hide_roofs: false,
             on_demand: false,
+            fps_limit: 0,
+            vsync: false,
         }
     }
 }
@@ -49,6 +53,12 @@ impl ClientConfig {
                 }
                 "hide_roofs" => config.hide_roofs = value.trim().eq_ignore_ascii_case("true"),
                 "on_demand" => config.on_demand = value.trim().eq_ignore_ascii_case("true"),
+                "fps_limit" => {
+                    if let Ok(limit) = value.trim().parse() {
+                        config.fps_limit = limit;
+                    }
+                }
+                "vsync" => config.vsync = value.trim().eq_ignore_ascii_case("true"),
                 _ => {}
             }
         }

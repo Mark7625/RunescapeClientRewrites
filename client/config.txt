@@ -4,3 +4,5 @@ minimap_scroll_zoom=true
 world_scroll_zoom=true
 hide_roofs=true
 on_demand=false
+fps_limit=0
+vsync=false

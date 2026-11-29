@@ -8,12 +8,26 @@ pub enum BackendChoice {
     Software,
 }
 
+pub struct OverlayStats {
+    pub fps: i32,
+    pub memory_kb: u64,
+    pub fps_limit: u32,
+    pub vsync: bool,
+}
+
+#[derive(Default)]
+pub struct OverlayRequests {
+    pub backend: Option<BackendChoice>,
+    pub vsync: Option<bool>,
+    pub fps_limit: Option<u32>,
+}
+
 pub struct DebugOverlay {
     ctx: egui::Context,
     state: egui_winit::State,
     renderer: egui_wgpu::Renderer,
     visible: bool,
-    switch_request: Option<BackendChoice>,
+    requests: OverlayRequests,
 }
 
 impl DebugOverlay {
@@ -33,7 +47,7 @@ impl DebugOverlay {
             state,
             renderer,
             visible: false,
-            switch_request: None,
+            requests: OverlayRequests::default(),
         }
     }
 
@@ -45,8 +59,8 @@ impl DebugOverlay {
         self.visible
     }
 
-    pub fn take_switch_request(&mut self) -> Option<BackendChoice> {
-        self.switch_request.take()
+    pub fn take_requests(&mut self) -> OverlayRequests {
+        std::mem::take(&mut self.requests)
     }
 
     pub fn handle_window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
@@ -66,8 +80,7 @@ impl DebugOverlay {
         view: &wgpu::TextureView,
         width: u32,
         height: u32,
-        fps: i32,
-        memory_kb: u64,
+        stats: &OverlayStats,
         backend_name: &str,
     ) {
         if !self.visible {
@@ -75,26 +88,52 @@ impl DebugOverlay {
         }
 
         let raw_input = self.state.take_egui_input(window);
-        let mut switch_request = None;
+        let mut requests = OverlayRequests::default();
         let mut full_output = self.ctx.run_pass(raw_input, |ctx| {
             egui::Window::new("Debug").show(ctx, |ui| {
-                ui.label(format!("FPS: {fps}"));
-                ui.label(format!("Memory: {} MB", memory_kb / 1024));
+                ui.label(format!("FPS: {}", stats.fps));
+                ui.label(format!("Memory: {} MB", stats.memory_kb / 1024));
                 ui.label(format!("Backend: {backend_name}"));
+                ui.separator();
+
+                ui.label("Frame rate:");
+                let mut vsync = stats.vsync;
+                if ui.checkbox(&mut vsync, "VSync").changed() {
+                    requests.vsync = Some(vsync);
+                }
+                let mut fps_limit = stats.fps_limit;
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(fps_limit == 0, "Unlimited").clicked() {
+                        fps_limit = 0;
+                    }
+                    for preset in [60u32, 144, 240] {
+                        if ui
+                            .selectable_label(fps_limit == preset, preset.to_string())
+                            .clicked()
+                        {
+                            fps_limit = preset;
+                        }
+                    }
+                });
+                ui.add(egui::Slider::new(&mut fps_limit, 0..=500).text("cap (0 = unlimited)"));
+                if fps_limit != stats.fps_limit {
+                    requests.fps_limit = Some(fps_limit);
+                }
+
                 ui.separator();
                 ui.label("Switch renderer:");
                 if ui.button("Primary (Vulkan/Metal/DX12)").clicked() {
-                    switch_request = Some(BackendChoice::Primary);
+                    requests.backend = Some(BackendChoice::Primary);
                 }
                 if ui.button("Secondary (GL/DX11)").clicked() {
-                    switch_request = Some(BackendChoice::Secondary);
+                    requests.backend = Some(BackendChoice::Secondary);
                 }
                 if ui.button("Software (CPU)").clicked() {
-                    switch_request = Some(BackendChoice::Software);
+                    requests.backend = Some(BackendChoice::Software);
                 }
             });
         });
-        self.switch_request = switch_request;
+        self.requests = requests;
         self.state
             .handle_platform_output(window, full_output.platform_output);
 

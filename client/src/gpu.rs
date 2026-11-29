@@ -3,7 +3,7 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
-use crate::debug_overlay::{BackendChoice, DebugOverlay};
+use crate::debug_overlay::{DebugOverlay, OverlayRequests, OverlayStats};
 use crate::gfx::GpuVertex;
 
 const COMPOSITE_SHADER_SRC: &str = include_str!("shaders/composite.wgsl");
@@ -15,6 +15,7 @@ pub struct GpuPresenter {
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
 
     quad_pipeline: wgpu::RenderPipeline,
     frame_texture: wgpu::Texture,
@@ -113,20 +114,18 @@ impl GpuPresenter {
             .copied()
             .find(|f| !f.is_srgb())
             .unwrap_or(caps.formats[0]);
-        surface.configure(
-            &device,
-            &wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                format: surface_format,
-                color_space: wgpu::SurfaceColorSpace::Auto,
-                width,
-                height,
-                present_mode: wgpu::PresentMode::Fifo,
-                desired_maximum_frame_latency: 2,
-                alpha_mode: caps.alpha_modes[0],
-                view_formats: vec![],
-            },
-        );
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: surface_format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::AutoNoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+        };
+        surface.configure(&device, &surface_config);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Nearest,
@@ -412,6 +411,7 @@ impl GpuPresenter {
             device,
             queue,
             surface,
+            surface_config,
             quad_pipeline,
             frame_texture,
             frame_bind_group,
@@ -543,6 +543,19 @@ impl GpuPresenter {
         self.overlay.set_visible(visible);
     }
 
+    pub fn set_vsync(&mut self, vsync: bool) {
+        let present_mode = if vsync {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        if self.surface_config.present_mode == present_mode {
+            return;
+        }
+        self.surface_config.present_mode = present_mode;
+        self.surface.configure(&self.device, &self.surface_config);
+    }
+
     pub fn overlay_visible(&self) -> bool {
         self.overlay.visible()
     }
@@ -561,11 +574,11 @@ impl GpuPresenter {
         self.overlay.handle_window_event(window, event)
     }
 
-    pub fn take_overlay_switch_request(&mut self) -> Option<BackendChoice> {
-        self.overlay.take_switch_request()
+    pub fn take_overlay_requests(&mut self) -> OverlayRequests {
+        self.overlay.take_requests()
     }
 
-    pub fn present(&mut self, window: &Window, pixels: &[i32], fps: i32, memory_kb: u64) {
+    pub fn present(&mut self, window: &Window, pixels: &[i32], stats: &OverlayStats) {
         self.upload_frame_texture(pixels, false);
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
@@ -607,8 +620,7 @@ impl GpuPresenter {
             &view,
             self.width,
             self.height,
-            fps,
-            memory_kb,
+            stats,
             &self.backend_name,
         );
         self.queue.submit(Some(encoder.finish()));
@@ -622,8 +634,7 @@ impl GpuPresenter {
         pixels: &[i32],
         triangles: &[GpuVertex],
         textures: &[Option<(Vec<i32>, usize)>],
-        fps: i32,
-        memory_kb: u64,
+        stats: &OverlayStats,
     ) {
         self.upload_textures(textures);
         self.upload_triangles(triangles);
@@ -704,8 +715,7 @@ impl GpuPresenter {
             &surface_view,
             self.width,
             self.height,
-            fps,
-            memory_kb,
+            stats,
             &self.backend_name,
         );
         self.queue.submit(Some(encoder.finish()));
