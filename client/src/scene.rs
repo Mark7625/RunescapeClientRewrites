@@ -1339,7 +1339,7 @@ impl WorldController {
             self.ensure_tile(_z, x, y);
         }
         let dest = self.idx(z, x, y);
-        self.tile_array[dest].as_mut().unwrap().wall = Some(wall);
+        self.tile_array[dest].as_mut().unwrap().wall = Some(Box::new(wall));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1374,7 +1374,7 @@ impl WorldController {
             self.ensure_tile(_z, x, y);
         }
         let dest = self.idx(z, x, y);
-        self.tile_array[dest].as_mut().unwrap().wall_decoration = Some(wall_decoration);
+        self.tile_array[dest].as_mut().unwrap().wall_decoration = Some(Box::new(wall_decoration));
     }
 
     pub fn add_ground_decoration(
@@ -1400,7 +1400,7 @@ impl WorldController {
         };
         self.ensure_tile(z, x, y);
         let dest = self.idx(z, x, y);
-        self.tile_array[dest].as_mut().unwrap().ground_decoration = Some(ground_decoration);
+        self.tile_array[dest].as_mut().unwrap().ground_decoration = Some(Box::new(ground_decoration));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1434,7 +1434,7 @@ impl WorldController {
             }
         }
         self.ensure_tile(z, x, y);
-        self.tile_array[idx].as_mut().unwrap().ground_item_tile = Some(GroundItemTile {
+        self.tile_array[idx].as_mut().unwrap().ground_item_tile = Some(Box::new(GroundItemTile {
             x: x * 128 + 64,
             y: y * 128 + 64,
             z: draw_height,
@@ -1443,7 +1443,7 @@ impl WorldController {
             third_ground_item,
             uid,
             an_int_52,
-        });
+        }));
     }
 
     pub fn remove_ground_item_tile(&mut self, x: i32, y: i32, z: i32) {
@@ -1784,15 +1784,15 @@ impl WorldController {
     }
 
     pub fn get_wall_object(&self, x: i32, y: i32, z: i32) -> Option<Wall> {
-        self.tile_at(z, x, y).as_ref()?.wall.clone()
+        self.tile_at(z, x, y).as_ref()?.wall.as_deref().cloned()
     }
 
     pub fn get_wall_decoration(&self, x: i32, y: i32, z: i32) -> Option<WallDecoration> {
-        self.tile_at(z, x, y).as_ref()?.wall_decoration.clone()
+        self.tile_at(z, x, y).as_ref()?.wall_decoration.as_deref().cloned()
     }
 
     pub fn get_ground_decoration(&self, x: i32, y: i32, z: i32) -> Option<GroundDecoration> {
-        self.tile_at(z, x, y).as_ref()?.ground_decoration.clone()
+        self.tile_at(z, x, y).as_ref()?.ground_decoration.as_deref().cloned()
     }
 
     pub fn set_wall_primary(&mut self, x: i32, y: i32, z: i32, renderable: Option<Animable>) {

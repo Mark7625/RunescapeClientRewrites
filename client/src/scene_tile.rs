@@ -335,10 +335,10 @@ pub struct Tile {
     pub logic_plane: i32,
     pub plain_tile: Option<PlainTile>,
     pub shaped_tile: Option<std::rc::Rc<ShapedTile>>,
-    pub wall: Option<Wall>,
-    pub wall_decoration: Option<WallDecoration>,
-    pub ground_decoration: Option<GroundDecoration>,
-    pub ground_item_tile: Option<GroundItemTile>,
+    pub wall: Option<Box<Wall>>,
+    pub wall_decoration: Option<Box<WallDecoration>>,
+    pub ground_decoration: Option<Box<GroundDecoration>>,
+    pub ground_item_tile: Option<Box<GroundItemTile>>,
     pub entity_count: i32,
     pub interactive_objects: [Option<SharedEntity>; 5],
     pub interactive_objects_size: [i32; 5],
@@ -431,3 +431,4 @@ pub fn get_rotated_map_chunk_y(y: i32, rotation: i32, x: i32) -> i32 {
         _ => x,
     }
 }
+
