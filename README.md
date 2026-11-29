@@ -65,11 +65,16 @@ Collected with the in-client bench tools (automatic boot-to-login-screen CSV via
 
 | Metric | Java (reference client) | Rust Software |
 |---|---|---|
-| Boot time to login screen | 2324 ms (2.324 s) | 293 ms (0.293 s) |
-| Boot peak working set | 207.1 MB | 96.5 MB |
-| In-game avg frame time | 20.62 ms (0.02062 s) | 19.98 ms (0.01998 s) |
-| In-game avg FPS | 48.5 | 50 |
-| In-game avg working set | 198.3 MB | 144.3 MB |
+| Boot time to login screen | 2324 ms (2.324 s) | 243 ms (0.243 s) |
+| Boot peak working set | 207.1 MB | 62.4 MB |
+| In-game avg frame time | 20.62 ms (0.02062 s) | 3.58 ms (0.00358 s) |
+| In-game avg FPS | 48.5 | 279.3 |
+| In-game avg working set | 198.3 MB | 92.3 MB |
+
+The Java client draws once per 50 Hz game tick, so its 48.5 FPS and 20.62 ms are the tick
+period rather than how long a frame actually takes to draw - its uncapped frame cost is not
+measured here. The Rust figures are uncapped (`fps_limit=0`), so the FPS rows are not directly
+comparable. Both runs used `extended_map_chunks=0` and `draw_distance=0`.
 
 ## Disclaimer
 
