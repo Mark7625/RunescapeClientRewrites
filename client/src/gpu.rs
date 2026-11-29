@@ -504,38 +504,7 @@ impl GpuPresenter {
             mapped_at_creation: false,
         });
 
-        let triangle_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("triangle_bind_group_layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2Array,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
+        let triangle_bind_group_layout = viewport_bind_group_layout(&device);
         let triangle_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("triangle_bind_group"),
             layout: &triangle_bind_group_layout,
@@ -555,46 +524,8 @@ impl GpuPresenter {
             ],
         });
 
-        let triangle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("triangle_shader"),
-            source: wgpu::ShaderSource::Wgsl(VIEWPORT_SHADER_SRC.into()),
-        });
-        let triangle_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("triangle_pipeline_layout"),
-                bind_group_layouts: &[Some(&triangle_bind_group_layout)],
-                immediate_size: 0,
-            });
+        let triangle_pipeline = viewport_pipeline(&device, &triangle_bind_group_layout);
         let vertex_size = std::mem::size_of::<GpuVertex>() as u64;
-        let triangle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("triangle_pipeline"),
-            layout: Some(&triangle_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &triangle_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: vertex_size,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: VERTEX_ATTRIBUTES,
-                })],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &triangle_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Bgra8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
 
         let triangle_vertex_capacity = 1 << 16;
         let triangle_vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
