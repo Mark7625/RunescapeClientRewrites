@@ -1008,3 +1008,216 @@ mod projection_test {
         );
     }
 }
+
+#[cfg(test)]
+mod offscreen_test {
+    use super::*;
+
+    fn headless() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    #[test]
+    fn viewport_pipeline_draws_the_expected_palette_colour() {
+        let Some((device, queue)) = headless() else {
+            eprintln!("no gpu adapter available, skipping");
+            return;
+        };
+
+        let (width, height) = (64u32, 64u32);
+        let layout = viewport_bind_group_layout(&device);
+        let pipeline = viewport_pipeline(&device, &layout);
+
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 80,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let view = CameraView {
+            origin: [0.0, 0.0, 0.0],
+            yaw_sin: 0.0,
+            yaw_cos: 1.0,
+            pitch_sin: 0.0,
+            pitch_cos: 1.0,
+        };
+        let brightness = 0.8f32;
+        let mut uniform = [0.0f32; 20];
+        uniform[..16].copy_from_slice(&world_projection(
+            view,
+            width as f32,
+            height as f32,
+            3500.0,
+        ));
+        uniform[16] = brightness;
+        queue.write_buffer(&uniform_buffer, 0, bytemuck::cast_slice(&uniform));
+
+        let texture_array = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let texture_view = texture_array.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+
+        let hsl = 0x3a5u32;
+        let depth = 400.0f32;
+        let span = 4000.0f32;
+        let vertices = [
+            GpuVertex {
+                world: [-span, -span, depth],
+                hsl,
+                uv: [0.0; 2],
+                texture_id: -1,
+            },
+            GpuVertex {
+                world: [span, -span, depth],
+                hsl,
+                uv: [0.0; 2],
+                texture_id: -1,
+            },
+            GpuVertex {
+                world: [0.0, span, depth],
+                hsl,
+                uv: [0.0; 2],
+                texture_id: -1,
+            },
+        ];
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: VIEWPORT_TARGET_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (width * height * 4) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("failed to map readback buffer");
+        let centre = (((height / 2) * width + width / 2) * 4) as usize;
+        let (b, g, r) = (data[centre], data[centre + 1], data[centre + 2]);
+        drop(data);
+
+        let mut rasterizer = crate::rasterizer::Rasterizer::new(false);
+        rasterizer.calculate_palette(brightness as f64);
+        let expected = rasterizer.hsl_to_rgb[hsl as usize];
+        let (er, eg, eb) = (
+            ((expected >> 16) & 0xff) as i32,
+            ((expected >> 8) & 0xff) as i32,
+            (expected & 0xff) as i32,
+        );
+        assert!(
+            (r as i32 - er).abs() <= 3 && (g as i32 - eg).abs() <= 3 && (b as i32 - eb).abs() <= 3,
+            "centre pixel rgb ({r},{g},{b}) does not match the palette colour ({er},{eg},{eb})"
+        );
+    }
+}
