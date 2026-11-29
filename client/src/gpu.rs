@@ -21,7 +21,6 @@ pub struct GpuPresenter {
     frame_texture: wgpu::Texture,
     frame_bind_group: wgpu::BindGroup,
     viewport_target_view: wgpu::TextureView,
-    viewport_depth_view: wgpu::TextureView,
     viewport_bind_group: wgpu::BindGroup,
 
     triangle_pipeline: wgpu::RenderPipeline,
@@ -125,8 +124,8 @@ pub(crate) fn world_projection(view: CameraView, width: f32, height: f32, far: f
     let sx = 1024.0 / width;
     let sy = 1024.0 / height;
     let near = 50.0f32;
-    let a = near / (near - far);
-    let b = far * near / (far - near);
+    let a = far / (far - near);
+    let b = -far * near / (far - near);
 
     let dot = |r: [f32; 3]| -> f32 {
         r[0] * view.origin[0] + r[1] * view.origin[1] + r[2] * view.origin[2]
@@ -154,44 +153,6 @@ pub(crate) fn world_projection(view: CameraView, width: f32, height: f32, far: f
 }
 
 pub(crate) const VIEWPORT_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
-pub(crate) const VIEWPORT_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-
-pub(crate) fn viewport_depth_texture(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("viewport_depth"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: VIEWPORT_DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
-}
-
-pub(crate) fn viewport_depth_attachment(
-    view: &wgpu::TextureView,
-) -> wgpu::RenderPassDepthStencilAttachment<'_> {
-    wgpu::RenderPassDepthStencilAttachment {
-        view,
-        depth_ops: Some(wgpu::Operations {
-            load: wgpu::LoadOp::Clear(0.0),
-            store: wgpu::StoreOp::Store,
-        }),
-        stencil_ops: None,
-    }
-}
-
 pub(crate) const VERTEX_ATTRIBUTES: &[wgpu::VertexAttribute] = &[
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
@@ -286,13 +247,7 @@ pub(crate) fn viewport_pipeline(
             compilation_options: Default::default(),
         }),
         primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: VIEWPORT_DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
+        depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
@@ -470,8 +425,6 @@ impl GpuPresenter {
         });
         let viewport_target_view =
             viewport_target.create_view(&wgpu::TextureViewDescriptor::default());
-        let viewport_depth_view =
-            viewport_depth_texture(&device, viewport_width, viewport_height);
         let viewport_rect = rect_buffer(&device, 0.0, 0.0, 1.0, 1.0);
         let viewport_bind_group = quad_bind_group(
             &device,
@@ -546,7 +499,6 @@ impl GpuPresenter {
             frame_texture,
             frame_bind_group,
             viewport_target_view,
-            viewport_depth_view,
             viewport_bind_group,
             triangle_pipeline,
             triangle_bind_group,
@@ -827,9 +779,7 @@ impl GpuPresenter {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(viewport_depth_attachment(
-                    &self.viewport_depth_view,
-                )),
+                depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -1104,7 +1054,6 @@ mod offscreen_test {
             view_formats: &[],
         });
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let depth_view = viewport_depth_texture(&device, width, height);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (width * height * 4) as u64,
@@ -1126,7 +1075,7 @@ mod offscreen_test {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(viewport_depth_attachment(&depth_view)),
+                depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -1197,43 +1146,47 @@ mod offscreen_test {
     }
 
     #[test]
-    fn depth_buffer_orders_geometry_regardless_of_submission_order() {
+    fn the_last_submitted_surface_is_the_one_that_shows() {
         let near_hsl = 0x3a5u32;
         let far_hsl = 0x05fu32;
 
-        let mut near_first = Vec::new();
-        near_first.extend_from_slice(&quad(300.0, near_hsl));
-        near_first.extend_from_slice(&quad(1200.0, far_hsl));
+        let mut near_last = Vec::new();
+        near_last.extend_from_slice(&quad(1200.0, far_hsl));
+        near_last.extend_from_slice(&quad(300.0, near_hsl));
 
-        let mut far_first = Vec::new();
-        far_first.extend_from_slice(&quad(1200.0, far_hsl));
-        far_first.extend_from_slice(&quad(300.0, near_hsl));
+        let mut far_last = Vec::new();
+        far_last.extend_from_slice(&quad(300.0, near_hsl));
+        far_last.extend_from_slice(&quad(1200.0, far_hsl));
 
-        let Some(a) = render_centre(&near_first) else {
+        let Some(near_wins) = render_centre(&near_last) else {
             eprintln!("no gpu adapter available, skipping");
             return;
         };
-        let b = render_centre(&far_first).expect("adapter disappeared");
-
-        assert_eq!(
-            a, b,
-            "submission order changed the result, so depth testing is not resolving occlusion"
-        );
+        let far_wins = render_centre(&far_last).expect("adapter disappeared");
 
         let mut rasterizer = crate::rasterizer::Rasterizer::new(false);
         rasterizer.calculate_palette(0.8);
-        let expected = rasterizer.hsl_to_rgb[near_hsl as usize];
-        let expected = (
-            ((expected >> 16) & 0xff) as i32,
-            ((expected >> 8) & 0xff) as i32,
-            (expected & 0xff) as i32,
-        );
-        let got = (a.0 as i32, a.1 as i32, a.2 as i32);
+        let rgb = |hsl: u32| {
+            let packed = rasterizer.hsl_to_rgb[hsl as usize];
+            (
+                ((packed >> 16) & 0xff) as i32,
+                ((packed >> 8) & 0xff) as i32,
+                (packed & 0xff) as i32,
+            )
+        };
+        let close = |got: (u8, u8, u8), want: (i32, i32, i32)| {
+            (got.0 as i32 - want.0).abs() <= 2
+                && (got.1 as i32 - want.1).abs() <= 2
+                && (got.2 as i32 - want.2).abs() <= 2
+        };
+
         assert!(
-            (got.0 - expected.0).abs() <= 2
-                && (got.1 - expected.1).abs() <= 2
-                && (got.2 - expected.2).abs() <= 2,
-            "the far surface won the depth test, so the depth direction is inverted: got {got:?} expected {expected:?}"
+            close(near_wins, rgb(near_hsl)),
+            "submitting the near surface last did not put it on top: got {near_wins:?}"
+        );
+        assert!(
+            close(far_wins, rgb(far_hsl)),
+            "a depth test overrode the painter ordering the scene walk produces: got {far_wins:?}"
         );
     }
 
@@ -1354,7 +1307,6 @@ mod offscreen_test {
             view_formats: &[],
         });
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let depth_view = viewport_depth_texture(&device, width, height);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (width * height * 4) as u64,
@@ -1376,7 +1328,7 @@ mod offscreen_test {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(viewport_depth_attachment(&depth_view)),
+                depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
