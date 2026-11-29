@@ -63,18 +63,20 @@ Draw distance costs real frame time once it is raised, because it is the number 
 
 Collected with the in-client bench tools (automatic boot-to-login-screen CSV via `--bench`, and F9 for a 50-frame in-game capture). Both are release builds, both run in `highmem` mode, and both memory figures are the real OS process working set (`GetProcessMemoryInfo` on Rust, `tasklist` on Java) rather than the JVM's self-reported managed-heap figure, which excludes the JVM runtime/class loading/native libraries and understates Java's actual footprint.
 
-| Metric | Java (reference client) | Rust Software |
-|---|---|---|
-| Boot time to login screen | 2324 ms (2.324 s) | 243 ms (0.243 s) |
-| Boot peak working set | 207.1 MB | 62.4 MB |
-| In-game avg frame time | 20.62 ms (0.02062 s) | 3.58 ms (0.00358 s) |
-| In-game avg FPS | 48.5 | 279.3 |
-| In-game avg working set | 198.3 MB | 92.3 MB |
+| Metric | Java (reference client) | Rust Software (50 FPS cap) | Rust Software (uncapped) |
+|---|---|---|---|
+| Boot time to login screen | 2324 ms (2.324 s) | 278 ms (0.278 s) | 243 ms (0.243 s) |
+| Boot peak working set | 207.1 MB | 62.1 MB | 62.4 MB |
+| In-game avg frame time | 20.62 ms (0.02062 s) | 19.54 ms (0.01954 s) | 3.58 ms (0.00358 s) |
+| In-game avg FPS | 48.5 | 51.2 | 279.3 |
+| In-game avg working set | 198.3 MB | 92.4 MB | 92.3 MB |
 
-The Java client draws once per 50 Hz game tick, so its 48.5 FPS and 20.62 ms are the tick
-period rather than how long a frame actually takes to draw - its uncapped frame cost is not
-measured here. The Rust figures are uncapped (`fps_limit=0`), so the FPS rows are not directly
-comparable. Both runs used `extended_map_chunks=0` and `draw_distance=0`.
+The Java client draws once per 50 Hz game tick, so compare it against the capped column
+(`fps_limit=50`), where both are hitting the same target and the frame time is the tick period
+rather than the real cost of a frame. The uncapped column (`fps_limit=0`) is what the renderer
+does with the cap removed, and is the one that shows the headroom. Boot does not depend on the
+cap, so the two Rust boot figures differ only by run to run variance. All runs used
+`extended_map_chunks=0` and `draw_distance=0`.
 
 ## Disclaimer
 
