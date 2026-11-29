@@ -57,7 +57,7 @@ Draw distance costs real frame time once it is raised, because it is the number 
 
 | SD | GPU | GPU Enhanced |
 |---|---|---|
-| ![SD](sd.png) | ![GPU](sd.png) | ![GPU Enhanced](sd.png) |
+| ![SD](sd.png) | ![GPU](hd.png) | ![GPU Enhanced](sd.png) |
 
 ## Benchmarks
 
