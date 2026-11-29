@@ -3197,25 +3197,6 @@ impl Animable {
         }
     }
 
-    // GameObject::get_rotated_model steps its own animation frame as a side effect, so callers
-    // must resolve once and reuse the result.
-    fn get_rotated_model(
-        &mut self,
-        index: &crate::definition::GameObjectDefinitionIndex,
-        animations: &[crate::definition::AnimationSequence],
-        current_tick: i32,
-        var_bits: &[crate::definition::VarBit],
-        interface_settings: &[i32],
-    ) -> Option<Model> {
-        match &mut self.kind {
-            AnimableKind::Model(m) => Some((**m).clone()),
-            AnimableKind::GameObject(go) => {
-                let frame_id = go.step_animation(current_tick, animations);
-                go.get_rotated_model(index, frame_id, var_bits, interface_settings)
-            }
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn render_at_point(
         &mut self,
@@ -3237,26 +3218,51 @@ impl Animable {
         uid: i32,
         pick: Option<PickRequest>,
     ) -> Option<i32> {
-        if let Some(model) =
-            self.get_rotated_model(index, animations, current_tick, var_bits, interface_settings)
-        {
-            self.model_height = model.model_height;
-            model.render_at_point(
-                rasterizer,
-                drawing_area,
-                i,
-                j,
-                k,
-                l,
-                i1,
-                j1,
-                z,
-                y,
-                uid,
-                pick,
-            )
-        } else {
-            None
-        }
+        // GameObject::get_rotated_model steps its own animation frame as a side effect, so it
+        // must be resolved once and the result reused.
+        let (model_height, hit) = match &mut self.kind {
+            AnimableKind::Model(m) => (
+                m.model_height,
+                m.render_at_point(
+                    rasterizer,
+                    drawing_area,
+                    i,
+                    j,
+                    k,
+                    l,
+                    i1,
+                    j1,
+                    z,
+                    y,
+                    uid,
+                    pick,
+                ),
+            ),
+            AnimableKind::GameObject(go) => {
+                let frame_id = go.step_animation(current_tick, animations);
+                match go.get_rotated_model(index, frame_id, var_bits, interface_settings) {
+                    Some(model) => (
+                        model.model_height,
+                        model.render_at_point(
+                            rasterizer,
+                            drawing_area,
+                            i,
+                            j,
+                            k,
+                            l,
+                            i1,
+                            j1,
+                            z,
+                            y,
+                            uid,
+                            pick,
+                        ),
+                    ),
+                    None => return None,
+                }
+            }
+        };
+        self.model_height = model_height;
+        hit
     }
 }
