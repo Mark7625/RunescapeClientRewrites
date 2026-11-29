@@ -32,8 +32,8 @@ const SCROLLBAR_GRIP_FOREGROUND: i32 = 0x4d4233;
 const SCROLLBAR_GRIP_HIGHLIGHT: i32 = 0x766654;
 const SCROLLBAR_GRIP_LOWLIGHT: i32 = 0x332d25;
 
-const VIEWPORT_WIDTH: i32 = 512;
-const VIEWPORT_HEIGHT: i32 = 334;
+pub(crate) const VIEWPORT_WIDTH: i32 = 512;
+pub(crate) const VIEWPORT_HEIGHT: i32 = 334;
 
 const SPOKEN_TEXT_COLOURS: [i32; 6] = [0xFFFF00, 0xFF0000, 0x00FF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF];
 
@@ -112,6 +112,7 @@ pub struct GameScreen {
     spawn_object_list: Vec<crate::game_object::GameObjectSpawnRequest>,
 
     viewport: DrawingArea,
+    gpu_texture_snapshot: Vec<Option<(Vec<i32>, usize)>>,
     tab_image_producer: DrawingArea,
     chatbox_image_producer: DrawingArea,
     top_side_icon_image_producer: DrawingArea,
@@ -259,6 +260,7 @@ impl GameScreen {
             hide_roofs,
             spawn_object_list: Vec::new(),
             viewport,
+            gpu_texture_snapshot: Vec::new(),
             tab_image_producer: DrawingArea::new(190, 261),
             chatbox_image_producer: DrawingArea::new(479, 96),
             top_side_icon_image_producer: DrawingArea::new(249, 45),
@@ -2186,6 +2188,7 @@ impl GameScreen {
         player_rights: i32,
         fps: i32,
         session: &Session,
+        gpu_active: bool,
     ) {
         self.assets
             .world_controller
@@ -2331,6 +2334,10 @@ impl GameScreen {
                 .set_drawing_area(VIEWPORT_HEIGHT, 0, VIEWPORT_WIDTH, 0);
             // Clear first - unlike Java's canvas, terrain here doesn't cover every pixel yet.
             self.viewport.clear();
+            self.viewport.gpu_triangles = gpu_active.then(Vec::new);
+            if gpu_active {
+                self.viewport.pixels.fill(crate::gpu::GPU_VIEWPORT_UNDRAWN);
+            }
 
             self.render_count += 1;
             self.render_players(world, true);
@@ -2387,6 +2394,9 @@ impl GameScreen {
                 .clear_interactive_object_cache();
             self.update_entities(world);
             self.draw_head_icon(world);
+            if gpu_active {
+                self.gpu_texture_snapshot = self.texel_textures_snapshot();
+            }
             self.animate_texture(texture_id_snapshot);
         }
 
@@ -2563,6 +2573,25 @@ impl GameScreen {
 
         self.animation_time_passed = 0;
         self.scroll_hold_ticks = 0;
+    }
+
+    pub fn take_viewport_triangles(&mut self) -> Vec<crate::gfx::GpuVertex> {
+        self.viewport.gpu_triangles.take().unwrap_or_default()
+    }
+
+    pub fn texel_textures(&mut self) -> Vec<Option<(Vec<i32>, usize)>> {
+        std::mem::take(&mut self.gpu_texture_snapshot)
+    }
+
+    fn texel_textures_snapshot(&self) -> Vec<Option<(Vec<i32>, usize)>> {
+        (0..50)
+            .map(|id| {
+                self.assets
+                    .rasterizer
+                    .texel_rgba(id)
+                    .map(|(texels, size)| (texels.to_vec(), size))
+            })
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]

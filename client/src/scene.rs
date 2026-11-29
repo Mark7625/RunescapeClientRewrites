@@ -2419,6 +2419,19 @@ impl WorldController {
         let screen_y_c = rasterizer.centre_y + ((z_d << 9) / y_c);
         rasterizer.alpha = 0;
 
+        let gpu_depth_dcb = [y_d as f32, y_c as f32, y_b as f32];
+        let gpu_face_dcb = [
+            [x_d as f64, z_c as f64, y_d as f64],
+            [x_c as f64, z_d as f64, y_c as f64],
+            [x_b as f64, z_b as f64, y_b as f64],
+        ];
+        let gpu_depth_abc = [y_a as f32, y_b as f32, y_c as f32];
+        let gpu_face_abc = [
+            [x_a as f64, z_a as f64, y_a as f64],
+            [x_b as f64, z_b as f64, y_b as f64],
+            [x_c as f64, z_c as f64, y_c as f64],
+        ];
+
         if (screen_x_d - screen_x_c) * (screen_y_b - screen_y_c)
             - (screen_y_d - screen_y_c) * (screen_x_b - screen_x_c)
             > 0
@@ -2457,6 +2470,7 @@ impl WorldController {
                         plain_tile.colour_d,
                         plain_tile.colour_c,
                         plain_tile.colour_b,
+                        gpu_depth_dcb,
                     );
                 }
             } else if !rasterizer.low_memory {
@@ -2488,6 +2502,7 @@ impl WorldController {
                     tex_y_b,
                     tex_y_c,
                     plain_tile.texture as usize,
+                    gpu_face_dcb,
                 );
             } else {
                 let rgb = TEXTURE_RGB[plain_tile.texture as usize];
@@ -2502,6 +2517,7 @@ impl WorldController {
                     mix_colours(rgb, plain_tile.colour_d),
                     mix_colours(rgb, plain_tile.colour_c),
                     mix_colours(rgb, plain_tile.colour_b),
+                    gpu_depth_dcb,
                 );
             }
         }
@@ -2543,6 +2559,7 @@ impl WorldController {
                         plain_tile.colour_a,
                         plain_tile.colour_b,
                         plain_tile.colour_c,
+                        gpu_depth_abc,
                     );
                 }
             } else if !rasterizer.low_memory {
@@ -2568,6 +2585,7 @@ impl WorldController {
                     y_b,
                     y_c,
                     plain_tile.texture as usize,
+                    gpu_face_abc,
                 );
             } else {
                 let rgb = TEXTURE_RGB[plain_tile.texture as usize];
@@ -2582,6 +2600,7 @@ impl WorldController {
                     mix_colours(rgb, plain_tile.colour_a),
                     mix_colours(rgb, plain_tile.colour_b),
                     mix_colours(rgb, plain_tile.colour_c),
+                    gpu_depth_abc,
                 );
             }
         }
@@ -2619,11 +2638,9 @@ impl WorldController {
             if viewspace_z < 50 {
                 return;
             }
-            if shaped_tile.triangle_texture.is_some() {
-                viewspace_x_all[triangle] = viewspace_x;
-                viewspace_y_all[triangle] = viewspace_y;
-                viewspace_z_all[triangle] = viewspace_z;
-            }
+            viewspace_x_all[triangle] = viewspace_x;
+            viewspace_y_all[triangle] = viewspace_y;
+            viewspace_z_all[triangle] = viewspace_z;
             screen_x[triangle] = rasterizer.centre_x + ((viewspace_x << 9) / viewspace_z);
             screen_y[triangle] = rasterizer.centre_y + ((viewspace_y << 9) / viewspace_z);
         }
@@ -2670,6 +2687,11 @@ impl WorldController {
                     .as_ref()
                     .map(|t| t[triangle])
                     .unwrap_or(-1);
+                let gpu_depth = [
+                    viewspace_z_all[a] as f32,
+                    viewspace_z_all[b] as f32,
+                    viewspace_z_all[c] as f32,
+                ];
                 if texture == -1 {
                     if shaped_tile.triangle_hsl_a[triangle] != 0xbc614e {
                         rasterizer.draw_shaded_triangle(
@@ -2683,11 +2705,29 @@ impl WorldController {
                             shaped_tile.triangle_hsl_a[triangle],
                             shaped_tile.triangle_hsl_b[triangle],
                             shaped_tile.triangle_hsl_c[triangle],
+                            gpu_depth,
                         );
                     }
                 } else if !rasterizer.low_memory {
                     let (va, vb, vc) = if shaped_tile.flat { (0, 1, 3) } else { (a, b, c) };
                     rasterizer.ensure_texture_loaded(texture as usize);
+                    let gpu_face = [
+                        [
+                            viewspace_x_all[a] as f64,
+                            viewspace_y_all[a] as f64,
+                            viewspace_z_all[a] as f64,
+                        ],
+                        [
+                            viewspace_x_all[b] as f64,
+                            viewspace_y_all[b] as f64,
+                            viewspace_z_all[b] as f64,
+                        ],
+                        [
+                            viewspace_x_all[c] as f64,
+                            viewspace_y_all[c] as f64,
+                            viewspace_z_all[c] as f64,
+                        ],
+                    ];
                     rasterizer.draw_textured_triangle(
                         drawing_area,
                         screen_y_a,
@@ -2709,6 +2749,7 @@ impl WorldController {
                         viewspace_z_all[vb],
                         viewspace_z_all[vc],
                         texture as usize,
+                        gpu_face,
                     );
                 } else {
                     let rgb = TEXTURE_RGB[texture as usize];
@@ -2723,6 +2764,7 @@ impl WorldController {
                         mix_colours(rgb, shaped_tile.triangle_hsl_a[triangle]),
                         mix_colours(rgb, shaped_tile.triangle_hsl_b[triangle]),
                         mix_colours(rgb, shaped_tile.triangle_hsl_c[triangle]),
+                        gpu_depth,
                     );
                 }
             }
@@ -4874,23 +4916,5 @@ impl WorldController {
             }
         }
         count
-    }
-}
-
-#[cfg(test)]
-mod size_probe {
-    use super::*;
-    #[test]
-    fn print_sizes() {
-        eprintln!("size_of::<Tile>() = {}", std::mem::size_of::<crate::scene_tile::Tile>());
-        eprintln!("size_of::<Option<Tile>>() = {}", std::mem::size_of::<Option<crate::scene_tile::Tile>>());
-        eprintln!("size_of::<crate::scene_object::Wall>() = {}", std::mem::size_of::<crate::scene_object::Wall>());
-        eprintln!("size_of::<crate::scene_object::WallDecoration>() = {}", std::mem::size_of::<crate::scene_object::WallDecoration>());
-        eprintln!("size_of::<crate::scene_object::GroundDecoration>() = {}", std::mem::size_of::<crate::scene_object::GroundDecoration>());
-        eprintln!("size_of::<crate::scene_object::GroundItemTile>() = {}", std::mem::size_of::<crate::scene_object::GroundItemTile>());
-        eprintln!("size_of::<crate::model::Animable>() = {}", std::mem::size_of::<crate::model::Animable>());
-        eprintln!("size_of::<crate::model::Model>() = {}", std::mem::size_of::<crate::model::Model>());
-        eprintln!("size_of::<crate::scene_tile::PlainTile>() = {}", std::mem::size_of::<crate::scene_tile::PlainTile>());
-        eprintln!("size_of::<crate::scene_tile::ShapedTile>() = {}", std::mem::size_of::<crate::scene_tile::ShapedTile>());
     }
 }

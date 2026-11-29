@@ -12,6 +12,7 @@ mod culling_cluster;
 mod definition;
 mod game_object;
 mod gfx;
+mod gpu;
 mod item;
 mod menu;
 mod model;
@@ -42,6 +43,7 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use net::{LoginOutcome, Session};
@@ -65,11 +67,16 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(20);
 const LOGIN_HOST: &str = "127.0.0.1";
 const LOGIN_PORT: u16 = 43594;
 
+enum Presenter {
+    Gpu(gpu::GpuPresenter),
+    Software(Surface<Arc<Window>, Arc<Window>>),
+}
+
 struct RenderState {
     cache_dir: std::path::PathBuf,
     config: ClientConfig,
     low_memory: bool,
-    surface: Surface<Rc<Window>, Rc<Window>>,
+    presenter: Presenter,
     drawing_area: DrawingArea,
     boot: Option<BootSequence>,
     title_screen: Option<TitleScreen>,
@@ -140,6 +147,8 @@ impl RenderState {
             }
         }
 
+        let gpu_active = matches!(self.presenter, Presenter::Gpu(_));
+        let mut viewport_gpu_data = None;
         if self.boot.is_none() {
             self.update_login();
 
@@ -167,7 +176,14 @@ impl RenderState {
                         session.rights,
                         self.fps,
                         session,
+                        gpu_active,
                     );
+                    if gpu_active {
+                        viewport_gpu_data = Some((
+                            game_screen.take_viewport_triangles(),
+                            game_screen.texel_textures(),
+                        ));
+                    }
                 }
             } else if let Some(title_screen) = &mut self.title_screen {
                 self.drawing_area.clear();
@@ -176,17 +192,27 @@ impl RenderState {
             }
         }
 
-        self.surface
-            .resize(
-                NonZeroU32::new(WIDTH as u32).unwrap(),
-                NonZeroU32::new(HEIGHT as u32).unwrap(),
-            )
-            .unwrap();
-        let mut buffer = self.surface.buffer_mut().unwrap();
-        for (dst, src) in buffer.iter_mut().zip(self.drawing_area.pixels.iter()) {
-            *dst = *src as u32;
+        match &mut self.presenter {
+            Presenter::Gpu(presenter) => match viewport_gpu_data {
+                Some((triangles, textures)) => {
+                    presenter.present_with_viewport(&self.drawing_area.pixels, &triangles, &textures)
+                }
+                None => presenter.present(&self.drawing_area.pixels),
+            },
+            Presenter::Software(surface) => {
+                surface
+                    .resize(
+                        NonZeroU32::new(WIDTH as u32).unwrap(),
+                        NonZeroU32::new(HEIGHT as u32).unwrap(),
+                    )
+                    .unwrap();
+                let mut buffer = surface.buffer_mut().unwrap();
+                for (dst, src) in buffer.iter_mut().zip(self.drawing_area.pixels.iter()) {
+                    *dst = *src as u32;
+                }
+                buffer.present().unwrap();
+            }
         }
-        buffer.present().unwrap();
     }
 
     fn start_login(&mut self, username: String, password: String) {
@@ -322,7 +348,7 @@ impl RenderState {
 }
 
 struct App {
-    window: Option<Rc<Window>>,
+    window: Option<Arc<Window>>,
     state: Option<Rc<RefCell<RenderState>>>,
     cursor_x: i32,
     cursor_y: i32,
@@ -352,14 +378,34 @@ impl ApplicationHandler for App {
             // `with_resizable(false)` alone leaves the maximize button clickable, which would
             // change the window size this fixed-size renderer assumes - disable it too.
             .with_enabled_buttons(WindowButtons::MINIMIZE | WindowButtons::CLOSE)
-            .with_window_icon(load_icon());
-        let window = Rc::new(event_loop.create_window(attributes).unwrap());
+            .with_window_icon(load_icon())
+            .with_visible(false);
+        let window = Arc::new(event_loop.create_window(attributes).unwrap());
 
-        let context = Context::new(window.clone()).unwrap();
-        let surface = Surface::new(&context, window.clone()).unwrap();
+        let low_memory = std::env::args().any(|arg| arg == "--lowmem");
+        let presenter = match gpu::GpuPresenter::try_new(
+            window.clone(),
+            WIDTH as u32,
+            HEIGHT as u32,
+            4,
+            4,
+            screen::game_screen::VIEWPORT_WIDTH as u32,
+            screen::game_screen::VIEWPORT_HEIGHT as u32,
+            if low_memory { 64 } else { 128 },
+        ) {
+            Some(gpu_presenter) => {
+                println!("[gpu] presenting via {}", gpu_presenter.backend_name);
+                Presenter::Gpu(gpu_presenter)
+            }
+            None => {
+                println!("[gpu] no usable adapter on any backend - falling back to software presentation");
+                let context = Context::new(window.clone()).unwrap();
+                let surface = Surface::new(&context, window.clone()).unwrap();
+                Presenter::Software(surface)
+            }
+        };
         let cache_dir = Path::new("cache").to_path_buf();
         let bench_enabled = std::env::args().any(|arg| arg == "--bench");
-        let low_memory = std::env::args().any(|arg| arg == "--lowmem");
         let config = ClientConfig::load(Path::new("config.txt"));
         let boot = BootSequence::new(
             &cache_dir,
@@ -373,7 +419,7 @@ impl ApplicationHandler for App {
             cache_dir,
             config,
             low_memory,
-            surface,
+            presenter,
             drawing_area: DrawingArea::new(WIDTH, HEIGHT),
             boot: Some(boot),
             title_screen: None,
@@ -403,6 +449,9 @@ impl ApplicationHandler for App {
             &window,
             Rc::new(RefCell::new(move || render_state.borrow_mut().render())),
         );
+
+        state.borrow_mut().render();
+        window.set_visible(true);
 
         self.next_frame = Instant::now();
         self.window = Some(window);

@@ -1,3 +1,13 @@
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuVertex {
+    pub pos: [f32; 2],
+    pub depth: f32,
+    pub color: [f32; 4],
+    pub uv: [f32; 2],
+    pub texture_id: i32,
+}
+
 pub struct DrawingArea {
     pub pixels: Vec<i32>,
     pub width: i32,
@@ -9,6 +19,7 @@ pub struct DrawingArea {
     pub center_x: i32,
     pub viewport_centre_x: i32,
     pub viewport_centre_y: i32,
+    pub gpu_triangles: Option<Vec<GpuVertex>>,
 }
 
 impl DrawingArea {
@@ -24,6 +35,7 @@ impl DrawingArea {
             center_x: 0,
             viewport_centre_x: 0,
             viewport_centre_y: 0,
+            gpu_triangles: None,
         };
         fb.default_drawing_area_size();
         fb
@@ -42,6 +54,7 @@ impl DrawingArea {
             center_x: 0,
             viewport_centre_x: 0,
             viewport_centre_y: 0,
+            gpu_triangles: None,
         };
         fb.default_drawing_area_size();
         fb
@@ -107,13 +120,18 @@ impl DrawingArea {
         for _row in 0..height {
             for _column in -width..0 {
                 let existing = self.pixels[pointer as usize];
-                let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
-                let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
-                let existing_b = (existing & 0xff) * inverse_alpha;
-                let packed = (((r + existing_r) >> 8) << 16)
-                    + (((g + existing_g) >> 8) << 8)
-                    + ((b + existing_b) >> 8);
-                self.pixels[pointer as usize] = packed;
+                if existing & crate::gpu::GPU_VIEWPORT_UNDRAWN != 0 {
+                    if colour != 0 {
+                        self.pixels[pointer as usize] = colour;
+                    }
+                } else {
+                    let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
+                    let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
+                    let existing_b = (existing & 0xff) * inverse_alpha;
+                    self.pixels[pointer as usize] = (((r + existing_r) >> 8) << 16)
+                        + (((g + existing_g) >> 8) << 8)
+                        + ((b + existing_b) >> 8);
+                };
                 pointer += 1;
             }
             pointer += self.width - width;
@@ -205,13 +223,18 @@ impl DrawingArea {
         let pointer = y + x * self.width;
         for column in 0..width {
             let existing = self.pixels[(pointer + column) as usize];
-            let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
-            let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
-            let existing_b = (existing & 0xff) * inverse_alpha;
-            let packed = (((r + existing_r) >> 8) << 16)
-                + (((g + existing_g) >> 8) << 8)
-                + ((b + existing_b) >> 8);
-            self.pixels[(pointer + column) as usize] = packed;
+            if existing & crate::gpu::GPU_VIEWPORT_UNDRAWN != 0 {
+                if colour != 0 {
+                    self.pixels[(pointer + column) as usize] = colour;
+                }
+            } else {
+                let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
+                let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
+                let existing_b = (existing & 0xff) * inverse_alpha;
+                self.pixels[(pointer + column) as usize] = (((r + existing_r) >> 8) << 16)
+                    + (((g + existing_g) >> 8) << 8)
+                    + ((b + existing_b) >> 8);
+            }
         }
     }
 
@@ -315,12 +338,18 @@ impl DrawingArea {
         let mut pointer = x + y * self.width;
         for _ in 0..width {
             let existing = self.pixels[pointer as usize];
-            let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
-            let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
-            let existing_b = (existing & 0xff) * inverse_alpha;
-            self.pixels[pointer as usize] = (((r + existing_r) >> 8) << 16)
-                + (((g + existing_g) >> 8) << 8)
-                + ((b + existing_b) >> 8);
+            if existing & crate::gpu::GPU_VIEWPORT_UNDRAWN != 0 {
+                if colour != 0 {
+                    self.pixels[pointer as usize] = colour;
+                }
+            } else {
+                let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
+                let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
+                let existing_b = (existing & 0xff) * inverse_alpha;
+                self.pixels[pointer as usize] = (((r + existing_r) >> 8) << 16)
+                    + (((g + existing_g) >> 8) << 8)
+                    + ((b + existing_b) >> 8);
+            }
             pointer += 1;
         }
     }
@@ -350,12 +379,18 @@ impl DrawingArea {
         let mut pointer = x + y * self.width;
         for _ in 0..height {
             let existing = self.pixels[pointer as usize];
-            let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
-            let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
-            let existing_b = (existing & 0xff) * inverse_alpha;
-            self.pixels[pointer as usize] = (((r + existing_r) >> 8) << 16)
-                + (((g + existing_g) >> 8) << 8)
-                + ((b + existing_b) >> 8);
+            if existing & crate::gpu::GPU_VIEWPORT_UNDRAWN != 0 {
+                if colour != 0 {
+                    self.pixels[pointer as usize] = colour;
+                }
+            } else {
+                let existing_r = ((existing >> 16) & 0xff) * inverse_alpha;
+                let existing_g = ((existing >> 8) & 0xff) * inverse_alpha;
+                let existing_b = (existing & 0xff) * inverse_alpha;
+                self.pixels[pointer as usize] = (((r + existing_r) >> 8) << 16)
+                    + (((g + existing_g) >> 8) << 8)
+                    + ((b + existing_b) >> 8);
+            }
             pointer += self.width;
         }
     }

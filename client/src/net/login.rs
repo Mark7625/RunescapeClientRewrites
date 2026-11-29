@@ -354,6 +354,7 @@ mod login_integration_test {
                         session.rights,
                         50,
                         &session,
+                        false,
                     );
                 }
                 let placed = game_screen

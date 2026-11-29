@@ -114,11 +114,9 @@ impl Model {
             scratch.vertex_screen_z[vertex] = z - camera_depth;
             scratch.vertex_screen_x[vertex] = centre_x + (x << 9) / z;
             scratch.vertex_screen_y[vertex] = centre_y + (y << 9) / z;
-            if self.textured_triangle_count > 0 {
-                scratch.vertex_moved_x[vertex] = x;
-                scratch.vertex_moved_y[vertex] = y;
-                scratch.vertex_moved_z[vertex] = z;
-            }
+            scratch.vertex_moved_x[vertex] = x;
+            scratch.vertex_moved_y[vertex] = y;
+            scratch.vertex_moved_z[vertex] = z;
         }
 
         self.rasterize_triangles(rasterizer, drawing_area, &scratch, false, false, 0, None);
@@ -245,11 +243,9 @@ impl Model {
                 scratch.vertex_screen_x[vertex] = -5000;
                 needs_clip = true;
             }
-            if needs_clip || self.textured_triangle_count > 0 {
-                scratch.vertex_moved_x[vertex] = x2;
-                scratch.vertex_moved_y[vertex] = y2;
-                scratch.vertex_moved_z[vertex] = z2;
-            }
+            scratch.vertex_moved_x[vertex] = x2;
+            scratch.vertex_moved_y[vertex] = y2;
+            scratch.vertex_moved_z[vertex] = z2;
         }
 
         let triangle_hit = self.rasterize_triangles(
@@ -569,6 +565,7 @@ impl Model {
                     self.triangle_hsl_a.as_ref().unwrap()[triangle],
                     self.triangle_hsl_b.as_ref().unwrap()[triangle],
                     self.triangle_hsl_c.as_ref().unwrap()[triangle],
+                    gpu_depth3(scratch, x, y, z),
                 );
             }
             1 => {
@@ -583,6 +580,7 @@ impl Model {
                     scratch.vertex_screen_x[y],
                     scratch.vertex_screen_x[z],
                     colour,
+                    gpu_depth3(scratch, x, y, z),
                 );
             }
             2 | 3 => {
@@ -623,6 +621,7 @@ impl Model {
                     scratch.vertex_moved_z[y2],
                     scratch.vertex_moved_z[z2],
                     texture_id,
+                    gpu_face3(scratch, x, y, z),
                 );
             }
             _ => {}
@@ -643,6 +642,9 @@ impl Model {
         let mut x_pos = [0i32; 10];
         let mut y_pos = [0i32; 10];
         let mut z_pos = [0i32; 10];
+        let mut cam_x = [0.0f64; 10];
+        let mut cam_y = [0.0f64; 10];
+        let mut cam_z = [0.0f64; 10];
 
         let x = self.triangle_x[triangle] as usize;
         let y = self.triangle_y[triangle] as usize;
@@ -658,6 +660,11 @@ impl Model {
             x_pos[counter] = scratch.vertex_screen_x[x];
             y_pos[counter] = scratch.vertex_screen_y[x];
             z_pos[counter] = hsl_a[triangle];
+            (cam_x[counter], cam_y[counter], cam_z[counter]) = (
+                scratch.vertex_moved_x[x] as f64,
+                scratch.vertex_moved_y[x] as f64,
+                moved_x as f64,
+            );
             counter += 1;
         } else {
             let moved_x2 = scratch.vertex_moved_x[x];
@@ -665,20 +672,22 @@ impl Model {
             let colour = hsl_a[triangle];
             if moved_z >= 50 {
                 let k5 = (50 - moved_x) * reciprocal[(moved_z - moved_x) as usize];
-                x_pos[counter] = centre_x
-                    + ((moved_x2 + ((scratch.vertex_moved_x[z] - moved_x2) * k5 >> 16)) << 9) / 50;
-                y_pos[counter] = centre_y
-                    + ((moved_y2 + ((scratch.vertex_moved_y[z] - moved_y2) * k5 >> 16)) << 9) / 50;
+                let cx = moved_x2 + ((scratch.vertex_moved_x[z] - moved_x2) * k5 >> 16);
+                let cy = moved_y2 + ((scratch.vertex_moved_y[z] - moved_y2) * k5 >> 16);
+                x_pos[counter] = centre_x + (cx << 9) / 50;
+                y_pos[counter] = centre_y + (cy << 9) / 50;
                 z_pos[counter] = colour + ((hsl_c[triangle] - colour) * k5 >> 16);
+                (cam_x[counter], cam_y[counter], cam_z[counter]) = (cx as f64, cy as f64, 50.0);
                 counter += 1;
             }
             if moved_y >= 50 {
                 let l5 = (50 - moved_x) * reciprocal[(moved_y - moved_x) as usize];
-                x_pos[counter] = centre_x
-                    + ((moved_x2 + ((scratch.vertex_moved_x[y] - moved_x2) * l5 >> 16)) << 9) / 50;
-                y_pos[counter] = centre_y
-                    + ((moved_y2 + ((scratch.vertex_moved_y[y] - moved_y2) * l5 >> 16)) << 9) / 50;
+                let cx = moved_x2 + ((scratch.vertex_moved_x[y] - moved_x2) * l5 >> 16);
+                let cy = moved_y2 + ((scratch.vertex_moved_y[y] - moved_y2) * l5 >> 16);
+                x_pos[counter] = centre_x + (cx << 9) / 50;
+                y_pos[counter] = centre_y + (cy << 9) / 50;
                 z_pos[counter] = colour + ((hsl_b[triangle] - colour) * l5 >> 16);
+                (cam_x[counter], cam_y[counter], cam_z[counter]) = (cx as f64, cy as f64, 50.0);
                 counter += 1;
             }
         }
@@ -686,6 +695,11 @@ impl Model {
             x_pos[counter] = scratch.vertex_screen_x[y];
             y_pos[counter] = scratch.vertex_screen_y[y];
             z_pos[counter] = hsl_b[triangle];
+            (cam_x[counter], cam_y[counter], cam_z[counter]) = (
+                scratch.vertex_moved_x[y] as f64,
+                scratch.vertex_moved_y[y] as f64,
+                moved_y as f64,
+            );
             counter += 1;
         } else {
             let moved_x2 = scratch.vertex_moved_x[y];
@@ -693,20 +707,22 @@ impl Model {
             let colour = hsl_b[triangle];
             if moved_x >= 50 {
                 let i6 = (50 - moved_y) * reciprocal[(moved_x - moved_y) as usize];
-                x_pos[counter] = centre_x
-                    + ((moved_x2 + ((scratch.vertex_moved_x[x] - moved_x2) * i6 >> 16)) << 9) / 50;
-                y_pos[counter] = centre_y
-                    + ((moved_y2 + ((scratch.vertex_moved_y[x] - moved_y2) * i6 >> 16)) << 9) / 50;
+                let cx = moved_x2 + ((scratch.vertex_moved_x[x] - moved_x2) * i6 >> 16);
+                let cy = moved_y2 + ((scratch.vertex_moved_y[x] - moved_y2) * i6 >> 16);
+                x_pos[counter] = centre_x + (cx << 9) / 50;
+                y_pos[counter] = centre_y + (cy << 9) / 50;
                 z_pos[counter] = colour + ((hsl_a[triangle] - colour) * i6 >> 16);
+                (cam_x[counter], cam_y[counter], cam_z[counter]) = (cx as f64, cy as f64, 50.0);
                 counter += 1;
             }
             if moved_z >= 50 {
                 let j6 = (50 - moved_y) * reciprocal[(moved_z - moved_y) as usize];
-                x_pos[counter] = centre_x
-                    + ((moved_x2 + ((scratch.vertex_moved_x[z] - moved_x2) * j6 >> 16)) << 9) / 50;
-                y_pos[counter] = centre_y
-                    + ((moved_y2 + ((scratch.vertex_moved_y[z] - moved_y2) * j6 >> 16)) << 9) / 50;
+                let cx = moved_x2 + ((scratch.vertex_moved_x[z] - moved_x2) * j6 >> 16);
+                let cy = moved_y2 + ((scratch.vertex_moved_y[z] - moved_y2) * j6 >> 16);
+                x_pos[counter] = centre_x + (cx << 9) / 50;
+                y_pos[counter] = centre_y + (cy << 9) / 50;
                 z_pos[counter] = colour + ((hsl_c[triangle] - colour) * j6 >> 16);
+                (cam_x[counter], cam_y[counter], cam_z[counter]) = (cx as f64, cy as f64, 50.0);
                 counter += 1;
             }
         }
@@ -714,6 +730,11 @@ impl Model {
             x_pos[counter] = scratch.vertex_screen_x[z];
             y_pos[counter] = scratch.vertex_screen_y[z];
             z_pos[counter] = hsl_c[triangle];
+            (cam_x[counter], cam_y[counter], cam_z[counter]) = (
+                scratch.vertex_moved_x[z] as f64,
+                scratch.vertex_moved_y[z] as f64,
+                moved_z as f64,
+            );
             counter += 1;
         } else {
             let moved_x2 = scratch.vertex_moved_x[z];
@@ -721,23 +742,36 @@ impl Model {
             let colour = hsl_c[triangle];
             if moved_y >= 50 {
                 let k6 = (50 - moved_z) * reciprocal[(moved_y - moved_z) as usize];
-                x_pos[counter] = centre_x
-                    + ((moved_x2 + ((scratch.vertex_moved_x[y] - moved_x2) * k6 >> 16)) << 9) / 50;
-                y_pos[counter] = centre_y
-                    + ((moved_y2 + ((scratch.vertex_moved_y[y] - moved_y2) * k6 >> 16)) << 9) / 50;
+                let cx = moved_x2 + ((scratch.vertex_moved_x[y] - moved_x2) * k6 >> 16);
+                let cy = moved_y2 + ((scratch.vertex_moved_y[y] - moved_y2) * k6 >> 16);
+                x_pos[counter] = centre_x + (cx << 9) / 50;
+                y_pos[counter] = centre_y + (cy << 9) / 50;
                 z_pos[counter] = colour + ((hsl_b[triangle] - colour) * k6 >> 16);
+                (cam_x[counter], cam_y[counter], cam_z[counter]) = (cx as f64, cy as f64, 50.0);
                 counter += 1;
             }
             if moved_x >= 50 {
                 let l6 = (50 - moved_z) * reciprocal[(moved_x - moved_z) as usize];
-                x_pos[counter] = centre_x
-                    + ((moved_x2 + ((scratch.vertex_moved_x[x] - moved_x2) * l6 >> 16)) << 9) / 50;
-                y_pos[counter] = centre_y
-                    + ((moved_y2 + ((scratch.vertex_moved_y[x] - moved_y2) * l6 >> 16)) << 9) / 50;
+                let cx = moved_x2 + ((scratch.vertex_moved_x[x] - moved_x2) * l6 >> 16);
+                let cy = moved_y2 + ((scratch.vertex_moved_y[x] - moved_y2) * l6 >> 16);
+                x_pos[counter] = centre_x + (cx << 9) / 50;
+                y_pos[counter] = centre_y + (cy << 9) / 50;
                 z_pos[counter] = colour + ((hsl_a[triangle] - colour) * l6 >> 16);
+                (cam_x[counter], cam_y[counter], cam_z[counter]) = (cx as f64, cy as f64, 50.0);
                 counter += 1;
             }
         }
+
+        let gpu_depth = |i: usize, j: usize, k: usize| -> [f32; 3] {
+            [cam_z[i] as f32, cam_z[j] as f32, cam_z[k] as f32]
+        };
+        let gpu_face = |i: usize, j: usize, k: usize| -> [[f64; 3]; 3] {
+            [
+                [cam_x[i], cam_y[i], cam_z[i]],
+                [cam_x[j], cam_y[j], cam_z[j]],
+                [cam_x[k], cam_y[k], cam_z[k]],
+            ]
+        };
 
         let x_a = x_pos[0];
         let x_b = x_pos[1];
@@ -776,6 +810,7 @@ impl Model {
                     z_pos[0],
                     z_pos[1],
                     z_pos[2],
+                    gpu_depth(0, 1, 2),
                 ),
                 1 => {
                     let colour = rasterizer.hsl_to_rgb
@@ -789,6 +824,7 @@ impl Model {
                         x_b,
                         x_c,
                         colour,
+                        gpu_depth(0, 1, 2),
                     );
                 }
                 2 | 3 => {
@@ -825,6 +861,7 @@ impl Model {
                         scratch.vertex_moved_z[y2],
                         scratch.vertex_moved_z[z2],
                         texture_id,
+                        gpu_face(0, 1, 2),
                     );
                 }
                 _ => {}
@@ -858,6 +895,7 @@ impl Model {
                         z_pos[0],
                         z_pos[1],
                         z_pos[2],
+                        gpu_depth(0, 1, 2),
                     );
                     rasterizer.draw_shaded_triangle(
                         drawing_area,
@@ -870,6 +908,7 @@ impl Model {
                         z_pos[0],
                         z_pos[2],
                         z_pos[3],
+                        gpu_depth(0, 2, 3),
                     );
                 }
                 1 => {
@@ -884,6 +923,7 @@ impl Model {
                         x_b,
                         x_c,
                         colour,
+                        gpu_depth(0, 1, 2),
                     );
                     rasterizer.draw_flat_triangle(
                         drawing_area,
@@ -894,6 +934,7 @@ impl Model {
                         x_c,
                         x_d,
                         colour,
+                        gpu_depth(0, 2, 3),
                     );
                 }
                 2 | 3 => {
@@ -930,6 +971,7 @@ impl Model {
                         scratch.vertex_moved_z[y2],
                         scratch.vertex_moved_z[z2],
                         texture_id,
+                        gpu_face(0, 1, 2),
                     );
                     let (ca2, cb2, cc2) = if draw_type == 2 {
                         (z_pos[0], z_pos[2], z_pos[3])
@@ -957,6 +999,7 @@ impl Model {
                         scratch.vertex_moved_z[y2],
                         scratch.vertex_moved_z[z2],
                         texture_id,
+                        gpu_face(0, 2, 3),
                     );
                 }
                 _ => {}
@@ -2352,6 +2395,25 @@ impl RenderScratch {
             vertex_moved_z: vec![0; vertex_count],
         }
     }
+}
+
+fn gpu_depth3(scratch: &RenderScratch, x: usize, y: usize, z: usize) -> [f32; 3] {
+    [
+        scratch.vertex_moved_z[x] as f32,
+        scratch.vertex_moved_z[y] as f32,
+        scratch.vertex_moved_z[z] as f32,
+    ]
+}
+
+fn gpu_face3(scratch: &RenderScratch, x: usize, y: usize, z: usize) -> [[f64; 3]; 3] {
+    let point = |v: usize| {
+        [
+            scratch.vertex_moved_x[v] as f64,
+            scratch.vertex_moved_y[v] as f64,
+            scratch.vertex_moved_z[v] as f64,
+        ]
+    };
+    [point(x), point(y), point(z)]
 }
 
 // Recomputed independently here instead of threading a Rasterizer reference through every caller.

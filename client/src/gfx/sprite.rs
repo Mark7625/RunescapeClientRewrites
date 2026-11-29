@@ -182,15 +182,20 @@ impl Sprite {
                 if source_value != 0 {
                     let destination_value = destination[destination_pointer as usize];
                     destination[destination_pointer as usize] =
-                        ((source_value & 0xff00ff).wrapping_mul(alpha).wrapping_add(
-                            (destination_value & 0xff00ff).wrapping_mul(destination_alpha),
-                        ) & 0xff00ff00u32 as i32)
-                            .wrapping_add(
-                                (source_value & 0xff00).wrapping_mul(alpha).wrapping_add(
-                                    (destination_value & 0xff00).wrapping_mul(destination_alpha),
-                                ) & 0xff0000,
-                            )
-                            >> 8;
+                        if destination_value & crate::gpu::GPU_VIEWPORT_UNDRAWN != 0 {
+                            source_value
+                        } else {
+                            ((source_value & 0xff00ff).wrapping_mul(alpha).wrapping_add(
+                                (destination_value & 0xff00ff).wrapping_mul(destination_alpha),
+                            ) & 0xff00ff00u32 as i32)
+                                .wrapping_add(
+                                    (source_value & 0xff00).wrapping_mul(alpha).wrapping_add(
+                                        (destination_value & 0xff00)
+                                            .wrapping_mul(destination_alpha),
+                                    ) & 0xff0000,
+                                )
+                                >> 8
+                        };
                     destination_pointer += 1;
                 } else {
                     destination_pointer += 1;

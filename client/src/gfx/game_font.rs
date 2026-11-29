@@ -210,24 +210,32 @@ impl GameFont {
         output_width: i32,
         width: i32,
         height: i32,
-        colour: i32,
+        raw_colour: i32,
         alpha: i32,
     ) {
-        let colour = (((colour & 0xff00ff).wrapping_mul(alpha) & 0xff00ff00u32 as i32)
-            .wrapping_add((colour & 0xff00).wrapping_mul(alpha) & 0xff0000))
+        let colour = (((raw_colour & 0xff00ff).wrapping_mul(alpha) & 0xff00ff00u32 as i32)
+            .wrapping_add((raw_colour & 0xff00).wrapping_mul(alpha) & 0xff0000))
             >> 8;
-        let alpha = 256 - alpha;
+        let inverse_alpha = 256 - alpha;
 
         for _row in -height..0 {
             for _col in -width..0 {
                 if input[input_position as usize] != 0 {
                     let output_colour = output[output_position as usize];
-                    output[output_position as usize] = ((((output_colour & 0xff00ff)
-                        .wrapping_mul(alpha)
-                        & 0xff00ff00u32 as i32)
-                        .wrapping_add((output_colour & 0xff00).wrapping_mul(alpha) & 0xff0000))
-                        >> 8)
-                        .wrapping_add(colour);
+                    if output_colour & crate::gpu::GPU_VIEWPORT_UNDRAWN != 0 {
+                        if raw_colour != 0 {
+                            output[output_position as usize] = raw_colour;
+                        }
+                    } else {
+                        output[output_position as usize] = ((((output_colour & 0xff00ff)
+                            .wrapping_mul(inverse_alpha)
+                            & 0xff00ff00u32 as i32)
+                            .wrapping_add(
+                                (output_colour & 0xff00).wrapping_mul(inverse_alpha) & 0xff0000,
+                            ))
+                            >> 8)
+                            .wrapping_add(colour);
+                    }
                 }
                 input_position += 1;
                 output_position += 1;

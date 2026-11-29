@@ -1,5 +1,86 @@
 use crate::cache::Archive;
-use crate::gfx::{DrawingArea, IndexedImage};
+use crate::gfx::{DrawingArea, GpuVertex, IndexedImage};
+
+fn texture_intensity(z: i32) -> [f32; 4] {
+    let lum = (z & 0x7f) as f32 / 127.0;
+    let intensity = 0.625 + 0.375 * lum;
+    [intensity, intensity, intensity, 1.0]
+}
+
+fn packed_rgb_to_f32(colour: i32) -> [f32; 4] {
+    [
+        ((colour >> 16) & 0xff) as f32 / 255.0,
+        ((colour >> 8) & 0xff) as f32 / 255.0,
+        (colour & 0xff) as f32 / 255.0,
+        1.0,
+    ]
+}
+
+fn vec3_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn vec3_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn vec3_dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn project_textured_uv(anchor: [[f64; 3]; 3], face: [[f64; 3]; 3]) -> [[f32; 2]; 3] {
+    let t1 = anchor[0];
+    let tangent = vec3_sub(anchor[1], t1);
+    let bitangent = vec3_sub(anchor[2], t1);
+    let normal = vec3_cross(tangent, bitangent);
+    let u_axis = vec3_cross(bitangent, normal);
+    let v_axis = vec3_cross(tangent, normal);
+    let inv_u_denom = 1.0 / vec3_dot(u_axis, tangent);
+    let inv_v_denom = 1.0 / vec3_dot(v_axis, bitangent);
+
+    let mut out = [[0.0f32; 2]; 3];
+    for i in 0..3 {
+        let f = face[i];
+        let ray = [-f[0], -f[1], -f[2]];
+        let denom = vec3_dot(ray, normal);
+        let projected = if denom == 0.0 {
+            f
+        } else {
+            let scale = vec3_dot(vec3_sub(t1, f), normal) / denom;
+            [f[0] + ray[0] * scale, f[1] + ray[1] * scale, f[2] + ray[2] * scale]
+        };
+        let relative = vec3_sub(projected, t1);
+        let u = vec3_dot(u_axis, relative) * inv_u_denom;
+        let v = vec3_dot(v_axis, relative) * inv_v_denom;
+        out[i] = [u as f32, v as f32];
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_gpu_triangle(
+    batch: &mut Vec<GpuVertex>,
+    x: [i32; 3],
+    y: [i32; 3],
+    depth: [f32; 3],
+    colour: [[f32; 4]; 3],
+    uv: [[f32; 2]; 3],
+    texture_id: i32,
+) {
+    for i in 0..3 {
+        batch.push(GpuVertex {
+            pos: [x[i] as f32, y[i] as f32],
+            depth: depth[i],
+            color: colour[i],
+            uv: uv[i],
+            texture_id,
+        });
+    }
+}
 
 #[cfg(test)]
 mod triangle_fill_test {
@@ -13,8 +94,28 @@ mod triangle_fill_test {
         rasterizer.set_bounds(width, height);
         let colour = 0x123456;
 
-        rasterizer.draw_flat_triangle(&mut drawing_area, 0, 0, height, 0, width, width, colour);
-        rasterizer.draw_flat_triangle(&mut drawing_area, 0, height, height, 0, width, 0, colour);
+        rasterizer.draw_flat_triangle(
+            &mut drawing_area,
+            0,
+            0,
+            height,
+            0,
+            width,
+            width,
+            colour,
+            [0.0; 3],
+        );
+        rasterizer.draw_flat_triangle(
+            &mut drawing_area,
+            0,
+            height,
+            height,
+            0,
+            width,
+            0,
+            colour,
+            [0.0; 3],
+        );
 
         for (i, &pixel) in drawing_area.pixels.iter().enumerate() {
             assert_eq!(
@@ -94,6 +195,7 @@ mod triangle_fill_test {
             65536,
             65536,
             texture_id,
+            [[0.0; 3]; 3],
         );
 
         let painted: HashSet<i32> = drawing_area
@@ -386,7 +488,21 @@ impl Rasterizer {
         mut x_b: i32,
         mut x_c: i32,
         colour: i32,
+        gpu_depth: [f32; 3],
     ) {
+        if let Some(batch) = drawing_area.gpu_triangles.as_mut() {
+            let rgba = packed_rgb_to_f32(colour);
+            push_gpu_triangle(
+                batch,
+                [x_a, x_b, x_c],
+                [y_a, y_b, y_c],
+                gpu_depth,
+                [rgba, rgba, rgba],
+                [[0.0, 0.0]; 3],
+                -1,
+            );
+            return;
+        }
         let mut slope_ab = 0;
         if y_b != y_a {
             slope_ab = ((x_b - x_a) << 16) / (y_b - y_a);
@@ -784,6 +900,12 @@ impl Rasterizer {
         }
     }
 
+    pub fn texel_rgba(&self, texture_id: usize) -> Option<(&[i32], usize)> {
+        let texels = self.texel_cache.get(texture_id)?.as_ref()?;
+        let size = if self.low_memory { 64 } else { 128 };
+        Some((&texels[0..size * size], size))
+    }
+
     // Split from draw_textured_triangle since that takes &self and only reads the cache this populates.
     pub fn ensure_texture_loaded(&mut self, texture_id: usize) {
         self.texture_last_used[texture_id] = self.texture_get_count;
@@ -893,12 +1015,39 @@ impl Rasterizer {
         mut i4: i32,
         mut j4: i32,
         texture_id: usize,
+        gpu_face: [[f64; 3]; 3],
     ) {
         // Rust-only guard: a texture that failed to load has no texels, so skip instead of crashing.
         let Some(texture) = self.texel_cache[texture_id].as_ref() else {
             return;
         };
         let opaque = !self.transparent[texture_id];
+
+        if let Some(batch) = drawing_area.gpu_triangles.as_mut() {
+            let anchor = [[j2 as f64, i3 as f64, l3 as f64], [k2 as f64, j3 as f64, i4 as f64], [
+                l2 as f64, k3 as f64, j4 as f64,
+            ]];
+            let uv = project_textured_uv(anchor, gpu_face);
+            push_gpu_triangle(
+                batch,
+                [x_a, x_b, x_c],
+                [y_a, y_b, y_c],
+                [
+                    gpu_face[0][2] as f32,
+                    gpu_face[1][2] as f32,
+                    gpu_face[2][2] as f32,
+                ],
+                [
+                    texture_intensity(z_a),
+                    texture_intensity(z_b),
+                    texture_intensity(z_c),
+                ],
+                uv,
+                texture_id as i32,
+            );
+            return;
+        }
+
         k2 = j2 - k2;
         j3 = i3 - j3;
         i4 = l3 - i4;
@@ -2147,7 +2296,24 @@ impl Rasterizer {
         mut z_a: i32,
         mut z_b: i32,
         mut z_c: i32,
+        gpu_depth: [f32; 3],
     ) {
+        if let Some(batch) = drawing_area.gpu_triangles.as_mut() {
+            push_gpu_triangle(
+                batch,
+                [x_a, x_b, x_c],
+                [y_a, y_b, y_c],
+                gpu_depth,
+                [
+                    packed_rgb_to_f32(self.hsl_to_rgb[z_a as usize]),
+                    packed_rgb_to_f32(self.hsl_to_rgb[z_b as usize]),
+                    packed_rgb_to_f32(self.hsl_to_rgb[z_c as usize]),
+                ],
+                [[0.0, 0.0]; 3],
+                -1,
+            );
+            return;
+        }
         let mut j2 = 0;
         let mut k2 = 0;
         if y_b != y_a {
