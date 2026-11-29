@@ -373,9 +373,10 @@ mod login_integration_test {
                     );
                 }
                 {
+                    let mut gpu_screen = DrawingArea::new(765, 503);
                     let mut world = session.world.lock().unwrap();
                     game_screen.draw(
-                        &mut screen,
+                        &mut gpu_screen,
                         &mut world,
                         false,
                         false,

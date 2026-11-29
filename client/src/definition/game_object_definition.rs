@@ -469,20 +469,26 @@ impl GameObjectDefinition {
         if self.adjust_to_terrain {
             let average_height =
                 (height_bottom_left + height_bottom_right + height_top_right + height_top_left) / 4;
-            let vertex_count = model.vertex_count as usize;
-            for v in 0..vertex_count
+            let limit = (model.vertex_count as usize)
                 .min(model.vertices_x.len())
                 .min(model.vertices_z.len())
-                .min(model.vertices_y.len())
-            {
-                let x = model.vertices_x[v];
-                let z = model.vertices_z[v];
+                .min(model.vertices_y.len());
+            let crate::model::Model {
+                vertices_x,
+                vertices_y,
+                vertices_z,
+                ..
+            } = &mut model;
+            let vertices_y = std::sync::Arc::make_mut(vertices_y);
+            for v in 0..limit {
+                let x = vertices_x[v];
+                let z = vertices_z[v];
                 let south_height = height_bottom_left
                     + ((height_bottom_right - height_bottom_left) * (x + 64)) / 128;
                 let north_height =
                     height_top_left + ((height_top_right - height_top_left) * (x + 64)) / 128;
                 let height = south_height + ((north_height - south_height) * (z + 64)) / 128;
-                model.vertices_y[v] += height - average_height;
+                vertices_y[v] += height - average_height;
             }
             model.normalise();
         }

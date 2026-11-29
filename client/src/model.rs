@@ -11,6 +11,15 @@ use crate::cache::buffer::Buffer;
 use crate::gfx::DrawingArea;
 use crate::rasterizer::Rasterizer;
 
+macro_rules! own {
+    ($field:expr) => {
+        std::sync::Arc::make_mut(&mut $field)
+    };
+}
+
+pub type SharedInts = std::sync::Arc<Vec<i32>>;
+pub type SharedNormals = std::sync::Arc<Vec<VertexNormal>>;
+
 #[derive(Default, Clone)]
 pub struct Model {
     pub model_height: i32,
@@ -19,32 +28,32 @@ pub struct Model {
     pub vertex_skin: Option<Vec<Vec<i32>>>,
     pub an_int_1654: i32,
     pub vertex_count: i32,
-    pub vertices_x: Vec<i32>,
-    pub vertices_y: Vec<i32>,
-    pub vertices_z: Vec<i32>,
+    pub vertices_x: SharedInts,
+    pub vertices_y: SharedInts,
+    pub vertices_z: SharedInts,
 
     pub triangle_count: i32,
-    pub triangle_x: Vec<i32>,
-    pub triangle_y: Vec<i32>,
-    pub triangle_z: Vec<i32>,
-    pub triangle_colours: Vec<i32>,
-    pub triangle_draw_type: Option<Vec<i32>>,
-    triangle_priorities: Option<Vec<i32>>,
+    pub triangle_x: SharedInts,
+    pub triangle_y: SharedInts,
+    pub triangle_z: SharedInts,
+    pub triangle_colours: SharedInts,
+    pub triangle_draw_type: Option<SharedInts>,
+    triangle_priorities: Option<SharedInts>,
     triangle_priority: i32,
-    triangle_alpha: Option<Vec<i32>>,
-    triangle_skins: Option<Vec<i32>>,
-    vertex_skins: Option<Vec<i32>>,
-    triangle_hsl_a: Option<Vec<i32>>,
-    triangle_hsl_b: Option<Vec<i32>>,
-    triangle_hsl_c: Option<Vec<i32>>,
+    triangle_alpha: Option<SharedInts>,
+    triangle_skins: Option<SharedInts>,
+    vertex_skins: Option<SharedInts>,
+    triangle_hsl_a: Option<SharedInts>,
+    triangle_hsl_b: Option<SharedInts>,
+    triangle_hsl_c: Option<SharedInts>,
     // Java's Animable.vertexNormals, flattened into Model (no Animable struct composition).
-    vertex_normals: Vec<VertexNormal>,
-    vertex_normal_offset: Option<Vec<VertexNormal>>,
+    vertex_normals: SharedNormals,
+    vertex_normal_offset: Option<SharedNormals>,
 
     pub textured_triangle_count: i32,
-    textured_triangle_points_x: Vec<i32>,
-    textured_triangle_points_y: Vec<i32>,
-    textured_triangle_points_z: Vec<i32>,
+    textured_triangle_points_x: SharedInts,
+    textured_triangle_points_y: SharedInts,
+    textured_triangle_points_z: SharedInts,
 
     pub max_y: i32,
     pub max_x: i32,
@@ -1223,24 +1232,24 @@ impl Model {
             model_height: 1000,
             single_tile: false,
             vertex_count,
-            vertices_x,
-            vertices_y,
-            vertices_z,
+            vertices_x: std::sync::Arc::new(vertices_x),
+            vertices_y: std::sync::Arc::new(vertices_y),
+            vertices_z: std::sync::Arc::new(vertices_z),
             triangle_count,
-            triangle_x,
-            triangle_y,
-            triangle_z,
-            triangle_colours,
-            triangle_draw_type,
-            triangle_priorities,
+            triangle_x: std::sync::Arc::new(triangle_x),
+            triangle_y: std::sync::Arc::new(triangle_y),
+            triangle_z: std::sync::Arc::new(triangle_z),
+            triangle_colours: std::sync::Arc::new(triangle_colours),
+            triangle_draw_type: triangle_draw_type.map(std::sync::Arc::new),
+            triangle_priorities: triangle_priorities.map(std::sync::Arc::new),
             triangle_priority,
-            triangle_alpha,
-            triangle_skins,
-            vertex_skins,
+            triangle_alpha: triangle_alpha.map(std::sync::Arc::new),
+            triangle_skins: triangle_skins.map(std::sync::Arc::new),
+            vertex_skins: vertex_skins.map(std::sync::Arc::new),
             textured_triangle_count,
-            textured_triangle_points_x,
-            textured_triangle_points_y,
-            textured_triangle_points_z,
+            textured_triangle_points_x: std::sync::Arc::new(textured_triangle_points_x),
+            textured_triangle_points_y: std::sync::Arc::new(textured_triangle_points_y),
+            textured_triangle_points_z: std::sync::Arc::new(textured_triangle_points_z),
             ..Default::default()
         }
     }
@@ -1309,21 +1318,21 @@ impl Model {
 
         let mut result = Model {
             single_tile: false,
-            vertices_x: vec![0; vertex_count as usize],
-            vertices_y: vec![0; vertex_count as usize],
-            vertices_z: vec![0; vertex_count as usize],
-            vertex_skins: Some(vec![0; vertex_count as usize]),
-            triangle_x: vec![0; triangle_count as usize],
-            triangle_y: vec![0; triangle_count as usize],
-            triangle_z: vec![0; triangle_count as usize],
-            textured_triangle_points_x: vec![0; textured_triangle_count as usize],
-            textured_triangle_points_y: vec![0; textured_triangle_count as usize],
-            textured_triangle_points_z: vec![0; textured_triangle_count as usize],
-            triangle_draw_type: set_draw_type.then(|| vec![0; triangle_count as usize]),
-            triangle_priorities: set_priority.then(|| vec![0; triangle_count as usize]),
-            triangle_alpha: set_alpha.then(|| vec![0; triangle_count as usize]),
-            triangle_skins: set_skins.then(|| vec![0; triangle_count as usize]),
-            triangle_colours: vec![0; triangle_count as usize],
+            vertices_x: std::sync::Arc::new(vec![0; vertex_count as usize]),
+            vertices_y: std::sync::Arc::new(vec![0; vertex_count as usize]),
+            vertices_z: std::sync::Arc::new(vec![0; vertex_count as usize]),
+            vertex_skins: Some(std::sync::Arc::new(vec![0; vertex_count as usize])),
+            triangle_x: std::sync::Arc::new(vec![0; triangle_count as usize]),
+            triangle_y: std::sync::Arc::new(vec![0; triangle_count as usize]),
+            triangle_z: std::sync::Arc::new(vec![0; triangle_count as usize]),
+            textured_triangle_points_x: std::sync::Arc::new(vec![0; textured_triangle_count as usize]),
+            textured_triangle_points_y: std::sync::Arc::new(vec![0; textured_triangle_count as usize]),
+            textured_triangle_points_z: std::sync::Arc::new(vec![0; textured_triangle_count as usize]),
+            triangle_draw_type: set_draw_type.then(|| std::sync::Arc::new(vec![0; triangle_count as usize])),
+            triangle_priorities: set_priority.then(|| std::sync::Arc::new(vec![0; triangle_count as usize])),
+            triangle_alpha: set_alpha.then(|| std::sync::Arc::new(vec![0; triangle_count as usize])),
+            triangle_skins: set_skins.then(|| std::sync::Arc::new(vec![0; triangle_count as usize])),
+            triangle_colours: std::sync::Arc::new(vec![0; triangle_count as usize]),
             triangle_priority,
             vertex_count: 0,
             triangle_count: 0,
@@ -1336,7 +1345,7 @@ impl Model {
             for triangle in 0..model.triangle_count as usize {
                 let index = result.triangle_count as usize;
                 if let Some(draw_type) = result.triangle_draw_type.as_mut() {
-                    draw_type[index] = match &model.triangle_draw_type {
+                    std::sync::Arc::make_mut(draw_type)[index] = match &model.triangle_draw_type {
                         None => 0,
                         Some(source) => {
                             let mut value = source[triangle];
@@ -1348,13 +1357,13 @@ impl Model {
                     };
                 }
                 if let Some(priorities) = result.triangle_priorities.as_mut() {
-                    priorities[index] = match &model.triangle_priorities {
+                    std::sync::Arc::make_mut(priorities)[index] = match &model.triangle_priorities {
                         None => model.triangle_priority,
                         Some(source) => source[triangle],
                     };
                 }
                 if let Some(alpha) = result.triangle_alpha.as_mut() {
-                    alpha[index] = match &model.triangle_alpha {
+                    std::sync::Arc::make_mut(alpha)[index] = match &model.triangle_alpha {
                         None => 0,
                         Some(source) => source[triangle],
                     };
@@ -1362,32 +1371,33 @@ impl Model {
                 if let (Some(skins), Some(source)) =
                     (result.triangle_skins.as_mut(), &model.triangle_skins)
                 {
-                    skins[index] = source[triangle];
+                    let value = source[triangle];
+                    std::sync::Arc::make_mut(skins)[index] = value;
                 }
-                result.triangle_colours[index] = model.triangle_colours[triangle];
-                result.triangle_x[index] =
+                own!(result.triangle_colours)[index] = model.triangle_colours[triangle];
+                let vertex_x =
                     result.get_first_identical_vertex_id(model, model.triangle_x[triangle]);
-                result.triangle_y[index] =
+                own!(result.triangle_x)[index] = vertex_x;
+                let vertex_y =
                     result.get_first_identical_vertex_id(model, model.triangle_y[triangle]);
-                result.triangle_z[index] =
+                own!(result.triangle_y)[index] = vertex_y;
+                let vertex_z =
                     result.get_first_identical_vertex_id(model, model.triangle_z[triangle]);
+                own!(result.triangle_z)[index] = vertex_z;
                 result.triangle_count += 1;
             }
 
             for triangle in 0..model.textured_triangle_count as usize {
                 let index = result.textured_triangle_count as usize;
-                result.textured_triangle_points_x[index] = result.get_first_identical_vertex_id(
-                    model,
-                    model.textured_triangle_points_x[triangle],
-                );
-                result.textured_triangle_points_y[index] = result.get_first_identical_vertex_id(
-                    model,
-                    model.textured_triangle_points_y[triangle],
-                );
-                result.textured_triangle_points_z[index] = result.get_first_identical_vertex_id(
-                    model,
-                    model.textured_triangle_points_z[triangle],
-                );
+                let point_x = result
+                    .get_first_identical_vertex_id(model, model.textured_triangle_points_x[triangle]);
+                own!(result.textured_triangle_points_x)[index] = point_x;
+                let point_y = result
+                    .get_first_identical_vertex_id(model, model.textured_triangle_points_y[triangle]);
+                own!(result.textured_triangle_points_y)[index] = point_y;
+                let point_z = result
+                    .get_first_identical_vertex_id(model, model.textured_triangle_points_z[triangle]);
+                own!(result.textured_triangle_points_z)[index] = point_z;
                 result.textured_triangle_count += 1;
             }
 
@@ -1426,22 +1436,22 @@ impl Model {
 
         let mut result = Model {
             single_tile: false,
-            vertices_x: vec![0; vertex_count as usize],
-            vertices_y: vec![0; vertex_count as usize],
-            vertices_z: vec![0; vertex_count as usize],
-            triangle_x: vec![0; triangle_count as usize],
-            triangle_y: vec![0; triangle_count as usize],
-            triangle_z: vec![0; triangle_count as usize],
-            triangle_hsl_a: Some(vec![0; triangle_count as usize]),
-            triangle_hsl_b: Some(vec![0; triangle_count as usize]),
-            triangle_hsl_c: Some(vec![0; triangle_count as usize]),
-            textured_triangle_points_x: vec![0; textured_triangle_count as usize],
-            textured_triangle_points_y: vec![0; textured_triangle_count as usize],
-            textured_triangle_points_z: vec![0; textured_triangle_count as usize],
-            triangle_draw_type: set_draw_type.then(|| vec![0; triangle_count as usize]),
-            triangle_priorities: set_priority.then(|| vec![0; triangle_count as usize]),
-            triangle_alpha: set_alpha.then(|| vec![0; triangle_count as usize]),
-            triangle_colours: vec![0; triangle_count as usize],
+            vertices_x: std::sync::Arc::new(vec![0; vertex_count as usize]),
+            vertices_y: std::sync::Arc::new(vec![0; vertex_count as usize]),
+            vertices_z: std::sync::Arc::new(vec![0; vertex_count as usize]),
+            triangle_x: std::sync::Arc::new(vec![0; triangle_count as usize]),
+            triangle_y: std::sync::Arc::new(vec![0; triangle_count as usize]),
+            triangle_z: std::sync::Arc::new(vec![0; triangle_count as usize]),
+            triangle_hsl_a: Some(std::sync::Arc::new(vec![0; triangle_count as usize])),
+            triangle_hsl_b: Some(std::sync::Arc::new(vec![0; triangle_count as usize])),
+            triangle_hsl_c: Some(std::sync::Arc::new(vec![0; triangle_count as usize])),
+            textured_triangle_points_x: std::sync::Arc::new(vec![0; textured_triangle_count as usize]),
+            textured_triangle_points_y: std::sync::Arc::new(vec![0; textured_triangle_count as usize]),
+            textured_triangle_points_z: std::sync::Arc::new(vec![0; textured_triangle_count as usize]),
+            triangle_draw_type: set_draw_type.then(|| std::sync::Arc::new(vec![0; triangle_count as usize])),
+            triangle_priorities: set_priority.then(|| std::sync::Arc::new(vec![0; triangle_count as usize])),
+            triangle_alpha: set_alpha.then(|| std::sync::Arc::new(vec![0; triangle_count as usize])),
+            triangle_colours: std::sync::Arc::new(vec![0; triangle_count as usize]),
             triangle_priority,
             vertex_count: 0,
             triangle_count: 0,
@@ -1454,25 +1464,25 @@ impl Model {
             let v = result.vertex_count;
             for vertex in 0..model.vertex_count as usize {
                 let index = result.vertex_count as usize;
-                result.vertices_x[index] = model.vertices_x[vertex];
-                result.vertices_y[index] = model.vertices_y[vertex];
-                result.vertices_z[index] = model.vertices_z[vertex];
+                own!(result.vertices_x)[index] = model.vertices_x[vertex];
+                own!(result.vertices_y)[index] = model.vertices_y[vertex];
+                own!(result.vertices_z)[index] = model.vertices_z[vertex];
                 result.vertex_count += 1;
             }
 
             for triangle in 0..model.triangle_count as usize {
                 let index = result.triangle_count as usize;
-                result.triangle_x[index] = model.triangle_x[triangle] + v;
-                result.triangle_y[index] = model.triangle_y[triangle] + v;
-                result.triangle_z[index] = model.triangle_z[triangle] + v;
-                result.triangle_hsl_a.as_mut().unwrap()[index] =
+                own!(result.triangle_x)[index] = model.triangle_x[triangle] + v;
+                own!(result.triangle_y)[index] = model.triangle_y[triangle] + v;
+                own!(result.triangle_z)[index] = model.triangle_z[triangle] + v;
+                std::sync::Arc::make_mut(result.triangle_hsl_a.as_mut().unwrap())[index] =
                     model.triangle_hsl_a.as_ref().unwrap()[triangle];
-                result.triangle_hsl_b.as_mut().unwrap()[index] =
+                std::sync::Arc::make_mut(result.triangle_hsl_b.as_mut().unwrap())[index] =
                     model.triangle_hsl_b.as_ref().unwrap()[triangle];
-                result.triangle_hsl_c.as_mut().unwrap()[index] =
+                std::sync::Arc::make_mut(result.triangle_hsl_c.as_mut().unwrap())[index] =
                     model.triangle_hsl_c.as_ref().unwrap()[triangle];
                 if let Some(draw_type) = result.triangle_draw_type.as_mut() {
-                    draw_type[index] = match &model.triangle_draw_type {
+                    std::sync::Arc::make_mut(draw_type)[index] = match &model.triangle_draw_type {
                         None => 0,
                         Some(source) => {
                             let mut value = source[triangle];
@@ -1484,29 +1494,26 @@ impl Model {
                     };
                 }
                 if let Some(priorities) = result.triangle_priorities.as_mut() {
-                    priorities[index] = match &model.triangle_priorities {
+                    std::sync::Arc::make_mut(priorities)[index] = match &model.triangle_priorities {
                         None => model.triangle_priority,
                         Some(source) => source[triangle],
                     };
                 }
                 if let Some(alpha) = result.triangle_alpha.as_mut() {
-                    alpha[index] = match &model.triangle_alpha {
+                    std::sync::Arc::make_mut(alpha)[index] = match &model.triangle_alpha {
                         None => 0,
                         Some(source) => source[triangle],
                     };
                 }
-                result.triangle_colours[index] = model.triangle_colours[triangle];
+                own!(result.triangle_colours)[index] = model.triangle_colours[triangle];
                 result.triangle_count += 1;
             }
 
             for triangle in 0..model.textured_triangle_count as usize {
                 let index = result.textured_triangle_count as usize;
-                result.textured_triangle_points_x[index] =
-                    model.textured_triangle_points_x[triangle] + v;
-                result.textured_triangle_points_y[index] =
-                    model.textured_triangle_points_y[triangle] + v;
-                result.textured_triangle_points_z[index] =
-                    model.textured_triangle_points_z[triangle] + v;
+                own!(result.textured_triangle_points_x)[index] = model.textured_triangle_points_x[triangle] + v;
+                own!(result.textured_triangle_points_y)[index] = model.textured_triangle_points_y[triangle] + v;
+                own!(result.textured_triangle_points_z)[index] = model.textured_triangle_points_z[triangle] + v;
                 result.textured_triangle_count += 1;
             }
 
@@ -1533,11 +1540,12 @@ impl Model {
 
         if vertex_id == -1 {
             let index = self.vertex_count as usize;
-            self.vertices_x[index] = x;
-            self.vertices_y[index] = y;
-            self.vertices_z[index] = z;
+            own!(self.vertices_x)[index] = x;
+            own!(self.vertices_y)[index] = y;
+            own!(self.vertices_z)[index] = z;
             if let (Some(skins), Some(source)) = (self.vertex_skins.as_mut(), &model.vertex_skins) {
-                skins[index] = source[vertex];
+                let value = source[vertex];
+                std::sync::Arc::make_mut(skins)[index] = value;
             }
             vertex_id = self.vertex_count;
             self.vertex_count += 1;
@@ -1551,7 +1559,7 @@ impl Model {
             model.triangle_alpha.clone()
         } else {
             Some(match &model.triangle_alpha {
-                None => vec![0; model.triangle_count as usize],
+                None => std::sync::Arc::new(vec![0; model.triangle_count as usize]),
                 Some(source) => source.clone(),
             })
         };
@@ -1592,26 +1600,27 @@ impl Model {
             vertex_normals,
             vertex_normal_offset,
         ) = if flag1 {
+            let blank = || std::sync::Arc::new(vec![0; model.triangle_count as usize]);
             let triangle_hsl_a = Some(match &model.triangle_hsl_a {
                 Some(source) => source.clone(),
-                None => vec![0; model.triangle_count as usize],
+                None => blank(),
             });
             let triangle_hsl_b = Some(match &model.triangle_hsl_b {
                 Some(source) => source.clone(),
-                None => vec![0; model.triangle_count as usize],
+                None => blank(),
             });
             let triangle_hsl_c = Some(match &model.triangle_hsl_c {
                 Some(source) => source.clone(),
-                None => vec![0; model.triangle_count as usize],
+                None => blank(),
             });
             let triangle_draw_type = Some(match &model.triangle_draw_type {
                 Some(source) => source.clone(),
-                None => vec![0; model.triangle_count as usize],
+                None => blank(),
             });
             let vertex_normals = if model.vertex_normals.len() == model.vertex_count as usize {
                 model.vertex_normals.clone()
             } else {
-                vec![VertexNormal::default(); model.vertex_count as usize]
+                std::sync::Arc::new(vec![VertexNormal::default(); model.vertex_count as usize])
             };
             (
                 triangle_hsl_a,
@@ -1627,7 +1636,7 @@ impl Model {
                 model.triangle_hsl_b.clone(),
                 model.triangle_hsl_c.clone(),
                 model.triangle_draw_type.clone(),
-                Vec::new(),
+                SharedNormals::default(),
                 None,
             )
         };
@@ -1670,37 +1679,50 @@ impl Model {
     }
 
     pub fn mirror(&mut self) {
-        for vertex in 0..self.vertex_count as usize {
-            self.vertices_z[vertex] = -self.vertices_z[vertex];
+        let vertex_count = self.vertex_count as usize;
+        let triangle_count = self.triangle_count as usize;
+        let vertices_z = own!(self.vertices_z);
+        for vertex in 0..vertex_count {
+            vertices_z[vertex] = -vertices_z[vertex];
         }
-        for triangle in 0..self.triangle_count as usize {
-            let x = self.triangle_x[triangle];
-            self.triangle_x[triangle] = self.triangle_z[triangle];
-            self.triangle_z[triangle] = x;
+        let triangle_x = own!(self.triangle_x);
+        let triangle_z = own!(self.triangle_z);
+        for triangle in 0..triangle_count {
+            std::mem::swap(&mut triangle_x[triangle], &mut triangle_z[triangle]);
         }
     }
 
     pub fn recolour(&mut self, target_colour: i32, replacement_colour: i32) {
-        for triangle in 0..self.triangle_count as usize {
-            if self.triangle_colours[triangle] == target_colour {
-                self.triangle_colours[triangle] = replacement_colour;
+        let triangle_count = self.triangle_count as usize;
+        let triangle_colours = own!(self.triangle_colours);
+        for triangle in 0..triangle_count {
+            if triangle_colours[triangle] == target_colour {
+                triangle_colours[triangle] = replacement_colour;
             }
         }
     }
 
     pub fn translate(&mut self, x: i32, y: i32, z: i32) {
-        for vertex in 0..self.vertex_count as usize {
-            self.vertices_x[vertex] += x;
-            self.vertices_y[vertex] += y;
-            self.vertices_z[vertex] += z;
+        let vertex_count = self.vertex_count as usize;
+        let vertices_x = own!(self.vertices_x);
+        let vertices_y = own!(self.vertices_y);
+        let vertices_z = own!(self.vertices_z);
+        for vertex in 0..vertex_count {
+            vertices_x[vertex] += x;
+            vertices_y[vertex] += y;
+            vertices_z[vertex] += z;
         }
     }
 
     pub fn scale_t(&mut self, x: i32, z: i32, y: i32) {
-        for vertex in 0..self.vertex_count as usize {
-            self.vertices_x[vertex] = (self.vertices_x[vertex] * x) / 128;
-            self.vertices_y[vertex] = (self.vertices_y[vertex] * y) / 128;
-            self.vertices_z[vertex] = (self.vertices_z[vertex] * z) / 128;
+        let vertex_count = self.vertex_count as usize;
+        let vertices_x = own!(self.vertices_x);
+        let vertices_y = own!(self.vertices_y);
+        let vertices_z = own!(self.vertices_z);
+        for vertex in 0..vertex_count {
+            vertices_x[vertex] = (vertices_x[vertex] * x) / 128;
+            vertices_y[vertex] = (vertices_y[vertex] * y) / 128;
+            vertices_z[vertex] = (vertices_z[vertex] * z) / 128;
         }
     }
 
@@ -1717,23 +1739,40 @@ impl Model {
             ((light_x * light_x + light_y * light_y + light_z * light_z) as f64).sqrt() as i32;
         let magnitude = magnitude_multiplier * light_magnitude >> 8;
         if self.triangle_hsl_a.is_none() {
-            self.triangle_hsl_a = Some(vec![0; self.triangle_count as usize]);
-            self.triangle_hsl_b = Some(vec![0; self.triangle_count as usize]);
-            self.triangle_hsl_c = Some(vec![0; self.triangle_count as usize]);
+            self.triangle_hsl_a = Some(std::sync::Arc::new(vec![0; self.triangle_count as usize]));
+            self.triangle_hsl_b = Some(std::sync::Arc::new(vec![0; self.triangle_count as usize]));
+            self.triangle_hsl_c = Some(std::sync::Arc::new(vec![0; self.triangle_count as usize]));
         }
         if self.vertex_normals.len() != self.vertex_count as usize {
-            self.vertex_normals = vec![VertexNormal::default(); self.vertex_count as usize];
+            self.vertex_normals = std::sync::Arc::new(vec![VertexNormal::default(); self.vertex_count as usize]);
         }
-        for triangle in 0..self.triangle_count as usize {
-            let tri_x = self.triangle_x[triangle] as usize;
-            let tri_y = self.triangle_y[triangle] as usize;
-            let tri_z = self.triangle_z[triangle] as usize;
-            let distance_x_xy = self.vertices_x[tri_y] - self.vertices_x[tri_x];
-            let distance_y_xy = self.vertices_y[tri_y] - self.vertices_y[tri_x];
-            let distance_z_xy = self.vertices_z[tri_y] - self.vertices_z[tri_x];
-            let distance_x_zx = self.vertices_x[tri_z] - self.vertices_x[tri_x];
-            let distance_y_zx = self.vertices_y[tri_z] - self.vertices_y[tri_x];
-            let distance_z_zx = self.vertices_z[tri_z] - self.vertices_z[tri_x];
+        let Model {
+            triangle_count,
+            triangle_x,
+            triangle_y,
+            triangle_z,
+            vertices_x,
+            vertices_y,
+            vertices_z,
+            triangle_colours,
+            triangle_draw_type,
+            vertex_normals,
+            triangle_hsl_a,
+            ..
+        } = self;
+        let triangle_count = *triangle_count as usize;
+        let vertex_normals = std::sync::Arc::make_mut(vertex_normals);
+        let mut triangle_hsl_a = triangle_hsl_a.as_mut().map(std::sync::Arc::make_mut);
+        for triangle in 0..triangle_count {
+            let tri_x = triangle_x[triangle] as usize;
+            let tri_y = triangle_y[triangle] as usize;
+            let tri_z = triangle_z[triangle] as usize;
+            let distance_x_xy = vertices_x[tri_y] - vertices_x[tri_x];
+            let distance_y_xy = vertices_y[tri_y] - vertices_y[tri_x];
+            let distance_z_xy = vertices_z[tri_y] - vertices_z[tri_x];
+            let distance_x_zx = vertices_x[tri_z] - vertices_x[tri_x];
+            let distance_y_zx = vertices_y[tri_z] - vertices_y[tri_x];
+            let distance_z_zx = vertices_z[tri_z] - vertices_z[tri_x];
             let mut normal_x = distance_y_xy * distance_z_zx - distance_y_zx * distance_z_xy;
             let mut normal_y = distance_z_xy * distance_x_zx - distance_z_zx * distance_x_xy;
             let mut normal_z = distance_x_xy * distance_y_zx - distance_x_zx * distance_y_xy;
@@ -1757,34 +1796,25 @@ impl Model {
             normal_x = (normal_x * 256) / normal_length;
             normal_y = (normal_y * 256) / normal_length;
             normal_z = (normal_z * 256) / normal_length;
-            let shared = self
-                .triangle_draw_type
+            let shared = triangle_draw_type
                 .as_ref()
                 .map(|d| d[triangle] & 1 == 0)
                 .unwrap_or(true);
             if shared {
-                let vn = &mut self.vertex_normals[tri_x];
-                vn.x += normal_x;
-                vn.y += normal_y;
-                vn.z += normal_z;
-                vn.magnitude += 1;
-                let vn = &mut self.vertex_normals[tri_y];
-                vn.x += normal_x;
-                vn.y += normal_y;
-                vn.z += normal_z;
-                vn.magnitude += 1;
-                let vn = &mut self.vertex_normals[tri_z];
-                vn.x += normal_x;
-                vn.y += normal_y;
-                vn.z += normal_z;
-                vn.magnitude += 1;
+                for &vertex in &[tri_x, tri_y, tri_z] {
+                    let vn = &mut vertex_normals[vertex];
+                    vn.x += normal_x;
+                    vn.y += normal_y;
+                    vn.z += normal_z;
+                    vn.magnitude += 1;
+                }
             } else {
-                let draw_type = self.triangle_draw_type.as_ref().unwrap()[triangle];
+                let draw_type = triangle_draw_type.as_ref().unwrap()[triangle];
                 let lightness = light_mod
                     + (light_x * normal_x + light_y * normal_y + light_z * normal_z)
                         / (magnitude + magnitude / 2);
-                self.triangle_hsl_a.as_mut().unwrap()[triangle] =
-                    Model::mix_lightness(self.triangle_colours[triangle], lightness, draw_type);
+                triangle_hsl_a.as_mut().unwrap()[triangle] =
+                    Model::mix_lightness(triangle_colours[triangle], lightness, draw_type);
             }
         }
 
@@ -1810,45 +1840,54 @@ impl Model {
         light_y: i32,
         light_z: i32,
     ) {
-        for triangle in 0..self.triangle_count as usize {
-            let apply = self
-                .triangle_draw_type
+        let Model {
+            triangle_count,
+            triangle_x,
+            triangle_y,
+            triangle_z,
+            triangle_colours,
+            triangle_draw_type,
+            vertex_normals,
+            triangle_hsl_a,
+            triangle_hsl_b,
+            triangle_hsl_c,
+            ..
+        } = self;
+        let triangle_count = *triangle_count as usize;
+        let hsl_a = std::sync::Arc::make_mut(triangle_hsl_a.as_mut().unwrap());
+        let hsl_b = std::sync::Arc::make_mut(triangle_hsl_b.as_mut().unwrap());
+        let hsl_c = std::sync::Arc::make_mut(triangle_hsl_c.as_mut().unwrap());
+        for triangle in 0..triangle_count {
+            let apply = triangle_draw_type
                 .as_ref()
                 .map(|d| d[triangle] & 1 == 0)
                 .unwrap_or(true);
             if !apply {
                 continue;
             }
-            let x = self.triangle_x[triangle] as usize;
-            let y = self.triangle_y[triangle] as usize;
-            let z = self.triangle_z[triangle] as usize;
-            let colour = self.triangle_colours[triangle];
-            let draw_type = self
-                .triangle_draw_type
-                .as_ref()
-                .map(|d| d[triangle])
-                .unwrap_or(0);
+            let x = triangle_x[triangle] as usize;
+            let y = triangle_y[triangle] as usize;
+            let z = triangle_z[triangle] as usize;
+            let colour = triangle_colours[triangle];
+            let draw_type = triangle_draw_type.as_ref().map(|d| d[triangle]).unwrap_or(0);
 
-            let vn = self.vertex_normals[x];
+            let vn = vertex_normals[x];
             let lightness = intensity
                 + (light_x * vn.x + light_y * vn.y + light_z * vn.z) / (falloff * vn.magnitude);
-            self.triangle_hsl_a.as_mut().unwrap()[triangle] =
-                Model::mix_lightness(colour, lightness, draw_type);
+            hsl_a[triangle] = Model::mix_lightness(colour, lightness, draw_type);
 
-            let vn = self.vertex_normals[y];
+            let vn = vertex_normals[y];
             let lightness = intensity
                 + (light_x * vn.x + light_y * vn.y + light_z * vn.z) / (falloff * vn.magnitude);
-            self.triangle_hsl_b.as_mut().unwrap()[triangle] =
-                Model::mix_lightness(colour, lightness, draw_type);
+            hsl_b[triangle] = Model::mix_lightness(colour, lightness, draw_type);
 
-            let vn = self.vertex_normals[z];
+            let vn = vertex_normals[z];
             let lightness = intensity
                 + (light_x * vn.x + light_y * vn.y + light_z * vn.z) / (falloff * vn.magnitude);
-            self.triangle_hsl_c.as_mut().unwrap()[triangle] =
-                Model::mix_lightness(colour, lightness, draw_type);
+            hsl_c[triangle] = Model::mix_lightness(colour, lightness, draw_type);
         }
 
-        self.vertex_normals = Vec::new();
+        self.vertex_normals = SharedNormals::default();
         self.vertex_normal_offset = None;
         self.vertex_skins = None;
         self.triangle_skins = None;
@@ -1867,9 +1906,9 @@ impl Model {
 
     fn mark_triangle_skip(&mut self, triangle: usize) {
         if self.triangle_draw_type.is_none() {
-            self.triangle_draw_type = Some(vec![0; self.triangle_count as usize]);
+            self.triangle_draw_type = Some(std::sync::Arc::new(vec![0; self.triangle_count as usize]));
         }
-        self.triangle_draw_type.as_mut().unwrap()[triangle] = -1;
+        std::sync::Arc::make_mut(self.triangle_draw_type.as_mut().unwrap())[triangle] = -1;
     }
 
     // an_int_array_486/487/an_int_488 are WorldController's own scratch fields, threaded in by
@@ -1890,36 +1929,65 @@ impl Model {
         let mut count = 0;
         let vertex_count = second_model.vertex_count as usize;
 
-        for vertex in 0..self.vertex_count as usize {
-            if self.vertex_normal_offset.as_ref().unwrap()[vertex].magnitude == 0 {
+        let Model {
+            vertex_count: self_vertex_count,
+            vertices_x,
+            vertices_y,
+            vertices_z,
+            vertex_normals,
+            vertex_normal_offset,
+            ..
+        } = self;
+        let self_vertex_count = *self_vertex_count as usize;
+        let self_normals = std::sync::Arc::make_mut(vertex_normals);
+        let self_offsets = vertex_normal_offset.as_ref().unwrap();
+        let Model {
+            vertices_x: second_x,
+            vertices_y: second_y,
+            vertices_z: second_z,
+            vertex_normals: second_normals,
+            vertex_normal_offset: second_offset,
+            max_y,
+            min_x,
+            max_x,
+            min_z,
+            max_z,
+            ..
+        } = second_model;
+        let (max_y, min_x, max_x, min_z, max_z) = (*max_y, *min_x, *max_x, *min_z, *max_z);
+        let second_normals = std::sync::Arc::make_mut(second_normals);
+        let second_offsets = second_offset.as_ref().unwrap();
+
+        for vertex in 0..self_vertex_count {
+            if self_offsets[vertex].magnitude == 0 {
                 continue;
             }
-            let y = self.vertices_y[vertex] - pos_y;
-            if y > second_model.max_y {
+            let y = vertices_y[vertex] - pos_y;
+            if y > max_y {
                 continue;
             }
-            let x = self.vertices_x[vertex] - pos_x;
-            if x < second_model.min_x || x > second_model.max_x {
+            let x = vertices_x[vertex] - pos_x;
+            if x < min_x || x > max_x {
                 continue;
             }
-            let z = self.vertices_z[vertex] - pos_z;
-            if z < second_model.min_z || z > second_model.max_z {
+            let z = vertices_z[vertex] - pos_z;
+            if z < min_z || z > max_z {
                 continue;
             }
             for v in 0..vertex_count {
-                let offset2 = second_model.vertex_normal_offset.as_ref().unwrap()[v];
-                if x == second_model.vertices_x[v]
-                    && z == second_model.vertices_z[v]
-                    && y == second_model.vertices_y[v]
+                let offset2 = second_offsets[v];
+                if x == second_x[v]
+                    && z == second_z[v]
+                    && y == second_y[v]
                     && offset2.magnitude != 0
                 {
-                    let offset1 = self.vertex_normal_offset.as_ref().unwrap()[vertex];
-                    let vn = &mut self.vertex_normals[vertex];
+                    let offset1 = self_offsets[vertex];
+                    let vn = &mut self_normals[vertex];
                     vn.x += offset2.x;
                     vn.y += offset2.y;
                     vn.z += offset2.z;
                     vn.magnitude += offset2.magnitude;
-                    let vn2 = &mut second_model.vertex_normals[v];
+                    let vn2 = &mut second_normals[v];
                     vn2.x += offset1.x;
                     vn2.y += offset1.y;
                     vn2.z += offset1.z;
@@ -1966,7 +2034,7 @@ impl Model {
         if let Some(vertex_skins) = self.vertex_skins.take() {
             let mut counts = [0i32; 256];
             let mut highest = 0usize;
-            for &skin in &vertex_skins {
+            for &skin in vertex_skins.iter() {
                 counts[skin as usize] += 1;
                 if skin as usize > highest {
                     highest = skin as usize;
@@ -1986,7 +2054,7 @@ impl Model {
         if let Some(triangle_skins) = self.triangle_skins.take() {
             let mut counts = [0i32; 256];
             let mut highest = 0usize;
-            for &skin in &triangle_skins {
+            for &skin in triangle_skins.iter() {
                 counts[skin as usize] += 1;
                 if skin as usize > highest {
                     highest = skin as usize;
@@ -2123,7 +2191,16 @@ impl Model {
         vertex_modifier_y: &mut i32,
         vertex_modifier_z: &mut i32,
     ) {
-        let vertex_skin = self.vertex_skin.as_ref().unwrap();
+        let Model {
+            vertex_skin,
+            triangle_skin,
+            triangle_alpha,
+            vertices_x,
+            vertices_y,
+            vertices_z,
+            ..
+        } = self;
+        let vertex_skin = vertex_skin.as_ref().unwrap();
         if opcode == 0 {
             let mut affected = 0;
             let mut sum_x = 0;
@@ -2132,9 +2209,9 @@ impl Model {
             for &skin_id in skin_list {
                 if (skin_id as usize) < vertex_skin.len() {
                     for &vertex in &vertex_skin[skin_id as usize] {
-                        sum_x += self.vertices_x[vertex as usize];
-                        sum_y += self.vertices_y[vertex as usize];
-                        sum_z += self.vertices_z[vertex as usize];
+                        sum_x += vertices_x[vertex as usize];
+                        sum_y += vertices_y[vertex as usize];
+                        sum_z += vertices_z[vertex as usize];
                         affected += 1;
                     }
                 }
@@ -2151,89 +2228,98 @@ impl Model {
             return;
         }
         if opcode == 1 {
+            let vertices_x = std::sync::Arc::make_mut(vertices_x);
+            let vertices_y = std::sync::Arc::make_mut(vertices_y);
+            let vertices_z = std::sync::Arc::make_mut(vertices_z);
             for &skin_id in skin_list {
                 if (skin_id as usize) < vertex_skin.len() {
                     for &vertex in &vertex_skin[skin_id as usize] {
                         let vertex = vertex as usize;
-                        self.vertices_x[vertex] += vertex_transformation_x;
-                        self.vertices_y[vertex] += vertex_transformation_y;
-                        self.vertices_z[vertex] += vertex_transformation_z;
+                        vertices_x[vertex] += vertex_transformation_x;
+                        vertices_y[vertex] += vertex_transformation_y;
+                        vertices_z[vertex] += vertex_transformation_z;
                     }
                 }
             }
             return;
         }
         if opcode == 2 {
+            let vertices_x = std::sync::Arc::make_mut(vertices_x);
+            let vertices_y = std::sync::Arc::make_mut(vertices_y);
+            let vertices_z = std::sync::Arc::make_mut(vertices_z);
             let sine_table = sine_table();
             let cosine_table = cosine_table();
             for &skin_id in skin_list {
                 if (skin_id as usize) < vertex_skin.len() {
                     for &vertex in &vertex_skin[skin_id as usize] {
                         let vertex = vertex as usize;
-                        self.vertices_x[vertex] -= *vertex_modifier_x;
-                        self.vertices_y[vertex] -= *vertex_modifier_y;
-                        self.vertices_z[vertex] -= *vertex_modifier_z;
+                        vertices_x[vertex] -= *vertex_modifier_x;
+                        vertices_y[vertex] -= *vertex_modifier_y;
+                        vertices_z[vertex] -= *vertex_modifier_z;
                         let rotation_x = (vertex_transformation_x & 0xff) * 8;
                         let rotation_y = (vertex_transformation_y & 0xff) * 8;
                         let rotation_z = (vertex_transformation_z & 0xff) * 8;
                         if rotation_z != 0 {
                             let sine = sine_table[rotation_z as usize];
                             let cosine = cosine_table[rotation_z as usize];
-                            let new_x = (self.vertices_y[vertex] * sine
-                                + self.vertices_x[vertex] * cosine)
+                            let new_x = (vertices_y[vertex] * sine
+                                + vertices_x[vertex] * cosine)
                                 >> 16;
-                            self.vertices_y[vertex] = (self.vertices_y[vertex] * cosine
-                                - self.vertices_x[vertex] * sine)
+                            vertices_y[vertex] = (vertices_y[vertex] * cosine
+                                - vertices_x[vertex] * sine)
                                 >> 16;
-                            self.vertices_x[vertex] = new_x;
+                            vertices_x[vertex] = new_x;
                         }
                         if rotation_x != 0 {
                             let sine = sine_table[rotation_x as usize];
                             let cosine = cosine_table[rotation_x as usize];
-                            let new_y = (self.vertices_y[vertex] * cosine
-                                - self.vertices_z[vertex] * sine)
+                            let new_y = (vertices_y[vertex] * cosine
+                                - vertices_z[vertex] * sine)
                                 >> 16;
-                            self.vertices_z[vertex] = (self.vertices_y[vertex] * sine
-                                + self.vertices_z[vertex] * cosine)
+                            vertices_z[vertex] = (vertices_y[vertex] * sine
+                                + vertices_z[vertex] * cosine)
                                 >> 16;
-                            self.vertices_y[vertex] = new_y;
+                            vertices_y[vertex] = new_y;
                         }
                         if rotation_y != 0 {
                             let sine = sine_table[rotation_y as usize];
                             let cosine = cosine_table[rotation_y as usize];
-                            let new_z = (self.vertices_z[vertex] * sine
-                                + self.vertices_x[vertex] * cosine)
+                            let new_z = (vertices_z[vertex] * sine
+                                + vertices_x[vertex] * cosine)
                                 >> 16;
-                            self.vertices_z[vertex] = (self.vertices_z[vertex] * cosine
-                                - self.vertices_x[vertex] * sine)
+                            vertices_z[vertex] = (vertices_z[vertex] * cosine
+                                - vertices_x[vertex] * sine)
                                 >> 16;
-                            self.vertices_x[vertex] = new_z;
+                            vertices_x[vertex] = new_z;
                         }
-                        self.vertices_x[vertex] += *vertex_modifier_x;
-                        self.vertices_y[vertex] += *vertex_modifier_y;
-                        self.vertices_z[vertex] += *vertex_modifier_z;
+                        vertices_x[vertex] += *vertex_modifier_x;
+                        vertices_y[vertex] += *vertex_modifier_y;
+                        vertices_z[vertex] += *vertex_modifier_z;
                     }
                 }
             }
             return;
         }
         if opcode == 3 {
+            let vertices_x = std::sync::Arc::make_mut(vertices_x);
+            let vertices_y = std::sync::Arc::make_mut(vertices_y);
+            let vertices_z = std::sync::Arc::make_mut(vertices_z);
             for &skin_id in skin_list {
                 if (skin_id as usize) < vertex_skin.len() {
                     for &vertex in &vertex_skin[skin_id as usize] {
                         let vertex = vertex as usize;
-                        self.vertices_x[vertex] -= *vertex_modifier_x;
-                        self.vertices_y[vertex] -= *vertex_modifier_y;
-                        self.vertices_z[vertex] -= *vertex_modifier_z;
-                        self.vertices_x[vertex] =
-                            (self.vertices_x[vertex] * vertex_transformation_x) / 128;
-                        self.vertices_y[vertex] =
-                            (self.vertices_y[vertex] * vertex_transformation_y) / 128;
-                        self.vertices_z[vertex] =
-                            (self.vertices_z[vertex] * vertex_transformation_z) / 128;
-                        self.vertices_x[vertex] += *vertex_modifier_x;
-                        self.vertices_y[vertex] += *vertex_modifier_y;
-                        self.vertices_z[vertex] += *vertex_modifier_z;
+                        vertices_x[vertex] -= *vertex_modifier_x;
+                        vertices_y[vertex] -= *vertex_modifier_y;
+                        vertices_z[vertex] -= *vertex_modifier_z;
+                        vertices_x[vertex] =
+                            (vertices_x[vertex] * vertex_transformation_x) / 128;
+                        vertices_y[vertex] =
+                            (vertices_y[vertex] * vertex_transformation_y) / 128;
+                        vertices_z[vertex] =
+                            (vertices_z[vertex] * vertex_transformation_z) / 128;
+                        vertices_x[vertex] += *vertex_modifier_x;
+                        vertices_y[vertex] += *vertex_modifier_y;
+                        vertices_z[vertex] += *vertex_modifier_z;
                     }
                 }
             }
@@ -2241,14 +2327,14 @@ impl Model {
         }
         if opcode == 5 {
             if let (Some(triangle_skin), Some(triangle_alpha)) =
-                (self.triangle_skin.as_ref(), self.triangle_alpha.as_mut())
+                (triangle_skin.as_ref(), triangle_alpha.as_mut())
             {
                 for &skin_id in skin_list {
                     if (skin_id as usize) < triangle_skin.len() {
                         for &triangle in &triangle_skin[skin_id as usize] {
                             let triangle = triangle as usize;
-                            triangle_alpha[triangle] = (triangle_alpha[triangle]
-                                + vertex_transformation_x * 8)
+                            let alpha = std::sync::Arc::make_mut(triangle_alpha);
+                            alpha[triangle] = (alpha[triangle] + vertex_transformation_x * 8)
                                 .clamp(0, 255);
                         }
                     }
@@ -2258,22 +2344,26 @@ impl Model {
     }
 
     pub fn rotate_90_degrees(&mut self) {
-        for vertex in 0..self.vertex_count as usize {
-            let vertex_x = self.vertices_x[vertex];
-            self.vertices_x[vertex] = self.vertices_z[vertex];
-            self.vertices_z[vertex] = -vertex_x;
+        let vertex_count = self.vertex_count as usize;
+        let vertices_x = own!(self.vertices_x);
+        let vertices_z = own!(self.vertices_z);
+        for vertex in 0..vertex_count {
+            let vertex_x = vertices_x[vertex];
+            vertices_x[vertex] = vertices_z[vertex];
+            vertices_z[vertex] = -vertex_x;
         }
     }
 
     pub fn rotate_x(&mut self, angle: i32) {
         let sine = sine_table()[angle as usize];
         let cosine = cosine_table()[angle as usize];
-        for vertex in 0..self.vertex_count as usize {
-            let new_vertex_y =
-                self.vertices_y[vertex] * cosine - self.vertices_z[vertex] * sine >> 16;
-            self.vertices_z[vertex] =
-                self.vertices_y[vertex] * sine + self.vertices_z[vertex] * cosine >> 16;
-            self.vertices_y[vertex] = new_vertex_y;
+        let vertex_count = self.vertex_count as usize;
+        let vertices_y = own!(self.vertices_y);
+        let vertices_z = own!(self.vertices_z);
+        for vertex in 0..vertex_count {
+            let new_vertex_y = vertices_y[vertex] * cosine - vertices_z[vertex] * sine >> 16;
+            vertices_z[vertex] = vertices_y[vertex] * sine + vertices_z[vertex] * cosine >> 16;
+            vertices_y[vertex] = new_vertex_y;
         }
     }
 
@@ -2361,8 +2451,8 @@ impl Model {
             model.triangle_alpha.clone()
         } else {
             Some(match &model.triangle_alpha {
-                None => vec![0; self.triangle_count as usize],
-                Some(source) => source[..self.triangle_count as usize].to_vec(),
+                None => std::sync::Arc::new(vec![0; self.triangle_count as usize]),
+                Some(source) => std::sync::Arc::new(source[..self.triangle_count as usize].to_vec()),
             })
         };
         self.triangle_draw_type = model.triangle_draw_type.clone();
@@ -2773,14 +2863,14 @@ mod model_decode_test {
 
         let mut model = Model {
             vertex_count: 3,
-            vertices_x: vec![-50, 50, 0],
-            vertices_y: vec![-50, -50, 50],
-            vertices_z: vec![0, 0, 0],
+            vertices_x: std::sync::Arc::new(vec![-50, 50, 0]),
+            vertices_y: std::sync::Arc::new(vec![-50, -50, 50]),
+            vertices_z: std::sync::Arc::new(vec![0, 0, 0]),
             triangle_count: 1,
-            triangle_x: vec![0],
-            triangle_y: vec![1],
-            triangle_z: vec![2],
-            triangle_colours: vec![0],
+            triangle_x: std::sync::Arc::new(vec![0]),
+            triangle_y: std::sync::Arc::new(vec![1]),
+            triangle_z: std::sync::Arc::new(vec![2]),
+            triangle_colours: std::sync::Arc::new(vec![0]),
             single_tile: true,
             ..Default::default()
         };
