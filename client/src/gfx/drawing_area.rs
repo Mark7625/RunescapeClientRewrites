@@ -3,7 +3,7 @@
 pub struct GpuVertex {
     pub pos: [f32; 2],
     pub depth: f32,
-    pub color: [f32; 4],
+    pub hsl: u32,
     pub uv: [f32; 2],
     pub texture_id: i32,
 }
@@ -393,5 +393,28 @@ impl DrawingArea {
             }
             pointer += self.width;
         }
+    }
+}
+
+#[cfg(test)]
+mod gpu_vertex_layout_test {
+    use super::GpuVertex;
+
+    #[test]
+    fn layout_matches_the_declared_vertex_attributes() {
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 28);
+        let vertex = GpuVertex {
+            pos: [0.0; 2],
+            depth: 0.0,
+            hsl: 0,
+            uv: [0.0; 2],
+            texture_id: 0,
+        };
+        let base = &vertex as *const _ as usize;
+        assert_eq!(&vertex.pos as *const _ as usize - base, 0);
+        assert_eq!(&vertex.depth as *const _ as usize - base, 8);
+        assert_eq!(&vertex.hsl as *const _ as usize - base, 12);
+        assert_eq!(&vertex.uv as *const _ as usize - base, 16);
+        assert_eq!(&vertex.texture_id as *const _ as usize - base, 24);
     }
 }

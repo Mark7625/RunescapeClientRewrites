@@ -2622,6 +2622,10 @@ impl GameScreen {
         self.scroll_hold_ticks = 0;
     }
 
+    pub fn palette_brightness(&self) -> f32 {
+        self.assets.rasterizer.palette_brightness
+    }
+
     pub fn viewport_triangles(&self) -> &[crate::gfx::GpuVertex] {
         &self.gpu_triangle_buffer
     }

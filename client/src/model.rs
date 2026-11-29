@@ -597,8 +597,7 @@ impl Model {
                 );
             }
             1 => {
-                let colour =
-                    rasterizer.hsl_to_rgb[self.triangle_hsl_a.as_ref().unwrap()[triangle] as usize];
+                let colour = self.triangle_hsl_a.as_ref().unwrap()[triangle];
                 rasterizer.draw_flat_triangle(
                     drawing_area,
                     scratch.vertex_screen_y[x],

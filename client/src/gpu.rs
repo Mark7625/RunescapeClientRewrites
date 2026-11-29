@@ -37,6 +37,8 @@ pub struct GpuPresenter {
     viewport_width: u32,
     viewport_height: u32,
     upload_scratch: Vec<u32>,
+    viewport_size_buffer: wgpu::Buffer,
+    palette_brightness: f32,
     texture_upload_scratch: Vec<u8>,
     pub backend: wgpu::Backend,
     pub backend_name: String,
@@ -276,8 +278,13 @@ impl GpuPresenter {
 
         let viewport_size_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("viewport_size"),
-            contents: bytemuck::cast_slice(&[viewport_width as f32, viewport_height as f32]),
-            usage: wgpu::BufferUsages::UNIFORM,
+            contents: bytemuck::cast_slice(&[
+                viewport_width as f32,
+                viewport_height as f32,
+                1.0f32,
+                0.0f32,
+            ]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
         let triangle_bind_group_layout =
@@ -363,18 +370,18 @@ impl GpuPresenter {
                             shader_location: 1,
                         },
                         wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x4,
+                            format: wgpu::VertexFormat::Uint32,
                             offset: 12,
                             shader_location: 2,
                         },
                         wgpu::VertexAttribute {
                             format: wgpu::VertexFormat::Float32x2,
-                            offset: 28,
+                            offset: 16,
                             shader_location: 3,
                         },
                         wgpu::VertexAttribute {
                             format: wgpu::VertexFormat::Sint32,
-                            offset: 36,
+                            offset: 24,
                             shader_location: 4,
                         },
                     ],
@@ -431,6 +438,8 @@ impl GpuPresenter {
             viewport_width,
             viewport_height,
             upload_scratch: vec![0u32; (width * height) as usize],
+            viewport_size_buffer,
+            palette_brightness: 1.0,
             texture_upload_scratch: Vec::new(),
             backend: adapter_info.backend,
             backend_name: format!("{:?}", adapter_info.backend),
@@ -558,6 +567,23 @@ impl GpuPresenter {
         self.overlay.set_visible(visible);
     }
 
+    pub fn set_palette_brightness(&mut self, brightness: f32) {
+        if (brightness - self.palette_brightness).abs() < f32::EPSILON {
+            return;
+        }
+        self.palette_brightness = brightness;
+        self.queue.write_buffer(
+            &self.viewport_size_buffer,
+            0,
+            bytemuck::cast_slice(&[
+                self.viewport_width as f32,
+                self.viewport_height as f32,
+                brightness,
+                0.0f32,
+            ]),
+        );
+    }
+
     pub fn set_vsync(&mut self, vsync: bool) {
         let present_mode = if vsync {
             wgpu::PresentMode::AutoVsync
@@ -649,8 +675,10 @@ impl GpuPresenter {
         pixels: &[i32],
         triangles: &[GpuVertex],
         textures: &[(usize, Vec<i32>, usize)],
+        palette_brightness: f32,
         stats: &OverlayStats,
     ) {
+        self.set_palette_brightness(palette_brightness);
         self.upload_textures(textures);
         self.upload_triangles(triangles);
         self.upload_frame_texture(pixels, true);

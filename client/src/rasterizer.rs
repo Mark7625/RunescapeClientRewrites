@@ -1,19 +1,8 @@
 use crate::cache::Archive;
 use crate::gfx::{DrawingArea, GpuVertex, IndexedImage};
 
-fn texture_intensity(z: i32) -> [f32; 4] {
-    let lum = (z & 0x7f) as f32 / 127.0;
-    let intensity = 0.625 + 0.375 * lum;
-    [intensity, intensity, intensity, 1.0]
-}
-
-fn packed_rgb_to_f32(colour: i32) -> [f32; 4] {
-    [
-        ((colour >> 16) & 0xff) as f32 / 255.0,
-        ((colour >> 8) & 0xff) as f32 / 255.0,
-        (colour & 0xff) as f32 / 255.0,
-        1.0,
-    ]
+fn texture_lightness(z: i32) -> u32 {
+    (z & 0x7f) as u32
 }
 
 fn vec3_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -67,7 +56,7 @@ fn push_gpu_triangle(
     x: [i32; 3],
     y: [i32; 3],
     depth: [f32; 3],
-    colour: [[f32; 4]; 3],
+    hsl: [u32; 3],
     uv: [[f32; 2]; 3],
     texture_id: i32,
 ) {
@@ -75,7 +64,7 @@ fn push_gpu_triangle(
         batch.push(GpuVertex {
             pos: [x[i] as f32, y[i] as f32],
             depth: depth[i],
-            color: colour[i],
+            hsl: hsl[i],
             uv: uv[i],
             texture_id,
         });
@@ -92,7 +81,9 @@ mod triangle_fill_test {
         let (width, height) = (16, 16);
         let mut drawing_area = DrawingArea::new(width, height);
         rasterizer.set_bounds(width, height);
-        let colour = 0x123456;
+        let hsl = 0x1234;
+        rasterizer.hsl_to_rgb[hsl as usize] = 0x123456;
+        let colour = rasterizer.hsl_to_rgb[hsl as usize];
 
         rasterizer.draw_flat_triangle(
             &mut drawing_area,
@@ -102,7 +93,7 @@ mod triangle_fill_test {
             0,
             width,
             width,
-            colour,
+            hsl,
             [0.0; 3],
         );
         rasterizer.draw_flat_triangle(
@@ -113,7 +104,7 @@ mod triangle_fill_test {
             0,
             width,
             0,
-            colour,
+            hsl,
             [0.0; 3],
         );
 
@@ -221,6 +212,7 @@ pub struct Rasterizer {
     pub texture_images: Vec<Option<IndexedImage>>,
     texture_palettes: Vec<Option<Vec<i32>>>,
     pub hsl_to_rgb: Vec<i32>,
+    pub palette_brightness: f32,
     texel_array_pool: Option<Vec<Vec<i32>>>,
     texel_cache: Vec<Option<Vec<i32>>>,
     pub line_offsets: Vec<i32>,
@@ -271,6 +263,7 @@ impl Rasterizer {
             texture_images,
             texture_palettes: vec![None; 50],
             hsl_to_rgb: vec![0; 0x10000],
+            palette_brightness: 1.0,
             texel_array_pool: None,
             texel_cache,
             line_offsets: Vec::new(),
@@ -341,6 +334,7 @@ impl Rasterizer {
 
     pub fn calculate_palette(&mut self, mut brightness: f64) {
         brightness += crate::rand_util::rand_f64() * 0.03 - 0.015;
+        self.palette_brightness = brightness as f32;
         let mut hsl = 0usize;
         for k in 0..512 {
             let d1 = (k / 8) as f64 / 64.0 + 0.0078125;
@@ -500,22 +494,23 @@ impl Rasterizer {
         mut x_a: i32,
         mut x_b: i32,
         mut x_c: i32,
-        colour: i32,
+        hsl: i32,
         gpu_depth: [f32; 3],
     ) {
         if let Some(batch) = drawing_area.gpu_triangles.as_mut() {
-            let rgba = packed_rgb_to_f32(colour);
+            let packed = hsl as u32;
             push_gpu_triangle(
                 batch,
                 [x_a, x_b, x_c],
                 [y_a, y_b, y_c],
                 gpu_depth,
-                [rgba, rgba, rgba],
+                [packed, packed, packed],
                 [[0.0, 0.0]; 3],
                 -1,
             );
             return;
         }
+        let colour = self.hsl_to_rgb[hsl as usize];
         let mut slope_ab = 0;
         if y_b != y_a {
             slope_ab = ((x_b - x_a) << 16) / (y_b - y_a);
@@ -1052,9 +1047,9 @@ impl Rasterizer {
                     gpu_face[2][2] as f32,
                 ],
                 [
-                    texture_intensity(z_a),
-                    texture_intensity(z_b),
-                    texture_intensity(z_c),
+                    texture_lightness(z_a),
+                    texture_lightness(z_b),
+                    texture_lightness(z_c),
                 ],
                 uv,
                 texture_id as i32,
@@ -2318,11 +2313,7 @@ impl Rasterizer {
                 [x_a, x_b, x_c],
                 [y_a, y_b, y_c],
                 gpu_depth,
-                [
-                    packed_rgb_to_f32(self.hsl_to_rgb[z_a as usize]),
-                    packed_rgb_to_f32(self.hsl_to_rgb[z_b as usize]),
-                    packed_rgb_to_f32(self.hsl_to_rgb[z_c as usize]),
-                ],
+                [z_a as u32, z_b as u32, z_c as u32],
                 [[0.0, 0.0]; 3],
                 -1,
             );
@@ -3017,5 +3008,80 @@ impl Rasterizer {
                 + (((existing & 0xff00) * k2 >> 8) & 0xff00);
             pointer += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod gpu_palette_test {
+    use super::*;
+
+    fn shader_hsl_to_rgb(packed: u32, brightness: f32) -> [f32; 3] {
+        let hue = ((packed >> 10) & 63) as f32 / 64.0 + 0.0078125;
+        let sat = ((packed >> 7) & 7) as f32 / 8.0 + 0.0625;
+        let lum = (packed & 127) as f32 / 128.0;
+
+        let high = if lum < 0.5 {
+            lum * (1.0 + sat)
+        } else {
+            lum + sat - lum * sat
+        };
+        let low = 2.0 * lum - high;
+
+        let mut hue_r = hue + 0.3333333333333333;
+        if hue_r > 1.0 {
+            hue_r -= 1.0;
+        }
+        let mut hue_b = hue - 0.3333333333333333;
+        if hue_b < 0.0 {
+            hue_b += 1.0;
+        }
+
+        let mut rgb = [lum, lum, lum];
+        for (i, h) in [hue_r, hue, hue_b].into_iter().enumerate() {
+            rgb[i] = if 6.0 * h < 1.0 {
+                low + (high - low) * 6.0 * h
+            } else if 2.0 * h < 1.0 {
+                high
+            } else if 3.0 * h < 2.0 {
+                low + (high - low) * (0.6666666666666666 - h) * 6.0
+            } else {
+                low
+            };
+        }
+
+        for channel in rgb.iter_mut() {
+            let quantised = (*channel * 256.0).floor() / 256.0;
+            let adjusted = quantised.powf(brightness);
+            *channel = (adjusted * 256.0).floor() / 255.0;
+        }
+        rgb
+    }
+
+    #[test]
+    fn shader_palette_matches_the_cpu_palette() {
+        let mut rasterizer = Rasterizer::new(false);
+        rasterizer.calculate_palette(0.8);
+        let brightness = rasterizer.palette_brightness;
+
+        let mut worst = 0.0f32;
+        for hsl in 0..0x10000usize {
+            let cpu = rasterizer.hsl_to_rgb[hsl];
+            if cpu == 1 {
+                continue;
+            }
+            let expected = [
+                ((cpu >> 16) & 0xff) as f32 / 255.0,
+                ((cpu >> 8) & 0xff) as f32 / 255.0,
+                (cpu & 0xff) as f32 / 255.0,
+            ];
+            let actual = shader_hsl_to_rgb(hsl as u32, brightness);
+            for channel in 0..3 {
+                worst = worst.max((expected[channel] - actual[channel]).abs());
+            }
+        }
+        assert!(
+            worst <= 1.0 / 255.0 + 1e-6,
+            "shader palette diverges from the cpu palette by {worst} (more than one 8-bit step)"
+        );
     }
 }

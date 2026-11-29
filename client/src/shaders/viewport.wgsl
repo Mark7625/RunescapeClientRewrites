@@ -1,7 +1,7 @@
 struct VertexIn {
     @location(0) pos: vec2<f32>,
     @location(1) depth: f32,
-    @location(2) color: vec4<f32>,
+    @location(2) hsl: u32,
     @location(3) uv: vec2<f32>,
     @location(4) texture_id: i32,
 }
@@ -16,9 +16,55 @@ struct VertexOut {
 struct Viewport {
     width: f32,
     height: f32,
+    brightness: f32,
+    _pad: f32,
 }
 
 @group(0) @binding(0) var<uniform> viewport: Viewport;
+
+fn hsl_to_rgb(packed: u32, brightness: f32) -> vec3<f32> {
+    let hue = f32((packed >> 10u) & 63u) / 64.0 + 0.0078125;
+    let sat = f32((packed >> 7u) & 7u) / 8.0 + 0.0625;
+    let lum = f32(packed & 127u) / 128.0;
+
+    var high: f32;
+    if (lum < 0.5) {
+        high = lum * (1.0 + sat);
+    } else {
+        high = lum + sat - lum * sat;
+    }
+    let low = 2.0 * lum - high;
+
+    var hue_r = hue + 0.3333333333333333;
+    if (hue_r > 1.0) {
+        hue_r = hue_r - 1.0;
+    }
+    var hue_b = hue - 0.3333333333333333;
+    if (hue_b < 0.0) {
+        hue_b = hue_b + 1.0;
+    }
+
+    var rgb = vec3<f32>(lum, lum, lum);
+    let channels = array<f32, 3>(hue_r, hue, hue_b);
+    for (var i = 0; i < 3; i = i + 1) {
+        let h = channels[i];
+        var value: f32;
+        if (6.0 * h < 1.0) {
+            value = low + (high - low) * 6.0 * h;
+        } else if (2.0 * h < 1.0) {
+            value = high;
+        } else if (3.0 * h < 2.0) {
+            value = low + (high - low) * (0.6666666666666666 - h) * 6.0;
+        } else {
+            value = low;
+        }
+        rgb[i] = value;
+    }
+
+    let quantised = floor(rgb * 256.0) / 256.0;
+    let adjusted = pow(quantised, vec3<f32>(brightness, brightness, brightness));
+    return floor(adjusted * 256.0) / 255.0;
+}
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
@@ -26,7 +72,12 @@ fn vs_main(in: VertexIn) -> VertexOut {
     let ndc_x = (in.pos.x / viewport.width) * 2.0 - 1.0;
     let ndc_y = 1.0 - (in.pos.y / viewport.height) * 2.0;
     out.position = vec4<f32>(ndc_x * in.depth, ndc_y * in.depth, 0.0, in.depth);
-    out.color = in.color;
+    if (in.texture_id < 0) {
+        out.color = vec4<f32>(hsl_to_rgb(in.hsl, viewport.brightness), 1.0);
+    } else {
+        let intensity = 0.625 + 0.375 * f32(in.hsl & 127u) / 127.0;
+        out.color = vec4<f32>(intensity, intensity, intensity, 1.0);
+    }
     out.uv = in.uv;
     out.texture_id = in.texture_id;
     return out;
