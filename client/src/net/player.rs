@@ -44,7 +44,7 @@ pub struct Player {
     pub(crate) an_int_1713: i32,
     // Boxed - an inline Model would make every Option<Player> slot in World::players this
     // large even for the vast majority that are empty.
-    pub player_model: Option<Box<Model>>,
+    pub player_model: Option<std::sync::Arc<Model>>,
 }
 
 impl Deref for Player {
@@ -520,6 +520,7 @@ impl Player {
                 );
                 let turn_direction = self.turn_direction;
                 if let Some(model) = &mut self.player_model {
+                    let model = std::sync::Arc::make_mut(model);
                     model.translate(translation.0, translation.1, translation.2);
                     match turn_direction {
                         512 => {
@@ -535,7 +536,7 @@ impl Player {
                         _ => {}
                     }
                     appearance_model =
-                        Model::new_combined(&[Some(appearance_model), Some((**model).clone())]);
+                        Model::new_combined(&[Some(appearance_model), Some((*model).clone())]);
                     match turn_direction {
                         512 => model.rotate_90_degrees(),
                         1024 => {

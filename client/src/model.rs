@@ -3154,7 +3154,7 @@ pub struct VertexNormal {
 pub enum AnimableKind {
     // Boxed - an inline Model/GameObject would make every Option<Animable> slot (most tiles
     // have none) as large as the biggest variant, ballooning the scene's tile array.
-    Model(Box<Model>),
+    Model(std::sync::Arc<Model>),
     GameObject(Box<crate::game_object::GameObject>),
 }
 
@@ -3166,11 +3166,11 @@ pub struct Animable {
 }
 
 impl Animable {
-    pub fn from_model(model: Model) -> Self {
+    pub fn from_model(model: std::sync::Arc<Model>) -> Self {
         Animable {
             vertex_normals: Vec::new(),
             model_height: model.model_height,
-            kind: AnimableKind::Model(Box::new(model)),
+            kind: AnimableKind::Model(model),
         }
     }
 
@@ -3192,7 +3192,7 @@ impl Animable {
 
     pub fn as_static_model_mut(&mut self) -> Option<&mut Model> {
         match &mut self.kind {
-            AnimableKind::Model(m) => Some(m),
+            AnimableKind::Model(m) => Some(std::sync::Arc::make_mut(m)),
             AnimableKind::GameObject(_) => None,
         }
     }

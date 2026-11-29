@@ -1186,7 +1186,9 @@ impl Region {
                 } else {
                     (object_definition.size_x, object_definition.size_y)
                 };
-                let model = renderable.as_static_model().cloned();
+                let shadow_diagonal = renderable
+                    .as_static_model()
+                    .map(|m| m.diagonal_2d_above_origin);
                 let placed = world_controller.add_entity_b(
                     x,
                     y,
@@ -1200,22 +1202,24 @@ impl Region {
                     config,
                 );
                 if placed && object_definition.casts_shadow {
-                    let model = model.or_else(|| {
-                        object_definition.get_model_at(
-                            game_object_defs,
-                            10,
-                            face,
-                            vertex_height_sw,
-                            vertex_height_se,
-                            vertex_height_ne,
-                            vertex_height_nw,
-                            -1,
-                        )
+                    let shadow_diagonal = shadow_diagonal.or_else(|| {
+                        object_definition
+                            .get_model_at(
+                                game_object_defs,
+                                10,
+                                face,
+                                vertex_height_sw,
+                                vertex_height_se,
+                                vertex_height_ne,
+                                vertex_height_nw,
+                                -1,
+                            )
+                            .map(|m| m.diagonal_2d_above_origin)
                     });
-                    if let Some(model) = model {
+                    if let Some(shadow_diagonal) = shadow_diagonal {
                         for dx in 0..=size_x {
                             for dy in 0..=size_y {
-                                let intensity = (model.diagonal_2d_above_origin / 4).min(30);
+                                let intensity = (shadow_diagonal / 4).min(30);
                                 let cell = &mut self.tile_shadow_intensity[plane as usize]
                                     [(x + dx) as usize][(y + dy) as usize];
                                 if intensity > *cell {

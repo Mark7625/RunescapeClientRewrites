@@ -631,7 +631,7 @@ impl GameScreen {
             };
             player.modified_appearance_start_time = p.start_delay + world.tick;
             player.modified_appearance_end_time = p.duration + world.tick;
-            player.player_model = Some(Box::new(model));
+            player.player_model = Some(model);
             player.an_int_1711 = an_int_1711;
             player.an_int_1713 = an_int_1713;
             player.draw_height = draw_height;
@@ -1584,7 +1584,7 @@ impl GameScreen {
                 let renderable = player
                     .player_model
                     .clone()
-                    .map(|model| Animable::from_model(*model));
+                    .map(Animable::from_model);
                 let (local_x, local_y, world_x, world_y, rotation, tile_width, tile_height) = (
                     player.local_x,
                     player.local_y,
@@ -1636,7 +1636,7 @@ impl GameScreen {
                     &self.mru_nodes,
                     self.tick,
                 )
-                .map(Animable::from_model);
+                .map(|m| Animable::from_model(std::sync::Arc::new(m)));
             let (world_x, world_y, rotation, dynamic) =
                 (player.x, player.y, player.current_rotation, player.dynamic);
             self.assets.world_controller.add_entity(
@@ -1704,7 +1704,7 @@ impl GameScreen {
                     &self.assets.var_bits,
                     &world.interface_settings,
                 )
-                .map(Animable::from_model);
+                .map(|m| Animable::from_model(std::sync::Arc::new(m)));
             let (world_x, world_y, rotation, boundary_dimension, dynamic) = (
                 npc.x,
                 npc.y,
@@ -2054,7 +2054,7 @@ impl GameScreen {
                 y: 0,
             }
             .get_rotated_model(index)
-            .map(Animable::from_model)
+            .map(|m| Animable::from_model(std::sync::Arc::new(m)))
         };
         let first_animable = make_animable(first.0, first.1);
         let second_animable = second
@@ -2144,7 +2144,7 @@ impl GameScreen {
                     &self.assets.spot_animations,
                     &self.assets.animation_sequences,
                 )
-                .map(Animable::from_model);
+                .map(|m| Animable::from_model(std::sync::Arc::new(m)));
             self.assets.world_controller.add_entity(
                 plane,
                 projectile.current_x as i32,
@@ -2186,7 +2186,7 @@ impl GameScreen {
                     &self.assets.spot_animations,
                     &self.assets.animation_sequences,
                 )
-                .map(Animable::from_model);
+                .map(|m| Animable::from_model(std::sync::Arc::new(m)));
             self.assets.world_controller.add_entity(
                 graphic.z,
                 graphic.x,

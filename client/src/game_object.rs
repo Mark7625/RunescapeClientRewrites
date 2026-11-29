@@ -137,7 +137,7 @@ impl GameObject {
         animation_id: i32,
         var_bits: &[crate::definition::VarBit],
         interface_settings: &[i32],
-    ) -> Option<Model> {
+    ) -> Option<std::sync::Arc<Model>> {
         let definition = if self.child_ids.is_some() {
             self.get_child_definition(index, var_bits, interface_settings)?
         } else {

@@ -12,7 +12,7 @@ pub struct GameObjectDefinitionIndex {
     pub stream_offsets: Vec<i32>,
     pub low_memory: bool,
     // Java's animatedModelCache/modelCache are static (shared); they live on the index instead.
-    pub animated_model_cache: RefCell<Cache<Model>>,
+    pub animated_model_cache: RefCell<Cache<std::sync::Arc<Model>>>,
     pub model_cache: RefCell<Cache<Model>>,
 }
 
@@ -34,7 +34,7 @@ impl GameObjectDefinitionIndex {
             stream,
             stream_offsets,
             low_memory,
-            animated_model_cache: RefCell::new(Cache::new(30)),
+            animated_model_cache: RefCell::new(Cache::new(512)),
             model_cache: RefCell::new(Cache::new(500)),
         }
     }
@@ -317,7 +317,7 @@ impl GameObjectDefinition {
         model_type: i32,
         animation_id: i32,
         face: i32,
-    ) -> Option<Model> {
+    ) -> Option<std::sync::Arc<Model>> {
         let hash: i64;
         let mut sub_model: Option<Model>;
 
@@ -328,7 +328,7 @@ impl GameObjectDefinition {
                 + face as i64
                 + (((animation_id + 1) as i64) << 32);
             if let Some(cached) = index.animated_model_cache.borrow_mut().get(hash) {
-                return Some(cached.clone());
+                return Some(std::sync::Arc::clone(cached));
             }
             let mut model_id = self.model_ids.as_ref()?[model_type_index];
             let mirror = self.rotated ^ (face > 3);
@@ -356,7 +356,7 @@ impl GameObjectDefinition {
             }
             hash = ((self.id as i64) << 6) + face as i64 + (((animation_id + 1) as i64) << 32);
             if let Some(cached) = index.animated_model_cache.borrow_mut().get(hash) {
-                return Some(cached.clone());
+                return Some(std::sync::Arc::clone(cached));
             }
             let model_ids = self.model_ids.as_ref()?;
             let mirror = self.rotated ^ (face > 3);
@@ -441,11 +441,12 @@ impl GameObjectDefinition {
         if self.solid_raw == 1 {
             animated_model.an_int_1654 = animated_model.model_height;
         }
+        let shared = std::sync::Arc::new(animated_model);
         index
             .animated_model_cache
             .borrow_mut()
-            .put(hash, animated_model.clone());
-        Some(animated_model)
+            .put(hash, std::sync::Arc::clone(&shared));
+        Some(shared)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -459,11 +460,12 @@ impl GameObjectDefinition {
         height_top_right: i32,
         height_top_left: i32,
         animation_id: i32,
-    ) -> Option<Model> {
-        let mut model = self.get_animated_model(index, model_type, animation_id, face)?;
-        if self.adjust_to_terrain || self.delay_shading {
-            model = Model::new_adjusted(self.adjust_to_terrain, self.delay_shading, &model);
+    ) -> Option<std::sync::Arc<Model>> {
+        let shared = self.get_animated_model(index, model_type, animation_id, face)?;
+        if !self.adjust_to_terrain && !self.delay_shading {
+            return Some(shared);
         }
+        let mut model = Model::new_adjusted(self.adjust_to_terrain, self.delay_shading, &shared);
         if self.adjust_to_terrain {
             let average_height =
                 (height_bottom_left + height_bottom_right + height_top_right + height_top_left) / 4;
@@ -484,7 +486,7 @@ impl GameObjectDefinition {
             }
             model.normalise();
         }
-        Some(model)
+        Some(std::sync::Arc::new(model))
     }
 
     pub fn get_child_definition(
