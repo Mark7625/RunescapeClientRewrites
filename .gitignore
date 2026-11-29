@@ -1,9 +1,8 @@
 /.idea
-/reference-java/build
-/client/target
-/client/cache
-/client/game_screen_test.png
-/client/gpu_scene_test.png
 /bridge/target
+/client/cache
 /client/target
-/web/node_modules
+/reference-java/build
+/server/.gradle
+/server/build
+/web
