@@ -2207,6 +2207,11 @@ impl GameScreen {
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
+    pub fn gpu_triangles(&self) -> &[crate::gfx::GpuVertex] {
+        &self.gpu_triangle_buffer
+    }
+
     pub fn draw(
         &mut self,
         screen: &mut DrawingArea,

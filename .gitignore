@@ -2,3 +2,5 @@
 /reference-java/build
 /client/target
 /client/cache
+/client/game_screen_test.png
+/client/gpu_scene_test.png

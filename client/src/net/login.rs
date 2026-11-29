@@ -372,6 +372,40 @@ mod login_integration_test {
                         1.0,
                     );
                 }
+                {
+                    let mut world = session.world.lock().unwrap();
+                    game_screen.draw(
+                        &mut screen,
+                        &mut world,
+                        false,
+                        false,
+                        false,
+                        false,
+                        0,
+                        0,
+                        session.rights,
+                        50,
+                        &session,
+                        true,
+                        0.0,
+                    );
+                    drop(world);
+                    let triangles = game_screen.gpu_triangles().to_vec();
+                    match crate::gpu::debug_render_scene(&triangles, 512, 334, 0.8) {
+                        Some(rgba) => {
+                            image::save_buffer(
+                                "gpu_scene_test.png",
+                                &rgba,
+                                512,
+                                334,
+                                image::ColorType::Rgba8,
+                            )
+                            .unwrap();
+                            println!("wrote gpu_scene_test.png from {} vertices", triangles.len());
+                        }
+                        None => println!("no gpu adapter available, skipped gpu_scene_test.png"),
+                    }
+                }
                 let placed = game_screen
                     .assets
                     .world_controller
