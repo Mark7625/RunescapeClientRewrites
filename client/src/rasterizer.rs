@@ -53,17 +53,14 @@ fn project_textured_uv(anchor: [[f64; 3]; 3], face: [[f64; 3]; 3]) -> [[f32; 2];
 #[allow(clippy::too_many_arguments)]
 fn push_gpu_triangle(
     batch: &mut Vec<GpuVertex>,
-    x: [i32; 3],
-    y: [i32; 3],
-    depth: [f32; 3],
+    world: [[f32; 3]; 3],
     hsl: [u32; 3],
     uv: [[f32; 2]; 3],
     texture_id: i32,
 ) {
     for i in 0..3 {
         batch.push(GpuVertex {
-            pos: [x[i] as f32, y[i] as f32],
-            depth: depth[i],
+            world: world[i],
             hsl: hsl[i],
             uv: uv[i],
             texture_id,
@@ -94,7 +91,7 @@ mod triangle_fill_test {
             width,
             width,
             hsl,
-            [0.0; 3],
+            [[0.0; 3]; 3],
         );
         rasterizer.draw_flat_triangle(
             &mut drawing_area,
@@ -105,7 +102,7 @@ mod triangle_fill_test {
             width,
             0,
             hsl,
-            [0.0; 3],
+            [[0.0; 3]; 3],
         );
 
         for (i, &pixel) in drawing_area.pixels.iter().enumerate() {
@@ -186,6 +183,7 @@ mod triangle_fill_test {
             65536,
             65536,
             texture_id,
+            [[0.0; 3]; 3],
             [[0.0; 3]; 3],
         );
 
@@ -495,15 +493,13 @@ impl Rasterizer {
         mut x_b: i32,
         mut x_c: i32,
         hsl: i32,
-        gpu_depth: [f32; 3],
+        gpu_world: [[f32; 3]; 3],
     ) {
         if let Some(batch) = drawing_area.gpu_triangles.as_mut() {
             let packed = hsl as u32;
             push_gpu_triangle(
                 batch,
-                [x_a, x_b, x_c],
-                [y_a, y_b, y_c],
-                gpu_depth,
+                gpu_world,
                 [packed, packed, packed],
                 [[0.0, 0.0]; 3],
                 -1,
@@ -1025,6 +1021,7 @@ impl Rasterizer {
         mut j4: i32,
         texture_id: usize,
         gpu_face: [[f64; 3]; 3],
+        gpu_world: [[f32; 3]; 3],
     ) {
         // Rust-only guard: a texture that failed to load has no texels, so skip instead of crashing.
         let Some(texture) = self.texel_cache[texture_id].as_ref() else {
@@ -1039,13 +1036,7 @@ impl Rasterizer {
             let uv = project_textured_uv(anchor, gpu_face);
             push_gpu_triangle(
                 batch,
-                [x_a, x_b, x_c],
-                [y_a, y_b, y_c],
-                [
-                    gpu_face[0][2] as f32,
-                    gpu_face[1][2] as f32,
-                    gpu_face[2][2] as f32,
-                ],
+                gpu_world,
                 [
                     texture_lightness(z_a),
                     texture_lightness(z_b),
@@ -2305,14 +2296,12 @@ impl Rasterizer {
         mut z_a: i32,
         mut z_b: i32,
         mut z_c: i32,
-        gpu_depth: [f32; 3],
+        gpu_world: [[f32; 3]; 3],
     ) {
         if let Some(batch) = drawing_area.gpu_triangles.as_mut() {
             push_gpu_triangle(
                 batch,
-                [x_a, x_b, x_c],
-                [y_a, y_b, y_c],
-                gpu_depth,
+                gpu_world,
                 [z_a as u32, z_b as u32, z_c as u32],
                 [[0.0, 0.0]; 3],
                 -1,

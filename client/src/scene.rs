@@ -2403,6 +2403,19 @@ impl WorldController {
         let mut z_d = vertex_heights[tile_z as usize][tile_x as usize][(tile_y + 1) as usize]
             - self.camera_pos_z;
 
+        let origin = crate::gpu::camera_origin();
+        let world = |x: i32, height: i32, y: i32| -> [f32; 3] {
+            [
+                x as f32 + origin[0],
+                height as f32 + origin[1],
+                y as f32 + origin[2],
+            ]
+        };
+        let world_a = world(x_a, z_a, y_a);
+        let world_b = world(x_b, z_b, y_b);
+        let world_c = world(x_c, z_d, y_c);
+        let world_d = world(x_d, z_c, y_d);
+
         let mut temp = (y_a * sin_x + x_a * cosine_x) >> 16;
         y_a = (y_a * cosine_x - x_a * sin_x) >> 16;
         x_a = temp;
@@ -2450,13 +2463,13 @@ impl WorldController {
         let screen_y_c = rasterizer.centre_y + ((z_d << 9) / y_c);
         rasterizer.alpha = 0;
 
-        let gpu_depth_dcb = [y_d as f32, y_c as f32, y_b as f32];
+        let gpu_world_dcb = [world_d, world_c, world_b];
         let gpu_face_dcb = [
             [x_d as f64, z_c as f64, y_d as f64],
             [x_c as f64, z_d as f64, y_c as f64],
             [x_b as f64, z_b as f64, y_b as f64],
         ];
-        let gpu_depth_abc = [y_a as f32, y_b as f32, y_c as f32];
+        let gpu_world_abc = [world_a, world_b, world_c];
         let gpu_face_abc = [
             [x_a as f64, z_a as f64, y_a as f64],
             [x_b as f64, z_b as f64, y_b as f64],
@@ -2501,7 +2514,7 @@ impl WorldController {
                         plain_tile.colour_d,
                         plain_tile.colour_c,
                         plain_tile.colour_b,
-                        gpu_depth_dcb,
+                        gpu_world_dcb,
                     );
                 }
             } else if !rasterizer.low_memory {
@@ -2534,6 +2547,7 @@ impl WorldController {
                     tex_y_c,
                     plain_tile.texture as usize,
                     gpu_face_dcb,
+                    gpu_world_dcb,
                 );
             } else {
                 let rgb = TEXTURE_RGB[plain_tile.texture as usize];
@@ -2548,7 +2562,7 @@ impl WorldController {
                     mix_colours(rgb, plain_tile.colour_d),
                     mix_colours(rgb, plain_tile.colour_c),
                     mix_colours(rgb, plain_tile.colour_b),
-                    gpu_depth_dcb,
+                    gpu_world_dcb,
                 );
             }
         }
@@ -2590,7 +2604,7 @@ impl WorldController {
                         plain_tile.colour_a,
                         plain_tile.colour_b,
                         plain_tile.colour_c,
-                        gpu_depth_abc,
+                        gpu_world_abc,
                     );
                 }
             } else if !rasterizer.low_memory {
@@ -2617,6 +2631,7 @@ impl WorldController {
                     y_c,
                     plain_tile.texture as usize,
                     gpu_face_abc,
+                    gpu_world_abc,
                 );
             } else {
                 let rgb = TEXTURE_RGB[plain_tile.texture as usize];
@@ -2631,7 +2646,7 @@ impl WorldController {
                     mix_colours(rgb, plain_tile.colour_a),
                     mix_colours(rgb, plain_tile.colour_b),
                     mix_colours(rgb, plain_tile.colour_c),
-                    gpu_depth_abc,
+                    gpu_world_abc,
                 );
             }
         }
@@ -2657,10 +2672,16 @@ impl WorldController {
         let mut viewspace_x_all = [0i32; MAX_TILE_VERTICES];
         let mut viewspace_y_all = [0i32; MAX_TILE_VERTICES];
         let mut viewspace_z_all = [0i32; MAX_TILE_VERTICES];
+        let mut world_all = [[0.0f32; 3]; MAX_TILE_VERTICES];
         if vertex_count > MAX_TILE_VERTICES {
             return;
         }
         for triangle in 0..vertex_count {
+            world_all[triangle] = [
+                shaped_tile.vertex_x[triangle] as f32,
+                shaped_tile.vertex_y[triangle] as f32,
+                shaped_tile.vertex_z[triangle] as f32,
+            ];
             let mut viewspace_x = shaped_tile.vertex_x[triangle] - self.camera_pos_x;
             let mut viewspace_y = shaped_tile.vertex_y[triangle] - self.camera_pos_z;
             let mut viewspace_z = shaped_tile.vertex_z[triangle] - self.camera_pos_y;
@@ -2722,11 +2743,7 @@ impl WorldController {
                     .as_ref()
                     .map(|t| t[triangle])
                     .unwrap_or(-1);
-                let gpu_depth = [
-                    viewspace_z_all[a] as f32,
-                    viewspace_z_all[b] as f32,
-                    viewspace_z_all[c] as f32,
-                ];
+                let gpu_world = [world_all[a], world_all[b], world_all[c]];
                 if texture == -1 {
                     if shaped_tile.triangle_hsl_a[triangle] != 0xbc614e {
                         rasterizer.draw_shaded_triangle(
@@ -2740,7 +2757,7 @@ impl WorldController {
                             shaped_tile.triangle_hsl_a[triangle],
                             shaped_tile.triangle_hsl_b[triangle],
                             shaped_tile.triangle_hsl_c[triangle],
-                            gpu_depth,
+                            gpu_world,
                         );
                     }
                 } else if !rasterizer.low_memory {
@@ -2785,6 +2802,7 @@ impl WorldController {
                         viewspace_z_all[vc],
                         texture as usize,
                         gpu_face,
+                        gpu_world,
                     );
                 } else {
                     let rgb = TEXTURE_RGB[texture as usize];
@@ -2799,7 +2817,7 @@ impl WorldController {
                         mix_colours(rgb, shaped_tile.triangle_hsl_a[triangle]),
                         mix_colours(rgb, shaped_tile.triangle_hsl_b[triangle]),
                         mix_colours(rgb, shaped_tile.triangle_hsl_c[triangle]),
-                        gpu_depth,
+                        gpu_world,
                     );
                 }
             }
@@ -3453,6 +3471,17 @@ impl WorldController {
         self.camera_pos_x = camera_pos_x;
         self.camera_pos_z = camera_pos_z;
         self.camera_pos_y = camera_pos_y;
+        crate::gpu::set_camera_view(crate::gpu::CameraView {
+            origin: [
+                camera_pos_x as f32,
+                camera_pos_z as f32,
+                camera_pos_y as f32,
+            ],
+            yaw_sin: self.curve_sine_x as f32 / 65536.0,
+            yaw_cos: self.curve_cosine_x as f32 / 65536.0,
+            pitch_sin: self.curve_sine_y as f32 / 65536.0,
+            pitch_cos: self.curve_cosine_y as f32 / 65536.0,
+        });
         self.camera_position_tile_x = camera_pos_x / 128;
         self.camera_position_tile_y = camera_pos_y / 128;
         self.plane = plane;

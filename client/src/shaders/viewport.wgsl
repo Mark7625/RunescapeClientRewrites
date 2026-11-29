@@ -1,6 +1,5 @@
 struct VertexIn {
-    @location(0) pos: vec2<f32>,
-    @location(1) depth: f32,
+    @location(0) world: vec3<f32>,
     @location(2) hsl: u32,
     @location(3) uv: vec2<f32>,
     @location(4) texture_id: i32,
@@ -14,10 +13,9 @@ struct VertexOut {
 }
 
 struct Viewport {
-    width: f32,
-    height: f32,
+    world_proj: mat4x4<f32>,
     brightness: f32,
-    _pad: f32,
+    _pad: vec3<f32>,
 }
 
 @group(0) @binding(0) var<uniform> viewport: Viewport;
@@ -69,9 +67,7 @@ fn hsl_to_rgb(packed: u32, brightness: f32) -> vec3<f32> {
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
     var out: VertexOut;
-    let ndc_x = (in.pos.x / viewport.width) * 2.0 - 1.0;
-    let ndc_y = 1.0 - (in.pos.y / viewport.height) * 2.0;
-    out.position = vec4<f32>(ndc_x * in.depth, ndc_y * in.depth, 0.0, in.depth);
+    out.position = viewport.world_proj * vec4<f32>(in.world, 1.0);
     if (in.texture_id < 0) {
         out.color = vec4<f32>(hsl_to_rgb(in.hsl, viewport.brightness), 1.0);
     } else {

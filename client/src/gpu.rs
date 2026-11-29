@@ -80,6 +80,181 @@ fn quad_bind_group(
     })
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CameraView {
+    pub origin: [f32; 3],
+    pub yaw_sin: f32,
+    pub yaw_cos: f32,
+    pub pitch_sin: f32,
+    pub pitch_cos: f32,
+}
+
+thread_local! {
+    static CAMERA_VIEW: std::cell::Cell<CameraView> = const {
+        std::cell::Cell::new(CameraView {
+            origin: [0.0; 3],
+            yaw_sin: 0.0,
+            yaw_cos: 1.0,
+            pitch_sin: 0.0,
+            pitch_cos: 1.0,
+        })
+    };
+}
+
+pub(crate) fn set_camera_view(view: CameraView) {
+    CAMERA_VIEW.with(|c| c.set(view));
+}
+
+pub(crate) fn camera_view() -> CameraView {
+    CAMERA_VIEW.with(|c| c.get())
+}
+
+pub(crate) fn camera_origin() -> [f32; 3] {
+    CAMERA_VIEW.with(|c| c.get().origin)
+}
+
+pub(crate) fn world_projection(view: CameraView, width: f32, height: f32, far: f32) -> [f32; 16] {
+    let (xs, xc) = (view.yaw_sin, view.yaw_cos);
+    let (ys, yc) = (view.pitch_sin, view.pitch_cos);
+
+    let r0 = [xc, 0.0, xs];
+    let r1 = [xs * ys, yc, -xc * ys];
+    let r2 = [-xs * yc, ys, xc * yc];
+
+    let sx = 1024.0 / width;
+    let sy = 1024.0 / height;
+    let near = 50.0f32;
+    let a = far / (far - near);
+    let b = -far * near / (far - near);
+
+    let dot = |r: [f32; 3]| -> f32 {
+        r[0] * view.origin[0] + r[1] * view.origin[1] + r[2] * view.origin[2]
+    };
+    let (t0, t1, t2) = (dot(r0), dot(r1), dot(r2));
+
+    [
+        sx * r0[0],
+        -sy * r1[0],
+        a * r2[0],
+        r2[0],
+        sx * r0[1],
+        -sy * r1[1],
+        a * r2[1],
+        r2[1],
+        sx * r0[2],
+        -sy * r1[2],
+        a * r2[2],
+        r2[2],
+        -sx * t0,
+        sy * t1,
+        -a * t2 + b,
+        -t2,
+    ]
+}
+
+pub(crate) const VIEWPORT_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+pub(crate) const VERTEX_ATTRIBUTES: &[wgpu::VertexAttribute] = &[
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 0,
+        shader_location: 0,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Uint32,
+        offset: 12,
+        shader_location: 2,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x2,
+        offset: 16,
+        shader_location: 3,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Sint32,
+        offset: 24,
+        shader_location: 4,
+    },
+];
+
+pub(crate) fn viewport_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("triangle_bind_group_layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+pub(crate) fn viewport_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("triangle_shader"),
+        source: wgpu::ShaderSource::Wgsl(VIEWPORT_SHADER_SRC.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("triangle_pipeline_layout"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("triangle_pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<GpuVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: VERTEX_ATTRIBUTES,
+            })],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: VIEWPORT_TARGET_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl GpuPresenter {
     #[allow(clippy::too_many_arguments)]
     pub fn try_with_backends(
@@ -276,15 +451,11 @@ impl GpuPresenter {
         });
         let texture_array_view = texture_array.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let viewport_size_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("viewport_size"),
-            contents: bytemuck::cast_slice(&[
-                viewport_width as f32,
-                viewport_height as f32,
-                1.0f32,
-                0.0f32,
-            ]),
+        let viewport_size_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewport_uniform"),
+            size: 80,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
 
         let triangle_bind_group_layout =
@@ -358,33 +529,7 @@ impl GpuPresenter {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: vertex_size,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x2,
-                            offset: 0,
-                            shader_location: 0,
-                        },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32,
-                            offset: 8,
-                            shader_location: 1,
-                        },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Uint32,
-                            offset: 12,
-                            shader_location: 2,
-                        },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x2,
-                            offset: 16,
-                            shader_location: 3,
-                        },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Sint32,
-                            offset: 24,
-                            shader_location: 4,
-                        },
-                    ],
+                    attributes: VERTEX_ATTRIBUTES,
                 })],
                 compilation_options: Default::default(),
             },
@@ -567,21 +712,19 @@ impl GpuPresenter {
         self.overlay.set_visible(visible);
     }
 
-    pub fn set_palette_brightness(&mut self, brightness: f32) {
-        if (brightness - self.palette_brightness).abs() < f32::EPSILON {
-            return;
-        }
+    fn update_viewport_uniform(&mut self, brightness: f32) {
         self.palette_brightness = brightness;
-        self.queue.write_buffer(
-            &self.viewport_size_buffer,
-            0,
-            bytemuck::cast_slice(&[
-                self.viewport_width as f32,
-                self.viewport_height as f32,
-                brightness,
-                0.0f32,
-            ]),
+        let projection = world_projection(
+            camera_view(),
+            self.viewport_width as f32,
+            self.viewport_height as f32,
+            crate::config::active_far_clip() as f32,
         );
+        let mut uniform = [0.0f32; 20];
+        uniform[..16].copy_from_slice(&projection);
+        uniform[16] = brightness;
+        self.queue
+            .write_buffer(&self.viewport_size_buffer, 0, bytemuck::cast_slice(&uniform));
     }
 
     pub fn set_vsync(&mut self, vsync: bool) {
@@ -678,7 +821,7 @@ impl GpuPresenter {
         palette_brightness: f32,
         stats: &OverlayStats,
     ) {
-        self.set_palette_brightness(palette_brightness);
+        self.update_viewport_uniform(palette_brightness);
         self.upload_textures(textures);
         self.upload_triangles(triangles);
         self.upload_frame_texture(pixels, true);
@@ -763,5 +906,105 @@ impl GpuPresenter {
         );
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(surface_texture);
+    }
+}
+
+#[cfg(test)]
+mod projection_test {
+    use super::*;
+
+    fn cpu_ndc(
+        world: [i32; 3],
+        camera: [i32; 3],
+        yaw: (i32, i32),
+        pitch: (i32, i32),
+        width: i32,
+        height: i32,
+    ) -> Option<[f32; 2]> {
+        let dx = world[0] - camera[0];
+        let dh = world[1] - camera[1];
+        let dy = world[2] - camera[2];
+        let vx = (dy * yaw.0 + dx * yaw.1) >> 16;
+        let t = (dy * yaw.1 - dx * yaw.0) >> 16;
+        let vy = (dh * pitch.1 - t * pitch.0) >> 16;
+        let vz = (dh * pitch.0 + t * pitch.1) >> 16;
+        if vz < 50 {
+            return None;
+        }
+        let screen_x = width / 2 + ((vx << 9) / vz);
+        let screen_y = height / 2 + ((vy << 9) / vz);
+        Some([
+            (screen_x as f32 / width as f32) * 2.0 - 1.0,
+            1.0 - (screen_y as f32 / height as f32) * 2.0,
+        ])
+    }
+
+    fn gpu_ndc(matrix: [f32; 16], world: [i32; 3]) -> [f32; 3] {
+        let v = [world[0] as f32, world[1] as f32, world[2] as f32, 1.0];
+        let mut clip = [0.0f32; 4];
+        for row in 0..4 {
+            for col in 0..4 {
+                clip[row] += matrix[col * 4 + row] * v[col];
+            }
+        }
+        [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]]
+    }
+
+    #[test]
+    fn shader_projection_matches_the_cpu_projection() {
+        let (width, height) = (512, 334);
+        let sine: Vec<i32> = (0..2048)
+            .map(|i| ((i as f64 * std::f64::consts::TAU / 2048.0).sin() * 65536.0) as i32)
+            .collect();
+        let cosine: Vec<i32> = (0..2048)
+            .map(|i| ((i as f64 * std::f64::consts::TAU / 2048.0).cos() * 65536.0) as i32)
+            .collect();
+
+        let camera = [6400, -980, 6400];
+        let mut checked = 0;
+        let mut worst = 0.0f32;
+
+        for &yaw_angle in &[0usize, 137, 512, 900, 1500, 2000] {
+            for &pitch_angle in &[128usize, 200, 300, 383] {
+                let yaw = (sine[yaw_angle], cosine[yaw_angle]);
+                let pitch = (sine[pitch_angle], cosine[pitch_angle]);
+                let view = CameraView {
+                    origin: [camera[0] as f32, camera[1] as f32, camera[2] as f32],
+                    yaw_sin: yaw.0 as f32 / 65536.0,
+                    yaw_cos: yaw.1 as f32 / 65536.0,
+                    pitch_sin: pitch.0 as f32 / 65536.0,
+                    pitch_cos: pitch.1 as f32 / 65536.0,
+                };
+                let matrix =
+                    world_projection(view, width as f32, height as f32, 3500.0);
+
+                for dx in [-3000, -1800, -900, -300, 0, 400, 1100, 2200, 3000] {
+                    for dz in [-3000, -1800, -900, -300, 0, 400, 1100, 2200, 3000] {
+                        for dh in [-600, -200, 0, 200, 500] {
+                            let world = [camera[0] + dx, camera[1] + dh, camera[2] + dz];
+                            let Some(expected) =
+                                cpu_ndc(world, camera, yaw, pitch, width, height)
+                            else {
+                                continue;
+                            };
+                            let actual = gpu_ndc(matrix, world);
+                            if expected[0].abs() > 1.5 || expected[1].abs() > 1.5 {
+                                continue;
+                            }
+                            worst = worst
+                                .max((expected[0] - actual[0]).abs())
+                                .max((expected[1] - actual[1]).abs());
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(checked > 100, "expected a meaningful sample, got {checked}");
+        assert!(
+            worst < 0.02,
+            "gpu projection diverges from the cpu projection by {worst} ndc over {checked} points, beyond the integer truncation in the cpu reference"
+        );
     }
 }

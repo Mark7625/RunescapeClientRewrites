@@ -114,6 +114,9 @@ impl Model {
             let new_y = y * cosine_x_w - z * sine_x_w >> 16;
             z = y * sine_x_w + z * cosine_x_w >> 16;
             y = new_y;
+            scratch.vertex_world_x[vertex] = x as f32;
+            scratch.vertex_world_y[vertex] = y as f32;
+            scratch.vertex_world_z[vertex] = z as f32;
             scratch.vertex_screen_z[vertex] = z - camera_depth;
             scratch.vertex_screen_x[vertex] = centre_x + (x << 9) / z;
             scratch.vertex_screen_y[vertex] = centre_y + (y << 9) / z;
@@ -222,6 +225,7 @@ impl Model {
         let model_scratch = lease.get();
         model_scratch.render.resize(vertex_count);
         let scratch = &mut model_scratch.render;
+        let camera_origin = crate::gpu::camera_origin();
         for vertex in 0..vertex_count {
             let mut x2 = self.vertices_x[vertex];
             let mut y2 = self.vertices_y[vertex];
@@ -234,6 +238,9 @@ impl Model {
             x2 += x;
             y2 += z;
             z2 += y;
+            scratch.vertex_world_x[vertex] = x2 as f32 + camera_origin[0];
+            scratch.vertex_world_y[vertex] = y2 as f32 + camera_origin[1];
+            scratch.vertex_world_z[vertex] = z2 as f32 + camera_origin[2];
             let mut translation = z2 * x_camera_sine + x2 * x_camera_cosine >> 16;
             z2 = z2 * x_camera_cosine - x2 * x_camera_sine >> 16;
             x2 = translation;
@@ -278,6 +285,7 @@ impl Model {
         uid: i32,
         pick: Option<PickRequest>,
     ) -> Option<i32> {
+        let needs_clip = needs_clip && drawing_area.gpu_triangles.is_none();
         let bucket_count = (self.diagonal_3d.max(0) as usize) + 1;
         let ModelScratch {
             render: scratch,
@@ -593,7 +601,7 @@ impl Model {
                     self.triangle_hsl_a.as_ref().unwrap()[triangle],
                     self.triangle_hsl_b.as_ref().unwrap()[triangle],
                     self.triangle_hsl_c.as_ref().unwrap()[triangle],
-                    gpu_depth3(scratch, x, y, z),
+                    gpu_world3(scratch, x, y, z),
                 );
             }
             1 => {
@@ -607,7 +615,7 @@ impl Model {
                     scratch.vertex_screen_x[y],
                     scratch.vertex_screen_x[z],
                     colour,
-                    gpu_depth3(scratch, x, y, z),
+                    gpu_world3(scratch, x, y, z),
                 );
             }
             2 | 3 => {
@@ -649,6 +657,7 @@ impl Model {
                     scratch.vertex_moved_z[z2],
                     texture_id,
                     gpu_face3(scratch, x, y, z),
+                    gpu_world3(scratch, x, y, z),
                 );
             }
             _ => {}
@@ -789,9 +798,7 @@ impl Model {
             }
         }
 
-        let gpu_depth = |i: usize, j: usize, k: usize| -> [f32; 3] {
-            [cam_z[i] as f32, cam_z[j] as f32, cam_z[k] as f32]
-        };
+        let gpu_depth = |_i: usize, _j: usize, _k: usize| -> [[f32; 3]; 3] { [[0.0; 3]; 3] };
         let gpu_face = |i: usize, j: usize, k: usize| -> [[f64; 3]; 3] {
             [
                 [cam_x[i], cam_y[i], cam_z[i]],
@@ -889,6 +896,7 @@ impl Model {
                         scratch.vertex_moved_z[z2],
                         texture_id,
                         gpu_face(0, 1, 2),
+                        gpu_depth(0, 1, 2),
                     );
                 }
                 _ => {}
@@ -999,6 +1007,7 @@ impl Model {
                         scratch.vertex_moved_z[z2],
                         texture_id,
                         gpu_face(0, 1, 2),
+                        gpu_depth(0, 1, 2),
                     );
                     let (ca2, cb2, cc2) = if draw_type == 2 {
                         (z_pos[0], z_pos[2], z_pos[3])
@@ -1027,6 +1036,7 @@ impl Model {
                         scratch.vertex_moved_z[z2],
                         texture_id,
                         gpu_face(0, 2, 3),
+                        gpu_depth(0, 2, 3),
                     );
                 }
                 _ => {}
@@ -2447,6 +2457,9 @@ impl Drop for ScratchLease {
 
 #[derive(Default)]
 struct RenderScratch {
+    vertex_world_x: Vec<f32>,
+    vertex_world_y: Vec<f32>,
+    vertex_world_z: Vec<f32>,
     vertex_screen_x: Vec<i32>,
     vertex_screen_y: Vec<i32>,
     vertex_screen_z: Vec<i32>,
@@ -2457,6 +2470,14 @@ struct RenderScratch {
 
 impl RenderScratch {
     fn resize(&mut self, vertex_count: usize) {
+        for buffer in [
+            &mut self.vertex_world_x,
+            &mut self.vertex_world_y,
+            &mut self.vertex_world_z,
+        ] {
+            buffer.clear();
+            buffer.resize(vertex_count, 0.0);
+        }
         for buffer in [
             &mut self.vertex_screen_x,
             &mut self.vertex_screen_y,
@@ -2471,11 +2492,23 @@ impl RenderScratch {
     }
 }
 
-fn gpu_depth3(scratch: &RenderScratch, x: usize, y: usize, z: usize) -> [f32; 3] {
+fn gpu_world3(scratch: &RenderScratch, x: usize, y: usize, z: usize) -> [[f32; 3]; 3] {
     [
-        scratch.vertex_moved_z[x] as f32,
-        scratch.vertex_moved_z[y] as f32,
-        scratch.vertex_moved_z[z] as f32,
+        [
+            scratch.vertex_world_x[x],
+            scratch.vertex_world_y[x],
+            scratch.vertex_world_z[x],
+        ],
+        [
+            scratch.vertex_world_x[y],
+            scratch.vertex_world_y[y],
+            scratch.vertex_world_z[y],
+        ],
+        [
+            scratch.vertex_world_x[z],
+            scratch.vertex_world_y[z],
+            scratch.vertex_world_z[z],
+        ],
     ]
 }
 
